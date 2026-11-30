@@ -395,10 +395,20 @@ export function DeploymentEvidencePanel({
     }
   }
   async function confirmDependencyNamespace(
-    mapping: NonNullable<DeploymentSourcesConfiguration["confirmations"]>[number],
+    mapping: NonNullable<
+      DeploymentSourcesConfiguration["confirmations"]
+    >[number],
   ) {
-    if (!settings.data || !evidence || busy || !canEdit || editing || !matching ||
-        evidence.analysisCurrent !== true) return;
+    if (
+      !settings.data ||
+      !evidence ||
+      busy ||
+      !canEdit ||
+      editing ||
+      !matching ||
+      evidence.analysisCurrent !== true
+    )
+      return;
     setBusy("confirm");
     setError("");
     try {
@@ -1236,42 +1246,89 @@ export function DeploymentEvidencePanel({
                     <section className={styles.drawerSection}>
                       <h3>Dependency namespace confirmation</h3>
                       <small>
-                        Review standalone dependency manifests with an omitted namespace.
-                        Only an exact, fully inspected repository file can be confirmed.
-                        This does not create resources or verify target readiness.
+                        Review standalone dependency manifests with an omitted
+                        namespace. Only an exact, fully inspected repository
+                        file can be confirmed. This does not create resources or
+                        verify target readiness.
                       </small>
                       {w.dependencies?.map((d) => {
                         const [candidate] = d.sourceCandidates;
-                        if (d.status !== "CAPTURED" || !d.namespace ||
-                            !["ConfigMap", "Service", "ServiceAccount", "PersistentVolumeClaim"].includes(d.kind) ||
-                            d.sourceCandidates.length !== 1 ||
-                            candidate?.match !== "NAMESPACE_UNSPECIFIED" ||
-                            candidate.namespaceConfirmationEligible !== true ||
-                            !candidate.repository || !candidate.commit || !candidate.filePath ||
-                            !evidence.repositories.some((repo) => repo.repository === candidate.repository &&
-                              repo.commit === candidate.commit && repo.status === "ANALYZED")) {
+                        if (
+                          d.status !== "CAPTURED" ||
+                          !d.namespace ||
+                          ![
+                            "ConfigMap",
+                            "Service",
+                            "ServiceAccount",
+                            "PersistentVolumeClaim",
+                          ].includes(d.kind) ||
+                          d.sourceCandidates.length !== 1 ||
+                          candidate?.match !== "NAMESPACE_UNSPECIFIED" ||
+                          candidate.namespaceConfirmationEligible !== true ||
+                          !candidate.repository ||
+                          !candidate.commit ||
+                          !candidate.filePath ||
+                          !evidence.repositories.some(
+                            (repo) =>
+                              repo.repository === candidate.repository &&
+                              repo.commit === candidate.commit &&
+                              repo.status === "ANALYZED",
+                          )
+                        ) {
                           return null;
                         }
                         const mapping = {
-                          apiVersion: "v1", kind: d.kind, namespace: d.namespace, name: d.name,
-                          repository: candidate.repository, commit: candidate.commit, filePath: candidate.filePath,
+                          apiVersion: "v1",
+                          kind: d.kind,
+                          namespace: d.namespace,
+                          name: d.name,
+                          repository: candidate.repository,
+                          commit: candidate.commit,
+                          filePath: candidate.filePath,
                         };
-                        const confirmed = settings.data?.configuration.confirmations?.some((m) =>
-                          scopeKey(m) === scopeKey(mapping) && m.repository === mapping.repository &&
-                          m.commit === mapping.commit && m.filePath === mapping.filePath);
+                        const confirmed =
+                          settings.data?.configuration.confirmations?.some(
+                            (m) =>
+                              scopeKey(m) === scopeKey(mapping) &&
+                              m.repository === mapping.repository &&
+                              m.commit === mapping.commit &&
+                              m.filePath === mapping.filePath,
+                          );
                         return (
-                          <div key={scopeKey(mapping)} className={styles.provenanceNote}>
+                          <div
+                            key={scopeKey(mapping)}
+                            className={styles.provenanceNote}
+                          >
                             <div>
-                              <strong>{d.kind}/{d.name}</strong>
+                              <strong>
+                                {d.kind}/{d.name}
+                              </strong>
                               <small>Source namespace: {d.namespace}</small>
-                              <small>{mapping.repository}/{mapping.filePath}</small>
-                              <code title={mapping.commit}>{mapping.commit.slice(0, 12)}</code>
+                              <small>
+                                {mapping.repository}/{mapping.filePath}
+                              </small>
+                              <code title={mapping.commit}>
+                                {mapping.commit.slice(0, 12)}
+                              </code>
                               {confirmed ? (
-                                <small>Namespace confirmed for this revision</small>
+                                <small>
+                                  Namespace confirmed for this revision
+                                </small>
                               ) : (
-                                <button type="button"
-                                  disabled={!canEdit || !!busy || editing || !settings.data || !matching || evidence.analysisCurrent !== true}
-                                  onClick={() => void confirmDependencyNamespace(mapping)}>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    !canEdit ||
+                                    !!busy ||
+                                    editing ||
+                                    !settings.data ||
+                                    !matching ||
+                                    evidence.analysisCurrent !== true
+                                  }
+                                  onClick={() =>
+                                    void confirmDependencyNamespace(mapping)
+                                  }
+                                >
                                   Confirm dependency namespace
                                 </button>
                               )}
