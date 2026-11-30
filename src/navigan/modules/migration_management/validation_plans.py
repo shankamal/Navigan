@@ -1,0 +1,354 @@
+"""Runtime validation planning foundation; no cluster mutations or execution."""
+import base64
+from datetime import datetime, timezone
+from hashlib import sha256
+import os
+import re
+import time
+import uuid
+
+from pydantic import Field, ValidationError
+
+from navigan.shared.errors import ApiError
+from .artifact_workspace import canonical, read, storage_configuration, storage_prefix, s3_client
+from .discovery_coverage import _freshness
+from .models import Model
+from .repository import json_text
+from .validation_contracts import ValidationPlan, Digest
+from .validation_scope import data_strategy_conflict
+from .validation_preparation import PreparationError, read_pinned_json, MAX_JSON
+from .validation_integration import inspect_plain_export
+from .validation_target_preview import TargetPreviewSelection, build_preview
+
+
+PRIVILEGES = {
+    'create': 'migration.edit', 'submit': 'migration.submit',
+    'approve': 'migration.approve', 'execute': 'migration.edit',
+    'cancel': 'migration.edit', 'list': 'migration.view', 'get': 'migration.view',
+}
+
+
+class CreateValidationDraft(Model):
+    version: int = Field(gt=0)
+    workspaceId: str = Field(pattern=r'^AWS-[a-f0-9]{32}$')
+    exportId: str | None = Field(default=None, pattern=r'^EXP-[a-f0-9]{32}$')
+    targetPreview: TargetPreviewSelection | None = None
+
+
+class ValidationPlanAction(Model):
+    version: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=500)
+    planDigest: Digest | None = None
+
+
+def digest(value):
+    return sha256(canonical(value)).hexdigest()
+
+
+def fail(code, message):
+    raise ApiError(409, code, message)
+
+
+def authorize(service, identifier, action, *, lock=False):
+    service.require_source_first()
+    preparation = os.environ.get('MIGRATION_TARGET_PREPARATION_ENABLED') == 'true'
+    runtime = os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
+    # Preparation mode deliberately takes precedence over the runtime flag.
+    # Only diagnostic draft operations are reachable in this release.
+    if ((preparation and action not in {'create', 'list', 'get', 'cancel'})
+            or (not preparation and not runtime)):
+        raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
+    service.access.require(PRIVILEGES[action])
+    migration = service.repo.get(identifier, lock=lock)
+    service.access.require_customer(migration['customer_id'], migration['created_by'])
+    return migration
+
+
+def current_context(service, migration, workspace_id):
+    """Derive draft context from scoped, server-side records, not request digests."""
+    identifier = migration['migration_id']
+    draft = migration.get('planning_draft') or {}
+    if migration['status'] not in {'ASSESSMENT_READY', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED'}:
+        fail('VALIDATION_MIGRATION_NOT_READY', 'Complete discovery and save the migration scope first.')
+    assessment = service.repo.get_assessment(identifier).get('assessment') or {}
+    inventory = service.repo.get_source_inventory(identifier).get('inventory') or {}
+    if (draft.get('workflow') != 'SOURCE_FIRST' or draft.get('mode') != 'SELECTED_WORKLOADS'
+            or not assessment.get('inventoryDigest') or draft.get('inventoryDigest') != assessment.get('inventoryDigest')
+            or inventory.get('inventoryDigest') != draft.get('inventoryDigest')
+            or draft.get('assessmentVersion') != assessment.get('assessmentVersion')):
+        fail('VALIDATION_SCOPE_STALE', 'Save a current source-first workload scope before planning validation.')
+    resources = [r for r in draft.get('resources', []) if r.get('treatment') != 'RETIRE']
+    if not resources or not any(not r.get('dependency') and r.get('treatment') == 'MIGRATE' for r in resources):
+        fail('VALIDATION_SCOPE_EMPTY', 'Select at least one workload for migration.')
+    target_id = (migration.get('target_configuration') or {}).get('clusterId')
+    target = service.repo.get_target_assessment(identifier).get('assessment') or {}
+    snapshot = target.get('snapshot') or {}
+    if (not target_id or target.get('targetClusterId') != target_id
+            or target.get('assessmentVersion') != assessment['assessmentVersion']
+            or _freshness(snapshot.get('observedAt'), snapshot.get('inventoryExpiresAt') or snapshot.get('expiresAt')) != 'CURRENT'):
+        fail('VALIDATION_TARGET_STALE', 'Collect fresh target-bound assessment evidence first.')
+    workspace = read(service, identifier, workspace_id)
+    source_id = (migration.get('source_configuration') or {}).get('sourceClusterId')
+    if (workspace.get('stale') or workspace.get('sourceClusterId') != source_id
+            or workspace.get('inventoryDigest') != draft['inventoryDigest']):
+        fail('VALIDATION_WORKSPACE_STALE', 'Select a workspace bound to the current source inventory.')
+    artifacts = workspace.get('artifacts') or []
+    pins = [{k: a.get(k) for k in ('artifactId','kind','status','storage')} for a in artifacts]
+    blockers = ['TRUSTED_EXPORT_AND_RENDER_REQUIRED', 'AUTHORIZED_TARGET_EXECUTOR_REQUIRED']
+    if not artifacts or any(a.get('status') not in {'COLLECTED','EXCLUDED_FROM_REPLAY'} or not a.get('storage') for a in artifacts):
+        blockers.append('ARTIFACT_COLLECTION_INCOMPLETE')
+    if draft.get('dataStrategy') not in {'DATA_MIGRATION_HANDLED_SEPARATELY','NO_PERSISTENT_DATA'}:
+        blockers.append('WORKLOAD_ONLY_DATA_STRATEGY_REQUIRED')
+    if data_strategy_conflict(resources, draft.get('dataStrategy')):
+        blockers.append('PERSISTENT_DATA_STRATEGY_CONFLICT')
+    if any(r.get('treatment') not in {'MIGRATE','RECREATE'} for r in resources):
+        blockers.append('RESOURCE_TREATMENT_REVIEW_REQUIRED')
+    return dict(
+        migrationVersion=migration['version'], customerId=migration['customer_id'],
+        sourceClusterId=source_id, assessmentVersion=assessment['assessmentVersion'],
+        sourceInventoryDigest=draft['inventoryDigest'], targetClusterId=target_id,
+        targetPlatform=migration['target_platform'], targetInventoryDigest=digest(snapshot),
+        targetConfigurationDigest=digest(migration['target_configuration']),
+        scopeDigest=digest(draft), workspaceId=workspace_id,
+        workspaceArtifactDigest=digest(sorted(pins,key=lambda a: str(a['artifactId']))),
+        dataStrategy=draft.get('dataStrategy','UNDECIDED'),
+        resourceCount=len(resources), preparationBlockers=blockers,
+    )
+
+
+def source_preparation(service, migration, context, export_id, *, client=None, target_preview=None):
+    """Persist only a diagnostic snapshot of a server-owned, pinned export.
+
+    The request identifies an export, never its key, digest, bytes, or findings.
+    No target mutation, plan sealing, or publication is performed.
+    """
+    identifier = migration['migration_id']
+    workspace_id = context['workspaceId']
+    if not isinstance(export_id, str) or not re.fullmatch(r'EXP-[a-f0-9]{32}', export_id):
+        fail('VALIDATION_EXPORT_INVALID', 'Select a valid workspace export ID.')
+    if (digest(migration.get('planning_draft') or {}) != context.get('scopeDigest')
+            or migration.get('version') != context.get('migrationVersion')
+            or migration.get('customer_id') != context.get('customerId')):
+        fail('VALIDATION_CONTEXT_CHANGED', 'Prepare a new draft for the current migration scope.')
+    if 'ARTIFACT_COLLECTION_INCOMPLETE' in context['preparationBlockers']:
+        fail('VALIDATION_ARTIFACTS_INCOMPLETE', 'Finish collecting or reviewing required artifacts first.')
+    workspace = read(service, identifier, workspace_id)
+    _, source = service.deployment_context(identifier)
+    if (workspace.get('stale') or workspace.get('workspaceId') != workspace_id
+            or workspace.get('migrationId') != identifier or workspace.get('customerId') != migration['customer_id']
+            or workspace.get('sourceClusterId') != context['sourceClusterId']
+            or source.get('source_cluster_id') != context['sourceClusterId']
+            or source.get('customer_id') != migration['customer_id']
+            or workspace.get('inventoryDigest') != context['sourceInventoryDigest']
+            or any(j.get('status') in {'QUEUED','RUNNING'} for j in workspace.get('jobs', []))):
+        fail('VALIDATION_WORKSPACE_STALE', 'Select a current workspace with completed collection.')
+    bucket, kms_key, owner = storage_configuration()
+    prefix = storage_prefix(migration['customer_id'], identifier, workspace_id, workspace)
+    key = prefix + 'exports/' + export_id + '.json'
+    client = client or s3_client(fast=True)
+    deadline = time.monotonic() + 12
+    # Only the backend-generated exact export key is inspected. Resolve the
+    # version and full-object checksum from S3, then GET that exact version.
+    try:
+        head = client.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=owner, ChecksumMode='ENABLED')
+        raw_checksum = base64.b64decode(head.get('ChecksumSHA256',''), validate=True)
+        if (len(raw_checksum) != 32 or head.get('ChecksumType') not in {None, 'FULL_OBJECT'}
+                or head.get('ServerSideEncryption') != 'aws:kms' or head.get('SSEKMSKeyId') != kms_key
+                or type(head.get('ContentLength')) is not int or not 0 < head['ContentLength'] <= MAX_JSON):
+            raise ValueError()
+        pin = {'bucket':bucket, 'key':key, 'versionId':head.get('VersionId'),
+               'sha256':raw_checksum.hex(), 'sizeBytes':head['ContentLength']}
+        export = read_pinned_json(client, pin, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
+    except Exception:
+        fail('VALIDATION_EXPORT_UNAVAILABLE', 'The selected export could not be verified within this workspace. Create or select a current export.')
+    if (export.get('exportId') != export_id or type(workspace.get('inventoryVersion')) is not int
+            or export.get('inventoryVersion') != workspace.get('inventoryVersion')):
+        fail('VALIDATION_EXPORT_IDENTITY_MISMATCH', 'The selected export identity does not match its stored content.')
+    configuration = (source.get('delivery_configuration') or {}).get('deploymentDiscovery') or {}
+    confirmations = configuration.get('confirmations') or []
+    consumed = 0
+    bundles = {}
+    def read_bundle(storage):
+        key = digest(storage)
+        if key in bundles:
+            return bundles[key]
+        nonlocal consumed
+        size = storage.get('sizeBytes')
+        if type(size) is not int or size <= 0 or consumed + size > 32_000_000 or time.monotonic() >= deadline:
+            raise PreparationError('SOURCE_PREPARATION_BUDGET_EXCEEDED')
+        consumed += size
+        bundles[key] = read_pinned_json(client, storage, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
+        return bundles[key]
+    try:
+        coverage = inspect_plain_export(export, {**context, 'migrationId':identifier}, workspace.get('artifacts') or [],
+                                        migration['planning_draft']['resources'], read_bundle=read_bundle,
+                                        confirmations=confirmations)
+    except PreparationError as error:
+        if str(error) == 'SOURCE_PREPARATION_BUDGET_EXCEEDED':
+            fail('VALIDATION_PREPARATION_BUDGET_EXCEEDED', 'This export exceeds the synchronous source inspection budget; background preparation is required.')
+        # Do not return exception details from untrusted manifest content.
+        fail('VALIDATION_SOURCE_PREPARATION_FAILED', 'The export or source definitions could not be verified for this saved scope. Review the current export and source mappings.')
+    report = {'exportId':export_id, 'exportManifestDigest':digest(export),
+              'exportObjectDigest':pin['sha256'], 'sourceConfigurationDigest':digest(configuration),
+              'status':'SOURCE_COVERAGE_SNAPSHOT', 'coverage':coverage}
+    if target_preview is not None:
+        try:
+            report['targetPreview'] = build_preview(service,migration,context,export,workspace['artifacts'],target_preview,
+                                                    read_bundle=read_bundle,confirmations=confirmations)
+        except PreparationError as error:
+            code = str(error)
+            report['targetPreview'] = {'status':'OFFLINE_TARGET_PACKAGE_BLOCKED',
+                'reason':code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,100}',code) else 'TARGET_PREPARATION_FAILED'}
+    return report
+
+
+def attach_source_preparation(service, migration, context, export_id, target_preview=None):
+    if not export_id:
+        if target_preview is not None:
+            fail('VALIDATION_EXPORT_REQUIRED', 'Select a verified export before preparing target mappings.')
+        return context
+    report = source_preparation(service, migration, context, export_id, target_preview=target_preview)
+    blockers = list(context['preparationBlockers'])
+    if report['coverage']['blockers']:
+        blockers.append('SOURCE_PREPARATION_REVIEW_REQUIRED')
+    # A preview is not a prepared runtime plan. Store the user's exact
+    # selections and keep every existing execution gate.
+    if target_preview is not None:
+        blockers.append('OFFLINE_TARGET_PREVIEW_REQUIRES_EXECUTION_REVIEW')
+        context = {**context,'targetMappingSelection':TargetPreviewSelection.model_validate(target_preview).model_dump()}
+    return {**context, 'sourcePreparation':report, 'preparationBlockers':blockers}
+
+
+COLUMNS = ('plan_id,migration_id,target_platform,version,status,context,context_digest,'
+           'prepared_plan,plan_digest,approved_plan_digest,created_by,submitted_by,approved_by,created_at,updated_at')
+TABLE = 'migration_management.validation_plans'
+
+
+def public(row):
+    # Do not expose raw manifest content, execution lease tokens or credentials.
+    result = {k: row[k] for k in ('version','status')}
+    result.update(planId=row['plan_id'], migrationId=row['migration_id'],
+                  context=row['context'], contextDigest=row['context_digest'],
+                  planDigest=row['plan_digest'], approvedPlanDigest=row['approved_plan_digest'],
+                  createdBy=row['created_by'], submittedBy=row['submitted_by'], approvedBy=row['approved_by'],
+                  executionReady=False)
+    return result
+
+
+def get_row(db, identifier, plan_id, lock=False):
+    row = db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s AND plan_id=%s'
+                     + (' FOR UPDATE' if lock else ''), [identifier,plan_id]).fetchone()
+    if not row:
+        raise ApiError(404,'VALIDATION_PLAN_NOT_FOUND','Validation plan was not found within this migration.')
+    return row
+
+
+def audit(service, identifier, action, row):
+    service.repo.db.execute(
+        'INSERT INTO migration_management.migration_audit_log '
+        '(migration_id,action,performed_by,correlation_id,new_value) VALUES (%s,%s,%s,%s,%s::jsonb)',
+        [identifier,'VALIDATION_'+action.upper(),service.principal.user_id,service.correlation,
+         json_text(dict(planId=row['plan_id'],version=row['version'],status=row['status'],planDigest=row['plan_digest']))],
+    )
+
+
+def create(service, identifier, body):
+    migration = authorize(service, identifier, 'create', lock=True)
+    if body['version'] != migration['version']:
+        fail('CONCURRENT_UPDATE','Reload the current migration before creating a validation draft.')
+    context = current_context(service,migration,body['workspaceId'])
+    context = attach_source_preparation(service,migration,context,body.get('exportId'),body.get('targetPreview'))
+    row = service.repo.db.execute(
+        f"INSERT INTO {TABLE} (plan_id,migration_id,target_platform,context,context_digest,created_by) "
+        f"VALUES (%s,%s,%s,%s::jsonb,%s,%s) RETURNING {COLUMNS}",
+        ['VAL-'+uuid.uuid4().hex,identifier,migration['target_platform'],json_text(context),digest(context),service.principal.user_id],
+    ).fetchone()
+    audit(service,identifier,'create',row)
+    return public(row)
+
+
+def retrieve(service,identifier,plan_id=None):
+    authorize(service,identifier,'get' if plan_id else 'list')
+    if plan_id:
+        return public(get_row(service.repo.db,identifier,plan_id))
+    rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
+    return {'migrationId':identifier,'items':[public(r) for r in rows]}
+
+
+def require_prepared(row, supplied_digest, now=None):
+    """A future trusted renderer must persist this record; no browser preparation route."""
+    if not row.get('prepared_plan') or not row.get('plan_digest'):
+        fail('VALIDATION_PREPARATION_REQUIRED','Verified export and rendered task inputs are required before submission.')
+    try:
+        plan = ValidationPlan.model_validate_json(json_text(row['prepared_plan']))
+    except ValidationError:
+        fail('VALIDATION_PLAN_INVALID','Stored validation plan failed contract validation.')
+    if plan.planId != row['plan_id'] or plan.plan_digest() != row['plan_digest'] or supplied_digest != row['plan_digest']:
+        fail('VALIDATION_PLAN_DIGEST_MISMATCH','Review the exact prepared plan digest.')
+    context = row.get('context')
+    if context is not None:
+        if 'PERSISTENT_DATA_STRATEGY_CONFLICT' in context.get('preparationBlockers', []):
+            fail('VALIDATION_DATA_STRATEGY_CONFLICT', 'Selected persistent claims require a separately handled data migration strategy.')
+        expected = {key: context.get(key) for key in (
+            'customerId','migrationVersion','sourceClusterId','assessmentVersion',
+            'sourceInventoryDigest','targetClusterId','targetPlatform',
+            'targetInventoryDigest','scopeDigest','workspaceId','dataStrategy',
+        )}
+        expected['migrationId'] = row['migration_id']
+        source_prepared = context.get('sourcePreparation')
+        if source_prepared:
+            expected.update(exportId=source_prepared['exportId'],
+                            exportManifestDigest=source_prepared['exportManifestDigest'])
+        if any(getattr(plan.binding,key) != value for key,value in expected.items()):
+            fail('VALIDATION_PLAN_BINDING_MISMATCH','Prepared plan does not match the persisted draft context.')
+    now = now or datetime.now(timezone.utc)
+    if not plan.createdAt <= now < plan.validUntil:
+        fail('VALIDATION_PLAN_EXPIRED','Prepare a new current validation plan.')
+    return plan
+
+
+def transition(row, action, actor, supplied_digest, now=None):
+    allowed = {'submit': {'DRAFT'}, 'approve': {'SUBMITTED'}, 'execute': {'APPROVED'},
+               'cancel': {'DRAFT','SUBMITTED','APPROVED'}}
+    if row['status'] not in allowed[action]:
+        fail('INVALID_VALIDATION_TRANSITION','Validation plan status does not allow this action.')
+    if action == 'cancel':
+        return 'CANCELLED'
+    require_prepared(row,supplied_digest,now)
+    if action == 'approve' and actor in {row['created_by'],row['submitted_by']}:
+        fail('SEPARATION_OF_DUTIES_REQUIRED','The creator or submitter cannot approve this validation plan.')
+    if action == 'execute':
+        if not row.get('approved_by') or row.get('approved_plan_digest') != row['plan_digest']:
+            fail('VALIDATION_APPROVAL_REQUIRED','Approve the exact prepared plan first.')
+        # No authorized execution transport exists yet. Even a prepared and
+        # approved record may not enqueue work in this foundation increment.
+        fail('VALIDATION_EXECUTOR_UNAVAILABLE','No authorized target validation executor is enabled.')
+    return {'submit':'SUBMITTED','approve':'APPROVED'}[action]
+
+
+def change(service,identifier,plan_id,action,body):
+    migration = authorize(service,identifier,action,lock=True)
+    db = service.repo.db
+    row = get_row(db,identifier,plan_id,lock=True)
+    if row['version'] != body['version']:
+        fail('CONCURRENT_UPDATE','Reload the validation plan before updating it.')
+    if action != 'cancel':
+        if row['context'].get('targetMappingSelection') is not None:
+            fail('VALIDATION_PREPARATION_REQUIRED','Offline target preview is diagnostic only; a trusted runtime plan is still required.')
+        context = current_context(service,migration,row['context']['workspaceId'])
+        context = attach_source_preparation(service,migration,context,(row['context'].get('sourcePreparation') or {}).get('exportId'))
+        if digest(context) != row['context_digest']:
+            fail('VALIDATION_CONTEXT_CHANGED','Prepare a new plan for the current migration context.')
+    actor = service.principal.user_id
+    status = transition(row,action,actor,body.get('planDigest'))
+    updated = db.execute(
+        f'UPDATE {TABLE} SET status=%s,version=version+1,updated_at=now(), '
+        'submitted_by=%s,approved_by=%s,approved_plan_digest=%s WHERE plan_id=%s AND migration_id=%s AND version=%s '
+        f'RETURNING {COLUMNS}',
+        [status,actor if action=='submit' else row['submitted_by'],actor if action=='approve' else row['approved_by'],
+         row['plan_digest'] if action=='approve' else row['approved_plan_digest'],plan_id,identifier,row['version']],
+    ).fetchone()
+    if not updated:
+        fail('CONCURRENT_UPDATE','Reload the validation plan before updating it.')
+    audit(service,identifier,action,updated)
+    return public(updated)

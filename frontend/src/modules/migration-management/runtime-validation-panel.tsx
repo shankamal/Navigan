@@ -1,0 +1,638 @@
+"use client";
+
+import { useState } from "react";
+import { runtimeConfig } from "@/shared/config/runtime-config";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
+import {
+  apiClient,
+  normalizeApiError,
+  parseResponse,
+  writeHeaders,
+} from "@/shared/api/client";
+import styles from "./source-migration-workspace.module.css";
+import flow from "./migration-experience.module.css";
+
+const targetPreviewSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("OFFLINE_TARGET_PACKAGE_BLOCKED"),
+    reason: z.string(),
+  }),
+  z.object({
+    status: z.literal("OFFLINE_TARGET_PACKAGE_SNAPSHOT"),
+    report: z.object({
+      renderedResourceCount: z.number(),
+      controllerManagedClaimCount: z.number(),
+      publicationRequestCount: z.number(),
+      blockers: z.array(z.string()),
+      executionReady: z.literal(false),
+      targetReady: z.literal(false),
+      targetResources: z.object({ counts: z.record(z.string(), z.number()) }),
+    }),
+  }),
+]);
+const sourceCoverageSchema = z.object({
+  exportId: z.string(),
+  status: z.literal("SOURCE_COVERAGE_SNAPSHOT"),
+  targetPreview: targetPreviewSchema.optional(),
+  coverage: z.object({
+    selectedResources: z.number(),
+    admissionShapeVerified: z.number(),
+    targetPrerequisiteCount: z.number(),
+    missingByKind: z.record(z.string(), z.number()),
+    resourceFindings: z.array(
+      z.object({
+        apiVersion: z.string(),
+        kind: z.string(),
+        namespace: z.string().nullable(),
+        name: z.string(),
+        preparationStatus: z.string(),
+        blockers: z.array(z.string()),
+      }),
+    ),
+    blockers: z.record(z.string(), z.number()),
+    targetReady: z.literal(false),
+  }),
+});
+const planSchema = z.object({
+  planId: z.string(),
+  migrationId: z.string(),
+  version: z.number().int().positive(),
+  status: z.string(),
+  executionReady: z.literal(false),
+  context: z.object({
+    migrationVersion: z.number(),
+    targetClusterId: z.string(),
+    workspaceId: z.string(),
+    preparationBlockers: z.array(z.string()),
+    sourcePreparation: sourceCoverageSchema.optional(),
+  }),
+});
+const plansSchema = z.object({
+  migrationId: z.string(),
+  items: z.array(planSchema),
+});
+const workspacesSchema = z.object({
+  workspaces: z.array(
+    z.object({
+      workspaceId: z.string(),
+      stale: z.boolean(),
+      namespaces: z.array(z.string()),
+    }),
+  ),
+});
+
+export function RuntimeValidationPanel({
+  migrationId,
+  version,
+  targetId,
+  canEdit,
+  actorKey,
+}: {
+  migrationId: string;
+  version: number;
+  targetId: string;
+  canEdit: boolean;
+  actorKey: string;
+}) {
+  const enabled = runtimeConfig().migrationTargetPreparation === true;
+  const base = `/migrations/${migrationId}`;
+  const cache = useQueryClient();
+  const key = [
+    "migration-runtime-validation",
+    actorKey,
+    migrationId,
+    version,
+    targetId,
+  ];
+  const [workspace, setWorkspace] = useState("");
+  const [exportId, setExportId] = useState("");
+  const [preview, setPreview] = useState(false);
+  const [retainNamespaces, setRetainNamespaces] = useState(false);
+  const [imageRows, setImageRows] = useState<
+    { sourceImage: string; targetRepository: string }[]
+  >([]);
+  const [claimRows, setClaimRows] = useState<
+    {
+      namespace: string;
+      statefulSet: string;
+      template: string;
+      sourceClaim: string;
+      ordinal: string;
+    }[]
+  >([]);
+  const exportValid =
+    !exportId.trim() || /^EXP-[a-f0-9]{32}$/.test(exportId.trim());
+  const mappingsValid =
+    !preview ||
+    (!!exportId.trim() &&
+      exportValid &&
+      retainNamespaces &&
+      imageRows.every(
+        (r) => r.sourceImage.trim() && r.targetRepository.trim(),
+      ) &&
+      new Set(imageRows.map((r) => r.sourceImage.trim())).size ===
+        imageRows.length &&
+      claimRows.every(
+        (r) =>
+          r.namespace.trim() &&
+          r.statefulSet.trim() &&
+          r.template.trim() &&
+          r.sourceClaim.trim() &&
+          /^\d+$/.test(r.ordinal) &&
+          Number(r.ordinal) <= 2147483647,
+      ) &&
+      new Set(
+        claimRows.map((r) => `${r.namespace.trim()}/${r.sourceClaim.trim()}`),
+      ).size === claimRows.length);
+  function clearMappings() {
+    setPreview(false);
+    setRetainNamespaces(false);
+    setImageRows([]);
+    setClaimRows([]);
+  }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const plans = useQuery({
+    queryKey: key,
+    enabled: enabled && !!actorKey,
+    retry: false,
+    queryFn: async () =>
+      parseResponse(
+        plansSchema,
+        (await apiClient.get(`${base}/validation-plans`)).data,
+      ),
+  });
+  const workspaces = useQuery({
+    queryKey: [...key, "workspaces"],
+    enabled: enabled && canEdit && !!actorKey,
+    retry: false,
+    queryFn: async () =>
+      parseResponse(
+        workspacesSchema,
+        (await apiClient.get(`${base}/artifact-workspaces`)).data,
+      ),
+  });
+  const choices = workspaces.data?.workspaces.filter((w) => !w.stale) ?? [];
+  async function createDraft() {
+    if (
+      !enabled ||
+      !canEdit ||
+      busy ||
+      !exportValid ||
+      !mappingsValid ||
+      !choices.some((w) => w.workspaceId === workspace)
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      parseResponse(
+        planSchema,
+        (
+          await apiClient.post(
+            `${base}/validation-plans`,
+            {
+              version,
+              workspaceId: workspace,
+              ...(exportId.trim() ? { exportId: exportId.trim() } : {}),
+              ...(preview
+                ? {
+                    targetPreview: {
+                      retainSourceNamespaces: true,
+                      images: imageRows.map((r) => ({
+                        sourceImage: r.sourceImage.trim(),
+                        targetRepository: r.targetRepository.trim(),
+                      })),
+                      claimBindings: claimRows.map((r) => ({
+                        namespace: r.namespace.trim(),
+                        statefulSet: r.statefulSet.trim(),
+                        template: r.template.trim(),
+                        sourceClaim: r.sourceClaim.trim(),
+                        ordinal: Number(r.ordinal),
+                      })),
+                    },
+                  }
+                : {}),
+            },
+            { headers: writeHeaders({ key: crypto.randomUUID(), version }) },
+          )
+        ).data,
+      );
+      await cache.invalidateQueries({ queryKey: key });
+    } catch (e) {
+      setError(normalizeApiError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function cancelDraft(plan: z.infer<typeof planSchema>) {
+    if (!enabled || !canEdit || busy || plan.status !== "DRAFT") return;
+    setBusy(true);
+    setError("");
+    try {
+      parseResponse(
+        planSchema,
+        (
+          await apiClient.post(
+            `${base}/validation-plans/${plan.planId}/cancel`,
+            {
+              version: plan.version,
+              reason: "Cancel runtime validation draft",
+            },
+            {
+              headers: writeHeaders({
+                key: crypto.randomUUID(),
+                version: plan.version,
+              }),
+            },
+          )
+        ).data,
+      );
+      await cache.invalidateQueries({ queryKey: key });
+    } catch (e) {
+      setError(normalizeApiError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section
+      className={styles.compatibility}
+      aria-label="Target deployment preparation"
+    >
+      <h3>Target deployment preparation</h3>
+      <p>
+        Read-only assessment does not establish admission, storage, scheduling,
+        identity, registry or network readiness.
+      </p>
+      {!enabled ? (
+        <p className={styles.warning}>
+          Target deployment preparation is not enabled. Existing compatibility
+          results remain unchanged.
+        </p>
+      ) : (
+        <>
+          <p className={styles.warning}>
+            Draft preparation only. Trusted target rendering and an authorized
+            executor are required before submission or execution.
+          </p>
+          {canEdit && (
+            <>
+              <label className={styles.field}>
+                Artifact workspace
+                <select
+                  value={workspace}
+                  onChange={(e) => {
+                    setWorkspace(e.target.value);
+                    setExportId("");
+                    clearMappings();
+                  }}
+                  disabled={busy || workspaces.isPending}
+                >
+                  <option value="">Select a current artifact workspace</option>
+                  {choices.map((w) => (
+                    <option key={w.workspaceId} value={w.workspaceId}>
+                      {w.namespaces.join(", ")} · {w.workspaceId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.field}>
+                Existing workspace export ID (optional)
+                <input
+                  value={exportId}
+                  onChange={(e) => {
+                    setExportId(e.target.value);
+                    clearMappings();
+                  }}
+                  disabled={busy || !workspace}
+                  placeholder="EXP-…"
+                  maxLength={36}
+                  aria-invalid={!exportValid}
+                />
+              </label>
+              <p>
+                Use the export ID from the selected workspace export to inspect
+                saved source definitions. No artifact recollection or target
+                writes are performed.
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={preview}
+                  disabled={busy || !exportId.trim() || !exportValid}
+                  onChange={(e) => setPreview(e.target.checked)}
+                />{" "}
+                Prepare offline target package preview
+              </label>
+              {preview && (
+                <fieldset disabled={busy}>
+                  <legend>Target mapping selections</legend>
+                  <p>
+                    Use the reviewed storage mappings already saved in this
+                    migration. Destination repositories must be authorized by
+                    platform configuration. A preview never publishes images,
+                    creates resources or approves execution.
+                  </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={retainNamespaces}
+                      onChange={(e) => setRetainNamespaces(e.target.checked)}
+                    />{" "}
+                    Retain the selected source namespaces on the target
+                  </label>
+                  <h4>Image destinations</h4>
+                  <p>
+                    Enter the exact configured source image and destination
+                    registry/repository (without tag or digest). Navigan
+                    resolves the collected digest.
+                  </p>
+                  {imageRows.map((r, i) => (
+                    <div key={i}>
+                      <label className={styles.field}>
+                        Source image {i + 1}
+                        <input
+                          value={r.sourceImage}
+                          maxLength={1024}
+                          onChange={(e) =>
+                            setImageRows((rows) =>
+                              rows.map((v, j) =>
+                                j === i
+                                  ? { ...v, sourceImage: e.target.value }
+                                  : v,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label className={styles.field}>
+                        Destination repository {i + 1}
+                        <input
+                          value={r.targetRepository}
+                          maxLength={512}
+                          onChange={(e) =>
+                            setImageRows((rows) =>
+                              rows.map((v, j) =>
+                                j === i
+                                  ? { ...v, targetRepository: e.target.value }
+                                  : v,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImageRows((rows) => rows.filter((_, j) => j !== i))
+                        }
+                      >
+                        Remove image mapping
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={imageRows.length >= 100}
+                    onClick={() =>
+                      setImageRows((rows) => [
+                        ...rows,
+                        { sourceImage: "", targetRepository: "" },
+                      ])
+                    }
+                  >
+                    Add image mapping
+                  </button>
+                  <h4>StatefulSet claim bindings (if applicable)</h4>
+                  <p>
+                    Review the captured claim and controller template evidence
+                    before selecting a binding. Naming alone is not proof of
+                    ownership.
+                  </p>
+                  {claimRows.map((r, i) => (
+                    <div key={i}>
+                      {(
+                        [
+                          "namespace",
+                          "statefulSet",
+                          "template",
+                          "sourceClaim",
+                          "ordinal",
+                        ] as const
+                      ).map((field) => (
+                        <label className={styles.field} key={field}>
+                          {field} {i + 1}
+                          <input
+                            value={r[field]}
+                            maxLength={field === "ordinal" ? 10 : 253}
+                            onChange={(e) =>
+                              setClaimRows((rows) =>
+                                rows.map((v, j) =>
+                                  j === i
+                                    ? { ...v, [field]: e.target.value }
+                                    : v,
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setClaimRows((rows) => rows.filter((_, j) => j !== i))
+                        }
+                      >
+                        Remove claim binding
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={claimRows.length >= 2000}
+                    onClick={() =>
+                      setClaimRows((rows) => [
+                        ...rows,
+                        {
+                          namespace: "",
+                          statefulSet: "",
+                          template: "",
+                          sourceClaim: "",
+                          ordinal: "0",
+                        },
+                      ])
+                    }
+                  >
+                    Add claim binding
+                  </button>
+                </fieldset>
+              )}
+              {workspaces.isError && (
+                <p role="alert">
+                  {normalizeApiError(workspaces.error).message}
+                </p>
+              )}
+              <button
+                className={flow.primary}
+                disabled={
+                  busy ||
+                  !exportValid ||
+                  !mappingsValid ||
+                  !choices.some((w) => w.workspaceId === workspace)
+                }
+                onClick={() => void createDraft()}
+              >
+                Create validation draft
+              </button>
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+          {plans.isPending && <p role="status">Loading validation plans…</p>}
+          {plans.isError && (
+            <p role="alert">
+              {normalizeApiError(plans.error).message}{" "}
+              <button onClick={() => void plans.refetch()}>Retry</button>
+            </p>
+          )}
+          {plans.data?.items.length === 0 && <p>No validation drafts yet.</p>}
+          {plans.data?.items.map((plan) => (
+            <div key={plan.planId}>
+              <p>
+                <strong>{plan.status.replaceAll("_", " ")}</strong> ·{" "}
+                {plan.planId}
+              </p>
+              {plan.context.migrationVersion !== version ||
+              plan.context.targetClusterId !== targetId ? (
+                <p>Previous scope or target — not current evidence.</p>
+              ) : (
+                <ul>
+                  {plan.context.preparationBlockers.map((blocker) => (
+                    <li key={blocker}>
+                      {blocker.replaceAll("_", " ").toLowerCase()}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {plan.context.migrationVersion === version &&
+                plan.context.targetClusterId === targetId &&
+                plan.context.sourcePreparation &&
+                (() => {
+                  const report = plan.context.sourcePreparation;
+                  const coverage = report.coverage;
+                  return (
+                    <details>
+                      <summary>
+                        Source preparation snapshot ·{" "}
+                        {coverage.admissionShapeVerified} /{" "}
+                        {coverage.selectedResources} definitions verified
+                      </summary>
+                      <p>
+                        Export {report.exportId}. Source coverage at draft
+                        creation; not a live target readiness decision.
+                        Re-create a draft after changes to source mappings or
+                        artifacts.
+                      </p>
+                      <p>
+                        {coverage.targetPrerequisiteCount} target prerequisites
+                        require separate review.
+                      </p>
+                      {report.targetPreview &&
+                        (report.targetPreview.status ===
+                        "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
+                          <p className={styles.warning}>
+                            Target preview blocked:{" "}
+                            {report.targetPreview.reason
+                              .replaceAll("_", " ")
+                              .toLowerCase()}
+                            .
+                          </p>
+                        ) : (
+                          <section>
+                            <h4>Offline target package snapshot</h4>
+                            <p>
+                              {
+                                report.targetPreview.report
+                                  .renderedResourceCount
+                              }{" "}
+                              rendered definitions ·{" "}
+                              {
+                                report.targetPreview.report
+                                  .controllerManagedClaimCount
+                              }{" "}
+                              controller-managed claims ·{" "}
+                              {
+                                report.targetPreview.report
+                                  .publicationRequestCount
+                              }{" "}
+                              image publication requests.
+                            </p>
+                            <p>
+                              Bound to the registered target at draft creation,
+                              not a live authenticated cluster session.
+                            </p>
+                            <ul>
+                              {Object.entries(
+                                report.targetPreview.report.targetResources
+                                  .counts,
+                              ).map(([action, count]) => (
+                                <li key={action}>
+                                  {action.replaceAll("_", " ").toLowerCase()}:{" "}
+                                  {count}
+                                </li>
+                              ))}
+                            </ul>
+                            <ul>
+                              {report.targetPreview.report.blockers.map(
+                                (code) => (
+                                  <li key={code}>
+                                    {code.replaceAll("_", " ").toLowerCase()}
+                                  </li>
+                                ),
+                              )}
+                            </ul>
+                          </section>
+                        ))}
+                      <ul>
+                        {Object.entries(coverage.blockers).map(
+                          ([code, count]) => (
+                            <li key={code}>
+                              {code.replaceAll("_", " ").toLowerCase()} ({count}
+                              )
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                      <ul>
+                        {coverage.resourceFindings
+                          .filter((r) => r.blockers.length > 0)
+                          .map((r) => (
+                            <li
+                              key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
+                            >
+                              {r.kind} {r.namespace ? `${r.namespace}/` : ""}
+                              {r.name}:{" "}
+                              {r.blockers
+                                .map((b) =>
+                                  b.replaceAll("_", " ").toLowerCase(),
+                                )
+                                .join("; ")}
+                            </li>
+                          ))}
+                      </ul>
+                    </details>
+                  );
+                })()}
+              {canEdit && plan.status === "DRAFT" && (
+                <button disabled={busy} onClick={() => void cancelDraft(plan)}>
+                  Cancel draft
+                </button>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}

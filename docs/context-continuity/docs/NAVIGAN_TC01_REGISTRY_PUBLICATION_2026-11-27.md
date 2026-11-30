@@ -1,0 +1,13 @@
+# TC-01 registry publication preparation — 27 November 2026
+
+## 27 November 2026 — TC-01 registry publication preparation (local candidate)
+
+- Static PROD API baseline remains `c71af79758b45333f599cb45d6854dc19ed1c395`. User confirmed the target resource classification candidate applied five reviewed files and passed 211 focused WSL tests. Earlier dependency namespace frontend TypeScript check passed. No new Git or AWS changes.
+- Add provider-neutral image publication request preparation against the exact ValidationBinding, immutable verified workspace export digest, source/target workload and container identities, reviewed image mappings and server-resolved exact destination repository allowlist. Deduplicate identical requests; reject conflicting artifacts, incomplete evidence and unapproved destinations. Bind each request to the version-pinned archive and its full SHA-256 and size. Recheck full archive hash and existing OCI content verification before a future writer may use it.
+- Assess only fresh, authenticated destination manifest GET evidence using exact target references, binding and plan digests, response manifest byte hash and registry digest. Report manifest digest observation separately from complete image availability, pull authorization and target readiness. No credentials, raw manifest bytes or signed URLs in findings. Internal plans contain private storage pins and must not be exposed to clients.
+- Focused reconstructed-source regression: 234 passed, including an actual OCI archive preflight fixture. Full WSL verification pending application. No live registry access or push, repository creation, database changes, API/UI integration or executor registration. This is a publication planning and verification foundation, not operational publication. The backend must resolve and persist approvals and pins, enforce storage scope, and authorize the separate provider-neutral writer with bounded leases, credentials and cleanup. Never trust client-supplied observations, allowlists or approval assertions.
+- Next: integrate publication preparation and resource classification with persisted preparation and existing runtime validation contracts, implement an authorized registry writer (ECR first, generic contract), connect UI, and verify live publication and target pull access. Workload-only scope and separate persistent data handling retained. Do not deploy individual helpers.
+
+## Acceptance boundary
+
+This helper is not connected to a live registry writer, public API or UI. No permission to publish images or run workloads is granted. Fresh live evidence and governed execution remain required.

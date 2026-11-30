@@ -35,6 +35,7 @@ import {
   type TargetCompatibilityResponse,
 } from "./service";
 import { ArtifactWorkspacePanel } from "./artifact-workspace-panel";
+import { RuntimeValidationPanel } from "./runtime-validation-panel";
 import { MigrationActions } from "./migration-actions";
 import { AssociatedResourcesTable } from "./associated-resources-table";
 import flow from "./migration-experience.module.css";
@@ -1028,6 +1029,16 @@ export function SourceMigrationWorkspace({
                 </table>
               </div>
             </div>
+          )}
+          {currentCompatibility && identity && (
+            <RuntimeValidationPanel
+              key={`${identity.subject}:${identity.authorizationRevision ?? 0}:${migration.migrationId}:${migration.version}:${targetId}`}
+              actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
+              migrationId={migration.migrationId}
+              version={migration.version}
+              targetId={targetId}
+              canEdit={canEdit}
+            />
           )}
           <MigrationActions
             back={

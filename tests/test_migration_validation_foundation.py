@@ -1,0 +1,132 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
+
+import pytest
+from pydantic import ValidationError
+
+from navigan.modules.migration_management import validation_plans as vp
+from navigan.modules.migration_management import validation_jobs as vj
+from navigan.modules.migration_management.handler import route_of
+from navigan.modules.migration_management.validation_contracts import (
+    ValidationBinding, ValidationPlan, ValidationTask,
+)
+from navigan.shared.errors import ApiError
+
+MIG = 'MIG-' + '1'*32
+VAL = 'VAL-' + '2'*32
+WS = 'AWS-' + '3'*32
+A = 'a'*64
+NOW = datetime.now(timezone.utc)
+
+
+def prepared():
+    binding = ValidationBinding(platformInstanceId='DEV',customerId='CUS-test',environmentId='ENV-test',
+        migrationId=MIG,migrationVersion=1,sourceClusterId='SRC-test',assessmentVersion=1,sourceInventoryDigest=A,
+        targetClusterId='CLU-test',targetPlatform='EKS',targetIdentityDigest=A,targetInventoryDigest=A,
+        workspaceId=WS,exportId='EXP-test',exportManifestDigest=A,scopeDigest=A,mappingDigest=A,
+        renderedManifestDigest=A,dataStrategy='DATA_MIGRATION_HANDLED_SEPARATELY')
+    plan = ValidationPlan(planId=VAL,version=1,binding=binding,tasks=[ValidationTask(taskId='storage',capability='STORAGE',inputDigest=A,validationMode='ISOLATED')],
+                          createdAt=NOW-timedelta(minutes=2),validUntil=NOW+timedelta(minutes=30))
+    return dict(plan_id=VAL,status='DRAFT',prepared_plan=plan.model_dump(mode='json'),plan_digest=plan.plan_digest(),
+                created_by='maker',submitted_by=None,approved_by=None,approved_plan_digest=None)
+
+
+def assert_code(code, fn, *args, **kwargs):
+    with pytest.raises(ApiError) as err:
+        fn(*args, **kwargs)
+    assert err.value.code == code
+
+
+@pytest.mark.parametrize('method,suffix,route', [('POST','', 'validation_plan_create'),('GET','', 'validation_plan_list'),
+    ('GET','/'+VAL,'validation_plan_get'),('POST','/'+VAL+'/submit','validation_plan_submit'),
+    ('POST','/'+VAL+'/approve','validation_plan_approve'),('POST','/'+VAL+'/execute','validation_plan_execute'),
+    ('POST','/'+VAL+'/cancel','validation_plan_cancel')])
+def test_validation_routes(method,suffix,route):
+    assert route_of(method,f'/api/v1/migrations/{MIG}/validation-plans{suffix}')[0] == route
+
+
+def test_browser_cannot_supply_trusted_plan_or_evidence():
+    with pytest.raises(ValidationError):
+        vp.CreateValidationDraft(version=1,workspaceId=WS,prepared_plan={})
+    with pytest.raises(ValidationError):
+        vp.ValidationPlanAction(version=1,reason='submit',outcome='PASSED')
+
+
+def test_unprepared_draft_cannot_submit():
+    row = prepared()
+    row.update(prepared_plan=None,plan_digest=None)
+    assert_code('VALIDATION_PREPARATION_REQUIRED',vp.transition,row,'submit','maker',None,NOW)
+
+
+def test_exact_plan_digest_required():
+    row=prepared()
+    assert_code('VALIDATION_PLAN_DIGEST_MISMATCH',vp.transition,row,'submit','maker',A,NOW)
+    assert vp.transition(row,'submit','maker',row['plan_digest'],NOW)=='SUBMITTED'
+
+
+def test_expired_plan_rejected():
+    row=prepared()
+    assert_code('VALIDATION_PLAN_EXPIRED',vp.transition,row,'submit','maker',row['plan_digest'],NOW+timedelta(hours=1))
+
+
+@pytest.mark.parametrize('actor',['maker','submitter'])
+def test_separation_of_duties(actor):
+    row=prepared(); row.update(status='SUBMITTED',submitted_by='submitter')
+    assert_code('SEPARATION_OF_DUTIES_REQUIRED',vp.transition,row,'approve',actor,row['plan_digest'],NOW)
+    assert vp.transition(row,'approve','architect',row['plan_digest'],NOW)=='APPROVED'
+
+
+def test_approved_plan_cannot_execute_without_adapter():
+    row=prepared(); row.update(status='APPROVED',submitted_by='maker',approved_by='architect',approved_plan_digest=row['plan_digest'])
+    assert_code('VALIDATION_EXECUTOR_UNAVAILABLE',vp.transition,row,'execute','maker',row['plan_digest'],NOW)
+
+
+def test_cancel_draft_and_reject_wrong_transition():
+    row=prepared()
+    assert vp.transition(row,'cancel','maker',None,NOW)=='CANCELLED'
+    assert_code('INVALID_VALIDATION_TRANSITION',vp.transition,row,'approve','architect',row['plan_digest'],NOW)
+
+
+def test_feature_disabled_by_default(monkeypatch):
+    monkeypatch.delenv('MIGRATION_RUNTIME_VALIDATION_ENABLED',raising=False)
+    service=Mock()
+    assert_code('ROUTE_NOT_FOUND',vp.authorize,service,MIG,'create')
+    service.repo.get.assert_not_called()
+
+
+def test_scope_rechecked_for_approval(monkeypatch):
+    monkeypatch.setenv('MIGRATION_RUNTIME_VALIDATION_ENABLED','true')
+    service=Mock(); service.repo.get.return_value={'customer_id':'CUS-test','created_by':'maker'}
+    vp.authorize(service,MIG,'approve',lock=True)
+    service.access.require.assert_called_once_with('migration.approve')
+    service.access.require_customer.assert_called_once_with('CUS-test','maker')
+    service.repo.get.assert_called_once_with(MIG,lock=True)
+
+
+def test_no_adapter_no_claim():
+    db=Mock()
+    assert vj.claim(db) is None
+    db.execute.assert_not_called()
+
+
+def test_claim_uses_fenced_lease_and_only_queued_jobs():
+    db=Mock()
+    vj.claim(db,{'EKS':object()})
+    sql,params=db.execute.call_args.args
+    assert 'SKIP LOCKED' in sql and "j.status='QUEUED'" in sql
+    assert 'approved_plan_digest=j.plan_digest' in sql
+    assert params[0]==['EKS'] and len(params[1])==32
+
+
+def test_lease_expiry_requires_cleanup_not_replay():
+    db=Mock(); vj.require_reconciliation(db)
+    sql,_=db.execute.call_args.args
+    assert "status='CLEANUP_REQUIRED'" in sql
+    assert 'lease_until<=now()' in sql
+    assert "status='QUEUED'" not in sql
+
+
+def test_prepared_plan_cannot_cross_migration_context():
+    row=prepared()
+    row.update(migration_id=MIG, context={'customerId':'CUS-other'})
+    assert_code('VALIDATION_PLAN_BINDING_MISMATCH',vp.transition,row,'submit','maker',row['plan_digest'],NOW)
