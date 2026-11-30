@@ -7,6 +7,7 @@ export interface PublicRuntimeConfig {
   migrationConnectorImageRepository: string;
   migrationConnectorImageDigest: string;
   migrationUiPreview: boolean;
+  migrationTargetPreparation?: boolean;
 }
 
 const fields = [
@@ -26,12 +27,13 @@ export function parsePublicConfig(value: unknown): PublicRuntimeConfig {
   const item = value as Record<string, unknown>;
   if (
     Object.keys(item).some(
-      (key) => ![...fields, "migrationUiPreview"].includes(key),
+      (key) => ![...fields, "migrationUiPreview", "migrationTargetPreparation"].includes(key),
     ) ||
     fields.some(
       (key) => typeof item[key] !== "string" || item[key].length > 2048,
     ) ||
-    typeof item.migrationUiPreview !== "boolean"
+    typeof item.migrationUiPreview !== "boolean" ||
+    (item.migrationTargetPreparation !== undefined && typeof item.migrationTargetPreparation !== "boolean")
   ) {
     throw new Error("Invalid public runtime configuration.");
   }
@@ -99,6 +101,7 @@ export function publicConfigFromEnvironment(
       "MIGRATION_CONNECTOR_IMAGE_REPOSITORY",
     ),
     migrationConnectorImageDigest: read("MIGRATION_CONNECTOR_IMAGE_DIGEST"),
+    ...(env.NAVIGAN_PUBLIC_MIGRATION_TARGET_PREPARATION_ENABLED === "true" ? { migrationTargetPreparation: true } : {}),
     migrationUiPreview:
       env.NODE_ENV !== "production" && read("MIGRATION_UI_PREVIEW") === "true",
   });

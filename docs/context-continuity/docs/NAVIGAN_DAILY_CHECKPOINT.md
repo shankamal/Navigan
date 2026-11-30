@@ -1,3 +1,194 @@
+
+## 27 November 2026 — Runtime validation local integration checkpoint
+
+### Verified implementation
+- Phase 2 static compatibility enhancements retained.
+- RV-01 through RV-10 local foundation and integration
+  candidate implemented.
+- Backend regression: 836 passed, 1 skipped.
+- Frontend regression: 622 passed across full run and
+  isolated timeout recovery.
+- TypeScript validation passed.
+- Frontend production build passed.
+- Static page generation: 29/29.
+- Missing IBM Plex Sans dependency restored at locked version.
+- Git diff validation passed.
+
+### Current limitations
+- Runtime execution remains disabled.
+- Trusted target rendering and registry publication incomplete.
+- Authorized target executor not registered.
+- Actual runtime job execution and durable evidence pending.
+- Database migration and API Gateway integration pending.
+- No production deployment performed for this candidate.
+
+### Mandatory architecture boundaries
+- Cloud and container distribution independent core.
+- EKS first target adapter.
+- Customer, cluster and application independent.
+- Separate authorized executor.
+- Existing discovery connectors remain read-only.
+- Workload migration only; persistent data handled separately.
+- No hardcoded RetailFlow or target-cluster configuration.
+- Preserve unrelated local changes.
+
+### Immediate next action
+Implement operational runtime validation as one consolidated
+milestone covering trusted deployment preparation, authorized
+target execution, evidence persistence, verified cleanup and
+Target Compatibility report integration.
+
+Review release blockers documented in:
+docs/migration/runtime-validation-integration.md
+
+No further full regression until substantive implementation
+changes are completed. No commit, merge or production deployment
+without the established review and authorization process.
+
+## 27 November 2026 — Migration Phase 2 static compatibility checkpoint
+### Verified baseline
+
+- Repository: shankamal/Navigan.
+- Branch: feature/restore-white-ui-ebs-csi.
+- HEAD: 2d6475f0b390c185d381243b584558300cac9c7d.
+- PR #29: Migration compatibility implementation merged.
+- PR #30: Migration API release branch safeguard merged.
+- PR #31: Reviewed collector compatibility safeguard merged.
+
+### Production deployment completed
+
+- Scoped Migration API production deployment succeeded.
+- Migration Lambda package and production configuration verified
+  by the deployment script.
+- Existing Workspace Layout v2 preserved.
+- Existing collector compatibility verified.
+- Repository and image collectors were not redeployed.
+- Source agents and frontend were not updated.
+- No database schema or EKS infrastructure changes.
+- RetailFlow functional assessment exercised the updated API.
+- Target compatibility remains PENDING_EVIDENCE.
+
+### Post-deployment functional findings
+
+- Seven selected workloads and fifteen supporting resources.
+- Twenty-two selected resources evaluated.
+- Target EBS StorageClass mappings are configured correctly.
+- Target StorageClass and CSI driver identity observed.
+- Supporting Services marked RECREATE were incorrectly treated
+  as excluded by the network dependency evaluator.
+- Persistent data strategy in the saved draft remains to be verified.
+- Actual provisioning, mounting, admission, scheduling,
+  authorization and connectivity remain unverified.
+
+### Phase 2 implementation — locally completed
+
+1. Network dependency scope:
+   Recognize MIGRATE and RECREATE treatments.
+   Preserve independent target connectivity safeguards.
+
+2. Storage mapping requirements:
+   Compare mapped capacity against source PVC requirements.
+   Identify access-mode mapping discrepancies.
+   Preserve legacy mappings and stale-evidence safeguards.
+
+3. Advanced scheduling:
+   Calculate observed regular and init-container request floor.
+   Evaluate combined capacity, selectors and tolerations.
+   Avoid false conclusions from missing toleration values.
+   Effective demand and actual placement remain unverified.
+
+4. Identity evidence:
+   Evaluate planned ServiceAccount and Secret dependencies.
+   Correlate named accounts with current target inventory.
+   Preserve effective RBAC and registry authorization gates.
+
+5. Target networking:
+   Correlate Services, Ingresses and NetworkPolicies.
+   Distinguish observed identities from missing observations.
+   Do not infer connectivity, ownership or policy enforcement.
+
+6. Consolidated readiness:
+   Prevent source-first DIRECT or ASSISTED recommendations
+   when required resource-level compatibility remains unresolved.
+   Preserve existing source blockers and legacy behavior.
+
+### Consolidated regression
+
+- 708 passed.
+- 1 skipped.
+- 0 failures.
+- Execution time: 41.11 seconds.
+- git diff --check passed.
+- Six modified files and six new files.
+- Tracked diff: 500 insertions and six deletions.
+- New untracked implementation and tests are additional.
+- Exact reason for the current skipped test not re-established.
+
+### Phase 2 files
+
+Modified:
+- src/navigan/modules/migration_management/network_evidence.py
+- src/navigan/modules/migration_management/resource_compatibility.py
+- src/navigan/modules/migration_management/scheduling_evidence.py
+- src/navigan/modules/migration_management/service.py
+- src/navigan/modules/migration_management/storage_evidence.py
+- tests/test_migration_network_scope_evidence.py
+
+New:
+- src/navigan/modules/migration_management/identity_evidence.py
+- tests/test_migration_combined_scheduling_evidence.py
+- tests/test_migration_identity_target_evidence.py
+- tests/test_migration_resource_readiness_gate.py
+- tests/test_migration_storage_mapping_requirements.py
+- tests/test_migration_target_network_evidence.py
+
+### Release status
+
+- Phase 2 changes are locally implemented and regression-tested.
+- Not committed, published, merged or deployed.
+- Preserve all local implementation and unrelated working-tree files.
+- Do not reset, clean, stash or switch branches.
+- Do not repeat completed regression or production deployment
+  without a meaningful implementation change.
+
+### Remaining scope
+
+Design governed runtime validation for:
+
+- Kubernetes schema, admission and authorization.
+- CSI provisioning, PVC binding and mounting.
+- Effective Pod demand and actual scheduling.
+- ServiceAccount, RBAC and workload identity.
+- Target container registry authorization.
+- Service routing, DNS, ingress and network policies.
+- Evidence-backed migration readiness and approval.
+
+### Architecture and scope boundaries
+
+- Existing API-based Navigan architecture.
+- Cloud and container distribution agnostic.
+- Workload migration only.
+- Persistent data migration handled separately.
+- Backup and restore excluded.
+- No manual per-cluster workaround.
+- No connector permission expansion or infrastructure changes
+  without approved design.
+- No intermediate production deployment.
+
+### Immediate next action
+
+Review the existing artifact workspace, target connector,
+GitOps execution and approval capabilities.
+
+Prepare a governed runtime validation design covering
+execution isolation, authorization, evidence binding,
+timeouts, cleanup and failure recovery.
+
+Obtain architecture approval before implementation.
+Preserve all locally tested Phase 2 changes.
+
+---
+
 ## 24 November 2026 — AI governance and product checkpoint reconciliation (current recovery entry)
 
 - PR #21 merged into main at 26c54546; PR #22 merged into active branch at 689be50. User terminal confirmed documentation-only fast-forward, four changed documentation files, no tracked changes and nine preserved untracked entries.
@@ -811,3 +1002,53 @@ This checkpoint consolidates the upgrade work since the earlier checkpoint, not 
 - Preserve authorization checks, approved windows and scoped execution. No upgrade or actual approval was performed by the agent. Do not repeat Cognito name updates, migrations, compatibility deployment or backend release without a new reason.
 - Source is in public shankamal/Navigan, branch feature/eks-upgrade-readiness. Agent workspace /workspace/scratch/ab0983dc9e6c/Navigan; user's WSL /mnt/b/Langchain_Ai/Navigan-migration-test; deployment interpreter /mnt/b/Langchain_Ai/navigan-deploy-venv/bin/python. AWS profile navigan, region ap-south-1; PROD navigan.click. No AWS credentials in agent workspace.
 - Preserve unrelated dirty ZIP/design-qa and historical continuity work. Source-only GitHub publication previously excluded private continuity/fixtures. This checkpoint is saved locally; do not claim it was published to GitHub. No reset/clean or additional worktree to resume.
+
+
+## 27 November 2026 — TC-01 source preparation candidate applied and focused tests passed
+
+See [TC-01 source preparation](NAVIGAN_TC01_PREPARATION_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 dependency artifact enrollment candidate applied and focused tests passed
+
+See [TC-01 dependency artifact enrollment](NAVIGAN_TC01_DEPENDENCY_ARTIFACTS_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 target rendering candidate applied and focused tests passed
+
+See [TC-01 target rendering](NAVIGAN_TC01_TARGET_RENDERING_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 StatefulSet storage candidate applied and focused tests passed
+
+See [TC-01 StatefulSet storage](NAVIGAN_TC01_STATEFUL_STORAGE_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 dependency namespace confirmation candidate applied
+
+Focused full-checkout backend tests passed. Frontend TypeScript validation passed. See [TC-01 namespace confirmation](NAVIGAN_TC01_DEPENDENCY_NAMESPACE_2026-11-27.md). No commit, push or AWS changes. Runtime readiness remains blocked.
+
+
+## 27 November 2026 — TC-01 target resource classification candidate applied
+
+Focused WSL backend tests passed. See [TC-01 target resources](NAVIGAN_TC01_TARGET_RESOURCES_2026-11-27.md). No Git commit, push or AWS changes; live target observation and review integration remain pending.
+
+
+## 27 November 2026 — TC-01 registry publication preparation candidate applied
+
+Focused WSL backend tests passed. See [TC-01 registry publication preparation](NAVIGAN_TC01_REGISTRY_PUBLICATION_2026-11-27.md). No Git commit, push or AWS changes; live registry writer, review and runtime integration remain pending.
+
+
+## 27 November 2026 — TC-01 integrated target package candidate applied
+
+Focused WSL backend tests passed. See [TC-01 integrated target package](NAVIGAN_TC01_TARGET_PACKAGE_2026-11-27.md). No Git commit, push or AWS changes; persisted preparation, API/UI integration and live executors remain pending.
+
+
+## 27 November 2026 — TC-01 source preparation API candidate applied
+
+Focused WSL backend tests and frontend TypeScript check passed. See [TC-01 source preparation API](NAVIGAN_TC01_SOURCE_PREPARATION_API_2026-11-27.md). No Git commit, push or AWS changes; full target mapping integration and live executors remain pending.
+
+
+## 27 November 2026 — TC-01 target package draft preview candidate applied
+
+Focused WSL backend tests and frontend TypeScript check passed. See [TC-01 target package draft preview](NAVIGAN_TC01_TARGET_PREVIEW_2026-11-27.md). No Git commit, push or AWS changes; deployment-owned destination policy, trusted execution preparation and live executors remain pending.

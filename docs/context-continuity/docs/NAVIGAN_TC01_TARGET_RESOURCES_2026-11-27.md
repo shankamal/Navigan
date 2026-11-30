@@ -1,0 +1,13 @@
+# TC-01 target resource classification — 27 November 2026
+
+## 27 November 2026 — TC-01 target resource classification (local candidate)
+
+- Deployed static API baseline remains `c71af79758b45333f599cb45d6854dc19ed1c395`. User confirmed dependency namespace candidate applied ten reviewed files, 181 focused WSL tests passed and frontend TypeScript validation passed. Prior WSL runs: 157, 122, 123 and 138 focused tests (overlapping suites). No new Git or AWS changes.
+- Add internal read-only classification of rendered ordinary Kubernetes resources against exact authenticated target GET observations and server-resolved ownership reviews. Bind evidence to the existing complete ValidationBinding, candidate manifest and mapping digests, exact namespaced API path, served API and active namespace. An exact object-specific NotFound response can yield CREATE_CANDIDATE; omission from inventory, forbidden/unavailable reads and stale observations do not establish absence. Conservative five-minute observation freshness bound for this candidate; not an execution authorization.
+- Existing objects with explicit differing configuration are conflicts. Additional/defaulted configuration, controller ownership, deletion or missing ownership review remain review-required. An exact configuration plus reviewed UID, resourceVersion, candidate/observed configuration digests and binding yields REUSE_CANDIDATE only. Reports expose identities, reason codes and counts, not object contents. No mutation, takeover, admission or runtime readiness is granted.
+- Focused reconstructed-snapshot regression: 211 passed. Full checkout validation of this increment is pending until application. No change to existing collector execution, database, public API, frontend or runtime adapter registration. Real target GET transport, trustworthy observation/approval persistence, controller-managed claims and Namespace/Secret prerequisites remain unresolved. Never accept client-supplied observations or approvals as trusted evidence.
+- Next: connect prepared package, mapping and target observation records to the existing governed runtime plan; then implement registry publication and authorized target execution. Complete integrated tests and shared collector compatibility review before a consolidated release. Workload-only scope and separate data handling retained.
+
+## Acceptance boundary
+
+This helper is not connected to a live executor, public API or UI. CREATE_CANDIDATE and REUSE_CANDIDATE are preparation findings, not permission to apply or adopt resources. Fresh live revalidation and governed execution remain required.

@@ -33,6 +33,7 @@ from .deployment_sources import SaveDeploymentSources, AnalyzeDeploymentSources
 from .workspace_collection import StartCollection
 from .artifact_workspace import CreateArtifactWorkspace
 from .workspace_export import CreateWorkspaceExport
+from . import validation_plans
 from .repository import Repository
 from .service import Service, TRANSITIONS
 from .source_connector_installation import SourceConnectorInstaller
@@ -172,6 +173,16 @@ def route_of(method, path):
     if not re.fullmatch(r"MIG-[a-f0-9]{32}", identifier):
         raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
 
+    if len(parts) >= 2 and parts[1] == "validation-plans":
+        if len(parts) == 2 and method in {"GET", "POST"}:
+            return ("validation_plan_list" if method == "GET" else "validation_plan_create"), identifier, None
+        if len(parts) >= 3 and re.fullmatch(r"VAL-[a-f0-9]{32}", parts[2]):
+            if len(parts) == 3 and method == "GET":
+                return "validation_plan_get", identifier, parts[2]
+            if len(parts) == 4 and method == "POST" and parts[3] in {"submit", "approve", "execute", "cancel"}:
+                return "validation_plan_" + parts[3], identifier, parts[2]
+        raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
+
     if (len(parts) == 4 and parts[1] == "artifact-workspaces" and parts[3] == "exports" and method == "POST"
             and re.fullmatch(r"AWS-[a-f0-9]{32}", parts[2])):
         return "workspace_export_create", identifier, parts[2]
@@ -250,6 +261,8 @@ def execute(event, principal, correlation):
         "workspace_export_create",
         "deployment_sources_save",
         "deployment_evidence_run",
+        "validation_plan_create", "validation_plan_submit", "validation_plan_approve",
+        "validation_plan_execute", "validation_plan_cancel",
     }
     idempotent = mutating and route != "source_cluster_enrollment"
 
@@ -291,7 +304,11 @@ def execute(event, principal, correlation):
                     "Use an integer version.",
                 ) from None
 
-        if route == "workspace_export_create":
+        if route == "validation_plan_create":
+            model = validation_plans.CreateValidationDraft
+        elif route.startswith("validation_plan_"):
+            model = validation_plans.ValidationPlanAction
+        elif route == "workspace_export_create":
             model = CreateWorkspaceExport
         elif route == "workspace_collection_start":
             model = StartCollection
@@ -358,7 +375,9 @@ def execute(event, principal, correlation):
 
         if not mutating:
             access.require("migration.view")
-            if route == "source_cluster_list":
+            if route in {"validation_plan_list", "validation_plan_get"}:
+                value = validation_plans.retrieve(Service(repo, access, correlation), identifier, action)
+            elif route == "source_cluster_list":
                 value = repo.list_source_clusters(query_of(event))
             elif route == "source_cluster_get":
                 from .repository import serialize
@@ -403,6 +422,8 @@ def execute(event, principal, correlation):
             else None
         )
         if replay:
+            if route.startswith("validation_plan_"):
+                validation_plans.authorize(Service(repo, access, correlation), identifier, route.removeprefix("validation_plan_"))
             if route in {"artifact_workspace_create", "workspace_collection_start", "workspace_export_create", "deployment_evidence_run"}:
                 access.require("migration.edit")
                 replay_migration = repo.get(identifier)
@@ -430,7 +451,13 @@ def execute(event, principal, correlation):
 
         service = Service(repo, access, correlation)
 
-        if route == "workspace_export_create":
+        if route == "validation_plan_create":
+            value = validation_plans.create(service, identifier, body)
+            status = 201
+        elif route.startswith("validation_plan_"):
+            value = validation_plans.change(service, identifier, action, route.removeprefix("validation_plan_"), body)
+            status = 200
+        elif route == "workspace_export_create":
             from .workspace_export import create as create_export
             value = create_export(service, identifier, action, body)
             status = 201
