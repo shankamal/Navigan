@@ -7,13 +7,11 @@ from navigan.modules.migration_management import validation_plans as vp
 from navigan.shared.errors import ApiError
 
 
-@pytest.mark.parametrize('strategy,treatment,expected', [
-    ('NO_PERSISTENT_DATA', 'MIGRATE', True),
-    ('NO_PERSISTENT_DATA', 'RECREATE', True),
-    ('NO_PERSISTENT_DATA', 'RETIRE', False),
-    ('DATA_MIGRATION_HANDLED_SEPARATELY', 'MIGRATE', False),
+@pytest.mark.parametrize('strategy', [
+    'NO_PERSISTENT_DATA', 'UNDECIDED', 'BACKUP_RESTORE', 'REPLICATION',
+    'DATA_MIGRATION_HANDLED_SEPARATELY',
 ])
-def test_context_flags_selected_persistent_claims(monkeypatch, strategy, treatment, expected):
+def test_saved_pvc_scope_uses_external_data_policy(monkeypatch, strategy):
     now = datetime.now(timezone.utc)
     sha = 'a' * 64
     service = Mock()
@@ -26,7 +24,7 @@ def test_context_flags_selected_persistent_claims(monkeypatch, strategy, treatme
     monkeypatch.setattr(vp, 'read', lambda *args: {'sourceClusterId': 'SRC-test', 'inventoryDigest': sha, 'artifacts': []})
     resources = [
         {'apiVersion':'apps/v1', 'kind':'Deployment', 'namespace':'apps', 'name':'app', 'treatment':'MIGRATE'},
-        {'apiVersion':'v1', 'kind':'PersistentVolumeClaim', 'namespace':'apps', 'name':'claim', 'treatment':treatment, 'dependency':True},
+        {'apiVersion':'v1', 'kind':'PersistentVolumeClaim', 'namespace':'apps', 'name':'claim', 'treatment':'MIGRATE', 'dependency':True},
     ]
     migration = {'migration_id':'MIG-test', 'customer_id':'CUS-test', 'status':'ASSESSMENT_READY', 'version':1,
                  'target_platform':'EKS', 'target_configuration':{'clusterId':'CLU-test'},
@@ -34,8 +32,11 @@ def test_context_flags_selected_persistent_claims(monkeypatch, strategy, treatme
                  'planning_draft':{'workflow':'SOURCE_FIRST','mode':'SELECTED_WORKLOADS','inventoryDigest':sha,
                                    'assessmentVersion':1,'resources':resources,'dataStrategy':strategy}}
     result = vp.current_context(service, migration, 'AWS-test')
-    assert ('PERSISTENT_DATA_STRATEGY_CONFLICT' in result['preparationBlockers']) is expected
-    assert result['dataStrategy'] == strategy
+    assert 'PERSISTENT_DATA_STRATEGY_CONFLICT' not in result['preparationBlockers']
+    assert 'WORKLOAD_ONLY_DATA_STRATEGY_REQUIRED' not in result['preparationBlockers']
+    assert result['dataStrategy'] == 'DATA_MIGRATION_HANDLED_SEPARATELY'
+    assert result['scopeDigest'] == vp.digest(migration['planning_draft'])
+    assert migration['planning_draft']['dataStrategy'] == strategy
 
 
 def test_prepared_plan_rejects_persisted_conflict():

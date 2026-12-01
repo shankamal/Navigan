@@ -6,6 +6,7 @@ import uuid
 
 from navigan.shared.errors import ApiError
 
+from .models import EXTERNAL_DATA_STRATEGY
 from .repository import serialize
 
 
@@ -646,7 +647,7 @@ class Service:
             class_details=snapshot.get("storageClassDetails"),
             csi_drivers=snapshot.get("csiDrivers"),
             mappings=draft.get("storageMappings") or [],
-            data_strategy=draft.get("dataStrategy"),
+            data_strategy=EXTERNAL_DATA_STRATEGY,
         )
         from .api_evidence import evaluate_api_versions
         api_observations = evaluate_api_versions(
@@ -665,7 +666,7 @@ class Service:
             source_resources, draft.get("resources") or [],
             findings, api_observations, storage_observations, observations,
             target_current=target_current,
-            data_strategy=draft.get("dataStrategy"),
+            data_strategy=EXTERNAL_DATA_STRATEGY,
             target_snapshot=snapshot,
         )
         # Source-first recommendations must agree with resource-level
@@ -1158,7 +1159,7 @@ class Service:
             raise ApiError(409, "ASSESSMENT_REQUIRED", "Complete assessment before planning migration.")
         assessment = self.repo.get_assessment(identifier)["assessment"]
         inventory = self.repo.get_source_inventory(identifier)["inventory"]
-        draft = body["planningDraft"]
+        draft = {**body["planningDraft"], "dataStrategy": EXTERNAL_DATA_STRATEGY}
         if (
             not assessment
             or not inventory

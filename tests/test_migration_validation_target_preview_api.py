@@ -46,6 +46,45 @@ def test_real_pipeline_preview_persistable_and_private(monkeypatch):
     assert 'contentBase64' not in raw and 'publicationPlan' not in raw and 'documents' not in snapshot['report']
 
 
+def test_enabled_draft_seals_inputs_without_returning_manifests(monkeypatch):
+    service, migration, context, _, _, selection, _ = setup(monkeypatch)
+    monkeypatch.setenv('MIGRATION_RUNTIME_VALIDATION_ENABLED', 'true')
+    monkeypatch.setenv('MIGRATION_EKS_ADMISSION_ENABLED', 'true')
+    monkeypatch.setenv('MIGRATION_EKS_ADMISSION_TARGET_ID', context['targetClusterId'])
+    monkeypatch.setattr(vp, 'authorize', lambda *args, **kwargs: migration)
+    monkeypatch.setattr(vp, 'current_context', lambda *args: context)
+    monkeypatch.setattr(vp, 'audit', Mock())
+    service.principal.user_id = service.access.user_id = 'maker'
+    service.access.has.return_value = True
+
+    def insert(sql, params):
+        if sql.startswith('INSERT INTO ' + vp.TABLE):
+            return Mock(fetchone=lambda: {
+                'plan_id': params[0], 'migration_id': params[1], 'version': 1, 'status': 'DRAFT',
+                'context': json.loads(params[3]), 'context_digest': params[4],
+                'created_by': params[5], 'plan_digest': params[7], 'approved_plan_digest': None,
+                'submitted_by': None, 'approved_by': None,
+            })
+        return Mock()
+
+    service.repo.db.execute.side_effect = insert
+    result = vp.create(service, migration['migration_id'], {
+        'version': migration['version'], 'workspaceId': context['workspaceId'],
+        'exportId': EXP, 'targetPreview': selection,
+    })
+
+    seal, inputs = service.repo.db.execute.call_args_list
+    prepared = vp.ValidationPlan.model_validate_json(seal.args[1][6])
+    documents = json.loads(inputs.args[1][1])
+    assert result['planDigest'] == prepared.plan_digest()
+    assert result['admissionAction'] == 'submit'
+    assert not result['executionReady']
+    assert 'validation_plan_inputs' in inputs.args[0]
+    assert list(documents) == [task.taskId for task in prepared.tasks]
+    assert all(tp.digest(documents[task.taskId]) == task.inputDigest for task in prepared.tasks)
+    assert all('spec' in document and document not in result.values() for document in documents.values())
+
+
 @pytest.mark.parametrize('change,reason', [('policy','TARGET_PREPARATION_POLICY_REQUIRED'),('customer','TARGET_PREPARATION_POLICY_REQUIRED'),('repo','PUBLICATION_DESTINATION_NOT_AUTHORIZED'),('image','COLLECTED_IMAGE_DIGEST_UNVERIFIED'),('inventory','TARGET_PREPARATION_SOURCE_INVENTORY_CHANGED')])
 def test_blocked_snapshot_preserves_source_coverage(monkeypatch,change,reason):
     s,m,c,w,client,selection,policy=setup(monkeypatch)

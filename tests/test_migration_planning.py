@@ -79,7 +79,7 @@ def test_planning_persists_without_changing_assessment_scope_or_approval(strateg
     original = copy.deepcopy(repo.rows[identifier])
     report = copy.deepcopy(repo.get_assessment.return_value)
     result = service.update(identifier, body)
-    assert result["planningDraft"]["dataStrategy"] == strategy
+    assert result["planningDraft"]["dataStrategy"] == "DATA_MIGRATION_HANDLED_SEPARATELY"
     assert result["planningDraft"]["resources"][0]["name"] == "retailflow-api"
     assert result["planningDraft"]["remediations"][0]["status"] == "EVIDENCE_ATTACHED"
     assert result["version"] == 2

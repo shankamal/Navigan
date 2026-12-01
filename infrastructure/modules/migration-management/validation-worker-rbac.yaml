@@ -1,0 +1,58 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: navigan-admission-validator-dry-run
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE, CONNECT]
+        resources: ["*", "*/*"]
+  matchConditions:
+    - name: navigan-validator
+      expression: "'navigan-admission-validator' in request.userInfo.groups"
+  validations:
+    - expression: "request.operation == 'CREATE' && has(request.dryRun) && request.dryRun"
+      message: "The Navigan validator may only perform admission dry-run creates."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: navigan-admission-validator-dry-run
+spec:
+  policyName: navigan-admission-validator-dry-run
+  validationActions: [Deny]
+---
+# Bind this role separately in each approved target namespace. This manifest
+# grants no group membership and creates no namespace bindings.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: navigan-admission-validator
+rules:
+  - apiGroups: [""]
+    resources: [resourcequotas, limitranges]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [configmaps, serviceaccounts, services, persistentvolumeclaims]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [create]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [create]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [create]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [create]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [create]

@@ -866,8 +866,17 @@ function readyExportWorkspace() {
     ],
   };
 }
-async function openExportWorkspace(canEdit = true) {
-  render(<ArtifactWorkspacePanel {...props} canEdit={canEdit} />);
+async function openExportWorkspace(
+  canEdit = true,
+  onExportCreated?: (workspaceId: string, exportId: string) => void,
+) {
+  render(
+    <ArtifactWorkspacePanel
+      {...props}
+      canEdit={canEdit}
+      onExportCreated={onExportCreated}
+    />,
+  );
   fireEvent.click(screen.getByText("Migration files & images"));
   fireEvent.click(screen.getByRole("button", { name: "Load workspaces" }));
   return screen.findByRole("button", { name: "Create workspace export" });
@@ -884,7 +893,8 @@ const exportedManifest = {
 it("creates and downloads a version-pinned export while retaining target review limits", async () => {
   api.get.mockResolvedValue({ data: { workspaces: [readyExportWorkspace()] } });
   api.post.mockResolvedValue({ data: exportedManifest });
-  fireEvent.click(await openExportWorkspace());
+  const onExportCreated = vi.fn();
+  fireEvent.click(await openExportWorkspace(true, onExportCreated));
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       "/migrations/MIG-one/artifact-workspaces/AWS-one/exports",
@@ -896,6 +906,10 @@ it("creates and downloads a version-pinned export while retaining target review 
     name: "Download export manifest",
   });
   expect(download).toHaveAttribute("href", exportedManifest.downloadUrl);
+  expect(onExportCreated).toHaveBeenCalledExactlyOnceWith(
+    "AWS-one",
+    exportedManifest.exportId,
+  );
   expect(screen.getByText(/Export saved to S3/)).toHaveTextContent(
     "2 collected artifacts · 1 historical exclusions · Target readiness not verified",
   );
@@ -907,10 +921,12 @@ it("creates and downloads a version-pinned export while retaining target review 
 it("does not offer a download when export verification fails", async () => {
   api.get.mockResolvedValue({ data: { workspaces: [readyExportWorkspace()] } });
   api.post.mockRejectedValue(new Error("object missing"));
-  fireEvent.click(await openExportWorkspace());
+  const onExportCreated = vi.fn();
+  fireEvent.click(await openExportWorkspace(true, onExportCreated));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Storage not configured",
   );
+  expect(onExportCreated).not.toHaveBeenCalled();
   expect(
     screen.queryByRole("link", { name: "Download export manifest" }),
   ).not.toBeInTheDocument();

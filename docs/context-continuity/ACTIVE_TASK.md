@@ -2,11 +2,9 @@
 
 ## Current action
 
-Complete the continuity-kit review. Begin Migration Batch 2 when the user resumes it. The user runs local commands in regular WSL. ChatGPT handles analysis, review and exact command handoffs.
+Continue Batch 2 from the verified local source-preparation checkpoint. Use the saved per-resource findings to distinguish missing definitions, namespace confirmation, and controller-managed PVC binding work. Keep the approved execution gates in place.
 
-## First action when Batch 2 resumes
-
-Inspect `/mnt/b/Langchain_Ai/Navigan-batch02` and any saved `Navigan_Batch02_recovery.patch` read-only. Capture the branch, HEAD, working-tree status, committed and uncommitted differences, and any existing test evidence. Compare against the verified Batch 1 main checkpoint `cce8048`. Preserve local work and recover it before deciding what remains to implement. Check the previously approved private EKS executor design against the recovered work. Carry forward approvals that still apply.
+Verify the quota observation increment in WSL and finish the remaining quota, scheduling, and CSI/PVC evidence. The admission database migration, grants, and original validator image smoke passed. Prepare the established PROD release steps for the private ECS worker, migration API and frontend. Verify worker network access, scoped EKS identity, the target's dry-run policy and database grants before enabling admission. Check persisted results against all 22 selected resources in the UI.
 
 ## Migration sequence
 

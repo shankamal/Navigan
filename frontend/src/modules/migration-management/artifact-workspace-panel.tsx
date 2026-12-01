@@ -90,6 +90,7 @@ export function ArtifactWorkspacePanel({
   navigation,
   fixedScope = false,
   stage,
+  onExportCreated,
 }: {
   migrationId: string;
   version: number;
@@ -103,6 +104,7 @@ export function ArtifactWorkspacePanel({
   navigation?: { back: ReactNode; next: ReactNode };
   fixedScope?: boolean;
   stage?: "collect" | "review";
+  onExportCreated?: (workspaceId: string, exportId: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [artifactGroup, setArtifactGroup] = useState<
@@ -447,6 +449,7 @@ export function ArtifactWorkspacePanel({
           expiresAt: Date.now() + data.expiresInSeconds * 1000,
         },
       }));
+      onExportCreated?.(workspaceId, data.exportId);
     } catch (e) {
       const problem = normalizeApiError(e);
       setExports((items) => ({

@@ -54,6 +54,15 @@ ROUTES = (
     "POST /api/v1/source-clusters/{sourceClusterId}/install",
 )
 ROUTE_IDS = {route: f"NaviganProdArtifactRoute{i}" for i, route in enumerate(ROUTES)}
+VALIDATION_BASE = "/api/v1/migrations/{migrationId}/validation-plans"
+VALIDATION_ROUTES = (
+    f"GET {VALIDATION_BASE}",
+    f"POST {VALIDATION_BASE}",
+    f"GET {VALIDATION_BASE}/{{validationPlanId}}",
+    *(f"POST {VALIDATION_BASE}/{{validationPlanId}}/{action}"
+      for action in ("submit", "approve", "execute", "cancel")),
+)
+ROUTE_IDS.update({route: f"NaviganProdValidationRoute{i}" for i, route in enumerate(VALIDATION_ROUTES)})
 ALLOWED_CHILD = {"MigrationFunction": "AWS::Lambda::Function", POLICY: "AWS::IAM::Policy",
                  PERMISSION: "AWS::Lambda::Permission", **{key: "AWS::ApiGatewayV2::Route" for key in ROUTE_IDS.values()}}
 PREFIX = "navigan/modules/migration_management/"
@@ -186,7 +195,8 @@ def child_template(original, config, api, reference, routes, env, workspace, cod
     desired = {"AuthorizationType": "JWT", "AuthorizerId": reference["AuthorizerId"],
                "AuthorizationScopes": reference.get("AuthorizationScopes", []), "Target": reference["Target"]}
     existing = {r["RouteKey"]: r for r in routes}
-    for route in ROUTES:
+    selected_routes = (*ROUTES, *VALIDATION_ROUTES) if variables.get("MIGRATION_EKS_ADMISSION_ENABLED") == "true" else ROUTES
+    for route in selected_routes:
         if route in existing:
             require(all(existing[route].get(k, [] if k == "AuthorizationScopes" else None) == v for k, v in desired.items()),
                     "Existing artifact route has unexpected protection/integration: " + route)
@@ -422,6 +432,11 @@ def execute(session, path):
             and env.get("MIGRATION_WORKSPACE_BUCKET") == plan["workspaceBucket"], "Production API configuration verification failed")
     if plan.get('workspaceLayoutVersion') is not None:
         require(env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')==plan['workspaceLayoutVersion'],'Deployed workspace layout does not match release plan')
+    if plan.get("admissionTargetId"):
+        require(env.get("MIGRATION_EKS_ADMISSION_TARGET_ID") == plan["admissionTargetId"]
+                and env.get("MIGRATION_EKS_ADMISSION_ENABLED") == "true"
+                and env.get("MIGRATION_RUNTIME_VALIDATION_ENABLED") == "true",
+                "PROD admission configuration differs from the reviewed release plan")
     print("PROD migration API deployed. Collectors, source agents and frontend have not been updated. Authenticated workflow smoke tests remain required.")
 
 
@@ -429,10 +444,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", default="navigan")
     parser.add_argument("--workspace-layout-version",choices=("1","2"),help="Stage code with 1; activate 2 only after both collectors and storage permissions are upgraded")
+    parser.add_argument("--admission-target-id", help="Registered CLU ID covered by the reviewed PROD validator release")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--execute", type=Path, metavar="PLAN")
     args = parser.parse_args()
+    if args.admission_target_id and (args.execute or not re.fullmatch(r"CLU-[a-f0-9]{32}", args.admission_target_id)):
+        parser.error("--admission-target-id requires a registered CLU ID during release preparation")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
     if args.execute:
         execute(session, args.execute)
@@ -445,6 +463,11 @@ def main():
         if args.workspace_layout_version == "2":
             verify_layout_ready(session)
         env["MIGRATION_WORKSPACE_LAYOUT_VERSION"] = args.workspace_layout_version
+    if args.admission_target_id:
+        require(env.get("MIGRATION_TARGET_PREPARATION_ENABLED") == "true",
+                "Expected the existing PROD target preparation configuration")
+        env.update(MIGRATION_RUNTIME_VALIDATION_ENABLED="true", MIGRATION_EKS_ADMISSION_ENABLED="true",
+                   MIGRATION_EKS_ADMISSION_TARGET_ID=args.admission_target_id)
     policy = policy_document(session, env)
     # Detect route/policy collisions before any uploads or change-set writes.
     child_template(child, config, api, reference, routes, env, workspace, {"S3Bucket": "preflight"}, policy)
@@ -491,6 +514,8 @@ def main():
             "newCodeSha256": base64.b64encode(hashlib.sha256(package.read_bytes()).digest()).decode(),
             "workspaceBucket": workspace["WorkspaceBucketName"], "rootChanges": root_changes, "migrationChanges": child_changes,
             "workspaceLayoutVersion":env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')}
+    if args.admission_target_id:
+        plan["admissionTargetId"] = args.admission_target_id
     path = directory / "release-plan.json"
     path.write_text(json.dumps(plan, indent=2))
     print("Scoped API change set validated; not executed. Release plan: " + str(path))

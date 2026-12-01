@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated private ECS admission dry-run worker for a registered EKS target
+Parameters:
+  ClusterArn: {Type: String}
+  WorkerImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  ExecutionRoleArn: {Type: String}
+  SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
+  SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
+  DatabaseProxyHost: {Type: String}
+  DatabaseName: {Type: String}
+  ValidatorDatabaseSecretArn: {Type: String}
+  SecretsKmsKeyArn: {Type: String}
+  TargetClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws:eks:[a-z0-9-]+:[0-9]{12}:cluster/[A-Za-z0-9][A-Za-z0-9_-]{0,99}'
+  TargetId:
+    Type: String
+    AllowedPattern: 'CLU-[a-f0-9]{32}'
+  DesiredCount:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+Resources:
+  ValidatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadRegisteredTargetAndValidatorDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: eks:DescribeCluster
+                Resource: !Ref TargetClusterArn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ValidatorDatabaseSecretArn
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref SecretsKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.${AWS::URLSuffix}'
+  ValidatorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  ValidatorTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !GetAtt ValidatorRole.Arn
+      ContainerDefinitions:
+        - Name: validator
+          Image: !Ref WorkerImage
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          StopTimeout: 30
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: DB_PROXY_HOST, Value: !Ref DatabaseProxyHost}
+            - {Name: DB_NAME, Value: !Ref DatabaseName}
+            - {Name: VALIDATOR_DB_SECRET_ARN, Value: !Ref ValidatorDatabaseSecretArn}
+            - {Name: DB_CA_BUNDLE, Value: /app/certs/global-bundle.pem}
+            - {Name: MIGRATION_EKS_ADMISSION_TARGET_ID, Value: !Ref TargetId}
+            - {Name: MIGRATION_EKS_ADMISSION_CLUSTER_ARN, Value: !Ref TargetClusterArn}
+            - {Name: MIGRATION_EKS_ADMISSION_ROLE_ARN, Value: !GetAtt ValidatorRole.Arn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ValidatorLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: validator
+  ValidatorService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterArn
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref ValidatorTask
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: !Ref SecurityGroupIds
+Outputs:
+  ValidatorRoleArn: {Value: !GetAtt ValidatorRole.Arn}
+  ValidatorServiceName: {Value: !GetAtt ValidatorService.Name}
+  ValidatorTaskDefinitionArn: {Value: !Ref ValidatorTask}

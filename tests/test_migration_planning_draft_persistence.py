@@ -80,6 +80,7 @@ def test_save_and_reload_explicit_namespace_selection(env):
         }]), "changeReason": "Save selected source scope",
     })
     assert saved["planning_draft"]["selectedNamespaces"] == ["retailflow"]
+    assert saved["planning_draft"]["dataStrategy"] == "DATA_MIGRATION_HANDLED_SEPARATELY"
     assert repo.get("MIG-test")["planning_draft"]["resources"][0]["name"] == "api"
     assert repo.current["migration_scope"]["namespaces"] == ["retailflow", "headlamp"]
     assert repo.saved == ["MIGRATION_PLANNING_UPDATED"]

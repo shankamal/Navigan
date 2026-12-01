@@ -86,6 +86,9 @@ def resolve_scope(planned, artifact_documents, *, confirmations=()):
                 matches = [k for k in all_keys if k[:2] == raw[:2] and k[3] == raw[3] and k[2] is not None]
                 if len(matches) > 1:
                     blockers['AMBIGUOUS_NAMESPACE'] += 1
+                    for match in matches:
+                        if match in keys:
+                            resource_blockers.setdefault(match, set()).add('AMBIGUOUS_NAMESPACE')
                     continue
                 if not matches:
                     blockers['DOCUMENT_OUTSIDE_EXACT_SCOPE'] += 1

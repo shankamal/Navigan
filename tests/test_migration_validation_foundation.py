@@ -81,6 +81,37 @@ def test_approved_plan_cannot_execute_without_adapter():
     assert_code('VALIDATION_EXECUTOR_UNAVAILABLE',vp.transition,row,'execute','maker',row['plan_digest'],NOW)
 
 
+def test_prepared_eks_job_is_queued_with_exact_approved_digest(monkeypatch):
+    monkeypatch.setenv('MIGRATION_RUNTIME_VALIDATION_ENABLED', 'true')
+    monkeypatch.setenv('MIGRATION_EKS_ADMISSION_ENABLED', 'true')
+    monkeypatch.setenv('MIGRATION_EKS_ADMISSION_TARGET_ID', 'CLU-test')
+    row = prepared()
+    context = {'workspaceId': WS, 'targetPlatform': 'EKS', 'targetClusterId': 'CLU-test',
+               'targetMappingSelection': {'retainSourceNamespaces': True, 'images': []}}
+    row.update(status='APPROVED', version=3, context=context, context_digest=vp.digest(context),
+               submitted_by='maker', approved_by='architect', approved_plan_digest=row['plan_digest'])
+    sealed = ValidationPlan.model_validate_json(vp.json_text(row['prepared_plan']))
+    monkeypatch.setattr(vp, 'authorize', lambda *args, **kwargs: {})
+    monkeypatch.setattr(vp, 'get_row', lambda *args, **kwargs: row)
+    monkeypatch.setattr(vp, 'current_context', lambda *args: context)
+    monkeypatch.setattr(vp, 'attach_source_preparation', lambda *args: context)
+    monkeypatch.setattr(vp, 'require_prepared', lambda *args: sealed)
+    monkeypatch.setattr(vp, 'public', lambda updated, access: updated)
+    monkeypatch.setattr(vp, 'audit', Mock())
+    service = Mock()
+    service.repo.db.execute.return_value.fetchone.side_effect = [
+        {'plan_id': VAL}, {**row, 'status': 'QUEUED', 'version': 4},
+    ]
+
+    result = vp.change(service, MIG, VAL, 'execute', {'version': 3, 'planDigest': row['plan_digest']})
+
+    assert result['status'] == 'QUEUED'
+    inputs, update, enqueue = service.repo.db.execute.call_args_list
+    assert 'validation_plan_inputs' in inputs.args[0]
+    assert update.args[1][0] == 'QUEUED'
+    assert enqueue.args[1][1:] == [VAL, sealed.plan_digest(), sealed.validUntil]
+
+
 def test_cancel_draft_and_reject_wrong_transition():
     row=prepared()
     assert vp.transition(row,'cancel','maker',None,NOW)=='CANCELLED'

@@ -66,10 +66,14 @@ def test_child_preserves_connector_role_trust_network_runtime_and_existing_route
     assert after["Parameters"] == before["Parameters"] and after["Outputs"] == before["Outputs"]
 
 
-def test_every_new_route_inherits_production_jwt_scopes_and_integration():
-    after = build()
-    assert len(release.ROUTES) == len(set(release.ROUTES))
+@pytest.mark.parametrize("admission_enabled", [False, True])
+def test_every_new_route_inherits_production_jwt_scopes_and_integration(admission_enabled):
+    after = build(env={"DB_NAME": "navigan", "MIGRATION_EKS_ADMISSION_ENABLED": str(admission_enabled).lower()})
+    assert len(release.ROUTE_IDS) == len(release.ROUTES) + len(release.VALIDATION_ROUTES)
     for route, logical in release.ROUTE_IDS.items():
+        if route in release.VALIDATION_ROUTES and not admission_enabled:
+            assert logical not in after["Resources"]
+            continue
         props = after["Resources"][logical]["Properties"]
         assert props == {"ApiId": "production-api", "RouteKey": route, "AuthorizationType": "JWT", **reference()}
     policy = after["Resources"][release.POLICY]["Properties"]

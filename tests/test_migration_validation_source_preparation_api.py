@@ -87,6 +87,17 @@ def test_exact_export_and_bundle_pins_and_redacted_coverage(monkeypatch):
     assert 'sourcePreparation' not in context
 
 
+def test_current_source_export_survives_migration_version_advance(monkeypatch):
+    service, migration, context, _, _, _, _, _ = scenario(monkeypatch)
+    migration['version'] += 1
+    context['migrationVersion'] = migration['version']
+
+    report = vp.source_preparation(service, migration, context, EXP)
+
+    assert report['coverage']['admissionShapeVerified'] == 1
+    assert report['coverage']['targetReady'] is False
+
+
 def test_missing_dependency_visible_and_gate_preserved(monkeypatch):
     service,migration,context,_,_,_,_,_=scenario(monkeypatch)
     migration['planning_draft']['resources'].append(dict(apiVersion='v1',kind='ConfigMap',namespace='apps',name='missing',treatment='RECREATE'))
@@ -120,6 +131,26 @@ def test_export_binding_mismatch(monkeypatch,field,value,code):
     assert client.get_object.call_count==1
 
 
+@pytest.mark.parametrize(('change', 'code'), [
+    ('inventory', 'VALIDATION_EXPORT_INVENTORY_MISMATCH'),
+    ('artifacts', 'VALIDATION_WORKSPACE_ARTIFACTS_CHANGED'),
+])
+def test_source_preparation_reports_stale_evidence_without_exposing_storage(monkeypatch, change, code):
+    service, migration, context, workspace, client, key, objects, export = scenario(monkeypatch)
+    if change == 'inventory':
+        export['inventoryDigest'] = 'different-inventory'
+        objects[key] = ('export-v1', canonical(export))
+    else:
+        workspace['artifacts'][0]['storage']['versionId'] = 'different-version'
+
+    with pytest.raises(ApiError) as error:
+        vp.source_preparation(service, migration, context, EXP)
+
+    assert error.value.code == code
+    assert key not in str(error.value)
+    assert client.get_object.call_count == 1
+
+
 def test_composite_or_bad_checksum_rejected(monkeypatch):
     service,migration,context,_,client,*_=scenario(monkeypatch)
     head=client.head_object.side_effect
@@ -136,7 +167,7 @@ def test_draft_creation_stores_snapshot_without_sealing_plan(monkeypatch):
     service.principal.user_id='maker'
     def insert(sql,params):
         if sql.startswith('INSERT INTO '+vp.TABLE):
-            assert 'prepared_plan' not in sql.split('RETURNING')[0]
+            assert params[6:] == [None, None]
             saved=json.loads(params[3]); assert params[4]==digest(saved)
             row=dict(plan_id=params[0],migration_id=params[1],version=1,status='DRAFT',context=saved,context_digest=params[4],plan_digest=None,approved_plan_digest=None,created_by='maker',submitted_by=None,approved_by=None)
             return Mock(fetchone=lambda:row)

@@ -152,39 +152,36 @@ describe("migration planning", () => {
     mock.targetCompatibility.mockResolvedValue({ resourceEvaluations: [] });
     mock.analyzeTarget.mockResolvedValue({ assessment: null });
   });
-  it.each(["BACKUP_RESTORE", "DATA_MIGRATION_HANDLED_SEPARATELY"])(
-    "persists resource selection and dependency confirmation with %s without altering assessment scope",
-    async (strategy) => {
-      open();
-      openTechnicalResources();
-      fireEvent.click(
-        screen.getByLabelText("Include Deployment retailflow/retailflow-api"),
-      );
-      fireEvent.click(
-        screen.getByLabelText("Include StatefulSet retailflow/postgres"),
-      );
-      fireEvent.click(screen.getByLabelText("Required dependency postgres"));
-      fireEvent.change(screen.getByLabelText("Data strategy"), {
-        target: { value: strategy },
-      });
-      fireEvent.click(screen.getByRole("button", { name: /3\s*Remediation/ }));
-      fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-      await waitFor(() => expect(mock.update).toHaveBeenCalled());
-      const input = mock.update.mock.calls[0][1];
-      expect(input.version).toBe(7);
-      expect(input.scope).toBeUndefined();
-      expect(input.planningDraft.resources).toHaveLength(2);
-      expect(input.planningDraft.resources[1].dependency).toBe(true);
-      expect(input.planningDraft.dataStrategy).toBe(strategy);
-      expect(
-        (
-          await screen.findAllByText(
-            "Planning draft saved. No cluster changes were applied.",
-          )
-        )[0],
-      ).toBeVisible();
-    },
-  );
+  it("saves workload scope and dependencies with persistent data handled externally", async () => {
+    open();
+    openTechnicalResources();
+    fireEvent.click(
+      screen.getByLabelText("Include Deployment retailflow/retailflow-api"),
+    );
+    fireEvent.click(
+      screen.getByLabelText("Include StatefulSet retailflow/postgres"),
+    );
+    fireEvent.click(screen.getByLabelText("Required dependency postgres"));
+    expect(screen.queryByLabelText("Data strategy")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /3\s*Remediation/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(mock.update).toHaveBeenCalled());
+    const input = mock.update.mock.calls[0][1];
+    expect(input.version).toBe(7);
+    expect(input.scope).toBeUndefined();
+    expect(input.planningDraft.resources).toHaveLength(2);
+    expect(input.planningDraft.resources[1].dependency).toBe(true);
+    expect(input.planningDraft.dataStrategy).toBe(
+      "DATA_MIGRATION_HANDLED_SEPARATELY",
+    );
+    expect(
+      (
+        await screen.findAllByText(
+          "Planning draft saved. No cluster changes were applied.",
+        )
+      )[0],
+    ).toBeVisible();
+  });
   it("analyzes explicit namespace scope through the guided Source flow", async () => {
     open();
     expect(
@@ -201,7 +198,7 @@ describe("migration planning", () => {
     expect(screen.getByText("retailflow-api")).toBeVisible();
     expect(screen.getByText("postgres")).toBeVisible();
     expect(
-      screen.getByText(/External databases, storage transfer/),
+      screen.getByText(/Review external database dependencies/),
     ).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: /Review source scope/ }),
@@ -712,7 +709,12 @@ describe("migration planning", () => {
       name: "Data and storage selection",
     });
     expect(storage).toBeVisible();
-    expect(screen.getByLabelText("Data strategy")).toHaveValue("UNDECIDED");
+    expect(screen.queryByLabelText("Data strategy")).not.toBeInTheDocument();
+    expect(
+      within(storage).getByText(
+        "Persistent data migration is handled outside Navigan.",
+      ),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Dependencies" }));
     expect(
       within(resourceReview).getByText("Dependency evidence"),

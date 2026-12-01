@@ -32,8 +32,16 @@ def test_missing_or_stale_confirmation(confirmation):
 
 
 def test_ambiguous_namespace_not_guessed():
-    app=res(); other=res(ns='other'); report,_=resolve([app,other],[document(app)],[app],[{**app,**SOURCE}])
-    assert report['blockers']['AMBIGUOUS_NAMESPACE']==1
+    app, other = res(), res(ns='other')
+    report, rendered = resolve([app, other], [document(app)], [app], [{**app, **SOURCE}])
+
+    assert report['blockers']['AMBIGUOUS_NAMESPACE'] == 1
+    assert rendered == []
+    assert {
+        finding['namespace']
+        for finding in report['resourceFindings']
+        if 'AMBIGUOUS_NAMESPACE' in finding['blockers']
+    } == {'apps', 'other'}
 
 
 def test_cross_namespace_linkage_rejected():

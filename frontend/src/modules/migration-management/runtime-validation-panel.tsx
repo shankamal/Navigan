@@ -23,6 +23,14 @@ const targetPreviewSchema = z.discriminatedUnion("status", [
     report: z.object({
       renderedResourceCount: z.number(),
       controllerManagedClaimCount: z.number(),
+      controllerManagedClaims: z
+        .array(
+          z.object({
+            namespace: z.string(),
+            name: z.string(),
+          }),
+        )
+        .optional(),
       publicationRequestCount: z.number(),
       blockers: z.array(z.string()),
       executionReady: z.literal(false),
@@ -60,11 +68,57 @@ const planSchema = z.object({
   version: z.number().int().positive(),
   status: z.string(),
   executionReady: z.literal(false),
+  planDigest: z.string().nullish(),
+  admissionAction: z.enum(["submit", "approve", "execute"]).optional(),
+  validationRun: z
+    .object({
+      status: z.string(),
+      admissionFindings: z.array(
+        z.object({
+          taskId: z.string(),
+          resource: z.object({
+            apiVersion: z.string(),
+            kind: z.string(),
+            namespace: z.string(),
+            name: z.string(),
+          }),
+          outcome: z.enum(["PASSED", "REMEDIATION_REQUIRED"]),
+          reason: z.string().nullable(),
+          placement: z
+            .object({
+              scheduling: z
+                .enum([
+                  "CANDIDATE_NODES_OBSERVED",
+                  "NO_CANDIDATE_NODES_OBSERVED",
+                  "PENDING_EVIDENCE",
+                ])
+                .optional(),
+              storage: z
+                .enum(["CLASS_AND_DRIVER_OBSERVED", "PENDING_EVIDENCE"])
+                .optional(),
+            })
+            .optional(),
+          namespacePolicy: z
+            .object({
+              status: z.enum([
+                "POLICIES_OBSERVED",
+                "NO_POLICIES_OBSERVED",
+                "UNAVAILABLE",
+              ]),
+              resourceQuotas: z.number().int().nonnegative().optional(),
+              limitRanges: z.number().int().nonnegative().optional(),
+            })
+            .optional(),
+        }),
+      ),
+    })
+    .optional(),
   context: z.object({
     migrationVersion: z.number(),
     targetClusterId: z.string(),
     workspaceId: z.string(),
     preparationBlockers: z.array(z.string()),
+    admissionPreparationBlocker: z.string().optional(),
     sourcePreparation: sourceCoverageSchema.optional(),
   }),
 });
@@ -82,18 +136,113 @@ const workspacesSchema = z.object({
   ),
 });
 
+const admissionNextActions: Record<string, string> = {
+  EKS_VALIDATION_HTTP_403: "Review validator RBAC and target admission policy.",
+  EKS_VALIDATION_HTTP_404: "Verify the target namespace and API resource.",
+  EKS_VALIDATION_HTTP_409: "Review conflicts with existing target resources.",
+  EKS_VALIDATION_HTTP_422:
+    "Review the rendered definition against the target schema and admission policy.",
+};
+
+const admissionActionLabels = {
+  submit: "Submit admission plan",
+  approve: "Approve admission plan",
+  execute: "Run admission dry-run",
+};
+
+const schedulingMessages = {
+  CANDIDATE_NODES_OBSERVED:
+    "Observed nodes match the request floor, selectors and hard taints. Free capacity and actual placement remain unverified.",
+  NO_CANDIDATE_NODES_OBSERVED:
+    "No observed node matches the request floor, selectors and hard taints. Review requests and placement constraints.",
+  PENDING_EVIDENCE:
+    "Refresh target node inventory and review the rendered workload’s resource requests and placement constraints.",
+};
+
+const storageMessages = {
+  CLASS_AND_DRIVER_OBSERVED:
+    "The target StorageClass and CSI driver were observed. Provisioning and mounting remain unverified.",
+  PENDING_EVIDENCE:
+    "Review the target StorageClass mapping, CSI inventory and claim requirements.",
+};
+
+function AdmissionResults({
+  run,
+}: {
+  run: z.infer<typeof planSchema>["validationRun"];
+}) {
+  if (run?.status === "STALE") {
+    return <p>The assessment context has changed. Prepare a current plan.</p>;
+  }
+  if (run?.status === "FAILED") {
+    return (
+      <p>
+        Admission validation stopped before recording a complete result. Review
+        the validator status and prepare a current plan to retry.
+      </p>
+    );
+  }
+  if (run?.status === "QUEUED" || run?.status === "RUNNING") {
+    return <p>Admission validation is {run.status.toLowerCase()}.</p>;
+  }
+  if (!run?.admissionFindings.length) {
+    return <p>No current admission results are available.</p>;
+  }
+  const namespaceFindings = new Map(
+    run.admissionFindings
+      .filter((finding) => finding.namespacePolicy)
+      .map((finding) => [finding.resource.namespace, finding.namespacePolicy]),
+  );
+  return (
+    <>
+      <p>Admission dry-run results for the selected target</p>
+      <ul>
+        {run.admissionFindings.map(
+          ({ taskId, resource, outcome, reason, placement }) => (
+            <li key={taskId}>
+              {resource.kind} {resource.namespace}/{resource.name} ·{" "}
+              {outcome === "PASSED"
+                ? "Admission passed"
+                : (admissionNextActions[reason ?? ""] ??
+                  "Review the target admission result.")}
+              {placement?.scheduling && (
+                <p>{schedulingMessages[placement.scheduling]}</p>
+              )}
+              {placement?.storage && (
+                <p>{storageMessages[placement.storage]}</p>
+              )}
+            </li>
+          ),
+        )}
+      </ul>
+      {Array.from(namespaceFindings, ([namespace, policy]) => (
+        <p key={namespace}>
+          {namespace} ·{" "}
+          {policy?.status === "UNAVAILABLE"
+            ? "Quota and limit range evidence unavailable. Review validator access and refresh."
+            : policy?.status === "NO_POLICIES_OBSERVED"
+              ? "No ResourceQuota or LimitRange objects observed."
+              : `${policy?.resourceQuotas} ResourceQuota and ${policy?.limitRanges} LimitRange objects observed. Review remaining quota for the selected workloads.`}
+        </p>
+      ))}
+    </>
+  );
+}
+
 export function RuntimeValidationPanel({
   migrationId,
   version,
   targetId,
   canEdit,
   actorKey,
+  sessionExport,
 }: {
   migrationId: string;
   version: number;
   targetId: string;
   canEdit: boolean;
   actorKey: string;
+  sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
   const base = `/migrations/${migrationId}`;
@@ -106,6 +255,7 @@ export function RuntimeValidationPanel({
     targetId,
   ];
   const [workspace, setWorkspace] = useState("");
+  const [reviewedPlanId, setReviewedPlanId] = useState("");
   const [exportId, setExportId] = useState("");
   const [preview, setPreview] = useState(false);
   const [retainNamespaces, setRetainNamespaces] = useState(false);
@@ -161,6 +311,17 @@ export function RuntimeValidationPanel({
       parseResponse(
         plansSchema,
         (await apiClient.get(`${base}/validation-plans`)).data,
+      ),
+  });
+  const planDetail = useQuery({
+    queryKey: [...key, "run", reviewedPlanId],
+    enabled: enabled && !!actorKey && !!reviewedPlanId,
+    retry: false,
+    queryFn: async () =>
+      parseResponse(
+        planSchema,
+        (await apiClient.get(`${base}/validation-plans/${reviewedPlanId}`))
+          .data,
       ),
   });
   const workspaces = useQuery({
@@ -226,8 +387,19 @@ export function RuntimeValidationPanel({
       setBusy(false);
     }
   }
-  async function cancelDraft(plan: z.infer<typeof planSchema>) {
-    if (!enabled || !canEdit || busy || plan.status !== "DRAFT") return;
+  async function changePlan(
+    plan: z.infer<typeof planSchema>,
+    action:
+      NonNullable<z.infer<typeof planSchema>["admissionAction"]> | "cancel",
+  ) {
+    if (
+      !enabled ||
+      busy ||
+      (action === "cancel"
+        ? !canEdit || plan.status !== "DRAFT"
+        : plan.admissionAction !== action || !plan.planDigest)
+    )
+      return;
     setBusy(true);
     setError("");
     try {
@@ -235,10 +407,14 @@ export function RuntimeValidationPanel({
         planSchema,
         (
           await apiClient.post(
-            `${base}/validation-plans/${plan.planId}/cancel`,
+            `${base}/validation-plans/${plan.planId}/${action}`,
             {
               version: plan.version,
-              reason: "Cancel runtime validation draft",
+              reason:
+                action === "cancel"
+                  ? "Cancel runtime validation draft"
+                  : admissionActionLabels[action],
+              ...(action === "cancel" ? {} : { planDigest: plan.planDigest }),
             },
             {
               headers: writeHeaders({
@@ -312,6 +488,20 @@ export function RuntimeValidationPanel({
                   aria-invalid={!exportValid}
                 />
               </label>
+              {sessionExport?.workspaceId === workspace &&
+                /^EXP-[a-f0-9]{32}$/.test(sessionExport.exportId) &&
+                sessionExport.exportId !== exportId && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setExportId(sessionExport.exportId);
+                      clearMappings();
+                    }}
+                  >
+                    Use export from this session
+                  </button>
+                )}
               <p>
                 Use the export ID from the selected workspace export to inspect
                 saved source definitions. No artifact recollection or target
@@ -503,6 +693,37 @@ export function RuntimeValidationPanel({
                 <strong>{plan.status.replaceAll("_", " ")}</strong> ·{" "}
                 {plan.planId}
               </p>
+              {["QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"].includes(
+                plan.status,
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (reviewedPlanId === plan.planId) {
+                      void planDetail.refetch();
+                    } else {
+                      setReviewedPlanId(plan.planId);
+                    }
+                  }}
+                >
+                  {reviewedPlanId === plan.planId
+                    ? "Refresh target validation results"
+                    : "View target validation results"}
+                </button>
+              )}
+              {reviewedPlanId === plan.planId && (
+                <section aria-label="Target validation results">
+                  {planDetail.isFetching && <p>Loading validation results…</p>}
+                  {planDetail.isError && (
+                    <p role="alert">
+                      {normalizeApiError(planDetail.error).message}
+                    </p>
+                  )}
+                  {planDetail.isSuccess && (
+                    <AdmissionResults run={planDetail.data.validationRun} />
+                  )}
+                </section>
+              )}
               {plan.context.migrationVersion !== version ||
               plan.context.targetClusterId !== targetId ? (
                 <p>Previous scope or target — not current evidence.</p>
@@ -568,6 +789,27 @@ export function RuntimeValidationPanel({
                               }{" "}
                               image publication requests.
                             </p>
+                            {(report.targetPreview.report
+                              .controllerManagedClaims?.length ?? 0) > 0 && (
+                              <>
+                                <p>
+                                  These claims are represented by StatefulSet
+                                  templates. Target storage still needs runtime
+                                  verification.
+                                </p>
+                                <ul>
+                                  {report.targetPreview.report.controllerManagedClaims?.map(
+                                    (claim) => (
+                                      <li
+                                        key={`${claim.namespace}/${claim.name}`}
+                                      >
+                                        {claim.namespace}/{claim.name}
+                                      </li>
+                                    ),
+                                  )}
+                                </ul>
+                              </>
+                            )}
                             <p>
                               Bound to the registered target at draft creation,
                               not a live authenticated cluster session.
@@ -625,8 +867,31 @@ export function RuntimeValidationPanel({
                   );
                 })()}
               {canEdit && plan.status === "DRAFT" && (
-                <button disabled={busy} onClick={() => void cancelDraft(plan)}>
+                <button
+                  disabled={busy}
+                  onClick={() => void changePlan(plan, "cancel")}
+                >
                   Cancel draft
+                </button>
+              )}
+              {plan.context.admissionPreparationBlocker && (
+                <p>
+                  Admission preparation blocked:{" "}
+                  {plan.context.admissionPreparationBlocker
+                    .replaceAll("_", " ")
+                    .toLowerCase()}
+                  .
+                </p>
+              )}
+              {plan.admissionAction && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    plan.admissionAction &&
+                    void changePlan(plan, plan.admissionAction)
+                  }
+                >
+                  {admissionActionLabels[plan.admissionAction]}
                 </button>
               )}
             </div>

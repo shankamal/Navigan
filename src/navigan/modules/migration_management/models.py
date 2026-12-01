@@ -10,6 +10,9 @@ from pydantic import (
 )
 
 
+EXTERNAL_DATA_STRATEGY = "DATA_MIGRATION_HANDLED_SEPARATELY"
+
+
 Platform = Literal[
     "SELF_MANAGED_KUBERNETES",
     "EKS",

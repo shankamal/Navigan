@@ -516,9 +516,9 @@ function advancedReadinessChecks(
     },
     {
       id: "data",
-      title: "Persistent data protection",
+      title: "Persistent storage",
       description:
-        "Identifies stateful workloads and claims that require an approved backup, restore and cutover plan.",
+        "Identifies stateful workloads and PVCs for target storage compatibility checks.",
       status: pvcCount + statefulCount > 0 ? "review" : "complete",
       statusLabel:
         pvcCount + statefulCount > 0
@@ -530,8 +530,8 @@ function advancedReadinessChecks(
       ],
       nextAction:
         pvcCount + statefulCount > 0
-          ? "Document storage mapping, backup validation, RPO/RTO and rollback before artifact collection."
-          : "No data-transfer plan is required for the currently selected scope.",
+          ? "Review target PVC mappings. Persistent data migration is handled outside Navigan."
+          : "Continue with workload and dependency review.",
       icon: Database,
     },
   ];

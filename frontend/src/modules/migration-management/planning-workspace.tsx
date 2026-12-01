@@ -94,7 +94,7 @@ function emptyDraft(assessment: Assessment): MigrationPlanningDraft {
     inventoryDigest: assessment.inventoryDigest,
     resources: [],
     remediations: [],
-    dataStrategy: "UNDECIDED",
+    dataStrategy: "DATA_MIGRATION_HANDLED_SEPARATELY",
     notes: "",
   };
 }
@@ -994,13 +994,6 @@ export function PlanningEditor({
   const readiness = evaluateScopeReadiness(
     graph,
     draft.resources,
-    draft.dataStrategy,
-    resources.some(
-      (r) =>
-        r.kind === "PersistentVolumeClaim" &&
-        (draft.mode === "FULL_CLUSTER" ||
-          draft.resources.some((item) => item.namespace === r.namespace)),
-    ),
     workloadRelationships
       .filter((entry) => entry.selected)
       .reduce(
@@ -1604,7 +1597,7 @@ export function PlanningEditor({
         type: issue.type,
         detail: issue.detail,
       })),
-      dataStrategy: draft.dataStrategy,
+      dataStrategy: "DATA_MIGRATION_HANDLED_SEPARATELY",
       pvcManifests: pendingPvcs.length,
     },
     evidenceVerification: {
@@ -1869,8 +1862,8 @@ export function PlanningEditor({
             </span>
           </div>
           <p>
-            Check scope completeness, planned remediation, unresolved risks and
-            data strategy before saving the draft.
+            Check scope completeness, planned remediation, and unresolved risks
+            before saving the draft.
           </p>
           <div className={styles.guideStats}>
             <span>
@@ -1881,12 +1874,6 @@ export function PlanningEditor({
             </span>
             <span>
               <strong>{draft.remediations.length}</strong> remediation decisions
-            </span>
-            <span>
-              <strong>
-                {draft.dataStrategy === "UNDECIDED" ? "Pending" : "Chosen"}
-              </strong>{" "}
-              data strategy
             </span>
           </div>
         </section>
@@ -3709,15 +3696,9 @@ export function PlanningEditor({
                       </p>
                     </div>
                     <div>
-                      <strong>PVC data</strong>
-                      <span>
-                        {draft.dataStrategy === "UNDECIDED"
-                          ? "STRATEGY PENDING"
-                          : "STRATEGY RECORDED"}
-                      </span>
+                      <strong>Persistent data</strong>
                       <p>
-                        A recorded strategy does not establish data transfer or
-                        restore readiness.
+                        Persistent data migration is handled outside Navigan.
                       </p>
                     </div>
                   </div>
@@ -4444,9 +4425,8 @@ export function PlanningEditor({
                 </details>
                 <p className={styles.guidedSourceCaution}>
                   <ShieldCheck size={17} /> Source evidence: {evidenceCoverage}.
-                  External databases, storage transfer and application
-                  consistency require manual confirmation. Target compatibility
-                  is evaluated next.
+                  Review external database dependencies and application
+                  consistency before assessing target compatibility.
                 </p>
                 <div className={styles.guidedSourceBottom}>
                   <button
@@ -4569,32 +4549,7 @@ export function PlanningEditor({
                     );
                   })}
                 </div>
-                <label className={styles.guidedSourceStrategy}>
-                  Data migration strategy{" "}
-                  <select
-                    value={draft.dataStrategy}
-                    disabled={!canEdit || stale || save.isPending}
-                    onChange={(event) =>
-                      change({
-                        ...draft,
-                        dataStrategy: event.target
-                          .value as MigrationPlanningDraft["dataStrategy"],
-                      })
-                    }
-                  >
-                    <option value="UNDECIDED">
-                      Decide later · requires review
-                    </option>
-                    <option value="DATA_MIGRATION_HANDLED_SEPARATELY">
-                      Data migration handled separately
-                    </option>
-                    <option value="BACKUP_RESTORE">Backup and restore</option>
-                    <option value="REPLICATION">Replication</option>
-                    <option value="NO_PERSISTENT_DATA">
-                      No persistent data
-                    </option>
-                  </select>
-                </label>
+                <p>Persistent data migration is handled outside Navigan.</p>
                 <p className={styles.guidedSourceCaution}>
                   <AlertCircle size={17} /> {readiness.issues.length} source
                   readiness follow-ups. PVC inclusion does not copy data.
@@ -4958,7 +4913,7 @@ export function PlanningEditor({
                 <div className={styles.sourceJourneyIntro}>
                   <strong>Source migration setup</strong>
                   <span>
-                    Three stages · Workloads and persistent data are selected
+                    Three stages · Workloads and PVC definitions are selected
                     together.
                   </span>
                 </div>
@@ -5022,7 +4977,7 @@ export function PlanningEditor({
                     {sourceGuideStep === "scope"
                       ? "Choose namespaces, then analyze their resources."
                       : sourceGuideStep === "workloads"
-                        ? "Add workloads and PVCs to the draft, then confirm your data strategy."
+                        ? "Add workloads and PVCs to the draft, then review their dependencies."
                         : "Review readiness and save your Source draft below."}
                   </span>
                   {sourceGuideStep !== "confirm" && (
@@ -5525,9 +5480,8 @@ export function PlanningEditor({
                             <span>
                               <strong>Data &amp; Storage</strong>
                               <small>
-                                Choose persistent claims associated with this
-                                migration. Source evidence does not establish
-                                data-transfer readiness.
+                                Select PVC definitions to check against target
+                                storage.
                               </small>
                             </span>
                           </div>
@@ -5675,51 +5629,9 @@ export function PlanningEditor({
                             </p>
                           )}
                         </div>
-                        <div className={styles.sourceStorageStrategy}>
-                          <div>
-                            <strong>Data migration strategy</strong>
-                            <p>
-                              {draft.dataStrategy === "UNDECIDED"
-                                ? "Decision required — select how persistent data will be handled."
-                                : "Strategy recorded — this does not copy or migrate data."}
-                            </p>
-                          </div>
-                          <span
-                            className={
-                              draft.dataStrategy === "UNDECIDED"
-                                ? styles.sourceStrategyPending
-                                : styles.sourceStrategySelected
-                            }
-                          >
-                            {draft.dataStrategy === "UNDECIDED"
-                              ? "Pending"
-                              : "Selected"}
-                          </span>
-                          <select
-                            aria-label="Data strategy"
-                            value={draft.dataStrategy}
-                            disabled={!canEdit || stale || save.isPending}
-                            onChange={(event) =>
-                              change({
-                                ...draft,
-                                dataStrategy: event.target
-                                  .value as MigrationPlanningDraft["dataStrategy"],
-                              })
-                            }
-                          >
-                            <option value="UNDECIDED">Select strategy</option>
-                            <option value="DATA_MIGRATION_HANDLED_SEPARATELY">
-                              Data migration handled separately
-                            </option>
-                            <option value="BACKUP_RESTORE">
-                              Backup &amp; restore
-                            </option>
-                            <option value="REPLICATION">Replication</option>
-                            <option value="NO_PERSISTENT_DATA">
-                              No persistent data
-                            </option>
-                          </select>
-                        </div>
+                        <p>
+                          Persistent data migration is handled outside Navigan.
+                        </p>
                         <details className={styles.sourceStorageMappingDetails}>
                           <summary>
                             Advanced PVC target mappings ·{" "}
@@ -6461,61 +6373,17 @@ export function PlanningEditor({
                               </p>
                               <p>
                                 PVC metadata does not include volume data.
-                                Verify StorageClass, access mode, capacity, and
-                                approved transfer strategy. StatefulSet volume
-                                claim templates may not appear as explicit
-                                workload dependency references in historical
-                                inventory.
+                                Verify StorageClass, access mode, and capacity.
+                                Historical inventory may omit StatefulSet volume
+                                claim template references.
                               </p>
                             </div>
                           )}
                           {resourceView === "DATA" && (
-                            <div className={styles.dataStrategyEditor}>
-                              <Database size={22} />
-                              <div>
-                                <strong>Data migration</strong>
-                                <label>
-                                  Strategy
-                                  <select
-                                    aria-label="Data strategy"
-                                    value={draft.dataStrategy}
-                                    disabled={
-                                      !canEdit || stale || save.isPending
-                                    }
-                                    onChange={(e) =>
-                                      change({
-                                        ...draft,
-                                        dataStrategy: e.target
-                                          .value as MigrationPlanningDraft["dataStrategy"],
-                                      })
-                                    }
-                                  >
-                                    {(
-                                      [
-                                        "UNDECIDED",
-                                        "DATA_MIGRATION_HANDLED_SEPARATELY",
-                                        "BACKUP_RESTORE",
-                                        "REPLICATION",
-                                        "NO_PERSISTENT_DATA",
-                                      ] as const
-                                    ).map((s) => (
-                                      <option value={s} key={s}>
-                                        {s ===
-                                        "DATA_MIGRATION_HANDLED_SEPARATELY"
-                                          ? "Data migration handled separately"
-                                          : s
-                                              .replaceAll("_", " ")
-                                              .toLowerCase()}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <small>
-                                  A choice records intent; it does not move
-                                  data.
-                                </small>
-                              </div>
-                            </div>
+                            <p>
+                              Persistent data migration is handled outside
+                              Navigan.
+                            </p>
                           )}
                           {resourceView === "CONFIGURATION" && (
                             <p className={styles.caption}>
@@ -6697,7 +6565,7 @@ export function PlanningEditor({
                               <strong>Review selected source scope</strong>
                               <small>
                                 Confirm the workloads, supporting resources and
-                                persistent data included in your migration
+                                PVC definitions included in your migration
                                 draft.
                               </small>
                             </span>
@@ -6765,13 +6633,7 @@ export function PlanningEditor({
                             draft resources in selected namespaces
                           </strong>
                           <span>
-                            Assessment v{assessment.assessmentVersion} · Data
-                            strategy:{" "}
-                            {draft.dataStrategy === "UNDECIDED"
-                              ? "Decision pending"
-                              : draft.dataStrategy
-                                  .replaceAll("_", " ")
-                                  .toLowerCase()}
+                            Assessment v{assessment.assessmentVersion}
                           </span>
                         </div>
                         <div className={styles.confirmScopeGroups}>
@@ -7053,8 +6915,7 @@ export function PlanningEditor({
                 <div>
                   <strong>Source-to-target storage mappings</strong>
                   <p>
-                    Review selected persistent data claims and configure
-                    proposed target settings.
+                    Review selected PVCs and configure proposed target settings.
                   </p>
                 </div>
                 <span>
@@ -8262,8 +8123,7 @@ export function PlanningEditor({
             {graph.coverage === "REFERENCES_AVAILABLE"
               ? "References collected"
               : "Relationship references not collected"}{" "}
-            · Data strategy: {draft.dataStrategy.replaceAll("_", " ")} ·
-            Artifact package: Not created
+            · Artifact package: Not created
           </p>
           <p className={styles.migrationSummaryEvidence}>
             YAML / Helm artifacts have not been collected into S3; container
@@ -8311,11 +8171,7 @@ export function PlanningEditor({
                 ? "Action required: one or more selected resources still need a treatment decision."
                 : "No selected resources currently marked REVIEW."}
             </p>
-            <p>
-              {draft.dataStrategy === "UNDECIDED"
-                ? "Action required: confirm the persistent-data strategy."
-                : "Data strategy recorded; this does not move data."}
-            </p>
+            <p>Persistent data migration is handled outside Navigan.</p>
             <p>
               {blockers} blockers in the full assessment remain unverified.
               Shared findings must be considered separately.
