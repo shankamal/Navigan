@@ -131,7 +131,11 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
       if (path.length === 3) return method === "GET" || method === "POST";
       if (!/^VAL-[a-f0-9]{32}$/.test(path[3] ?? "")) return false;
       if (path.length === 4) return method === "GET";
-      return path.length === 5 && path[4] === "cancel" && method === "POST";
+      return (
+        path.length === 5 &&
+        ["submit", "approve", "execute", "cancel"].includes(path[4]) &&
+        method === "POST"
+      );
     }
     if (path[2] === "artifact-workspaces") {
       if (path.length === 3) return method === "GET" || method === "POST";

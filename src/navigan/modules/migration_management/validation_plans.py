@@ -1,6 +1,6 @@
 """Runtime validation planning foundation; no cluster mutations or execution."""
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import os
 import re
@@ -17,8 +17,9 @@ from .repository import json_text
 from .validation_contracts import ValidationPlan, Digest
 from .validation_scope import data_strategy_conflict
 from .validation_preparation import PreparationError, read_pinned_json, MAX_JSON
-from .validation_integration import inspect_plain_export
-from .validation_target_preview import TargetPreviewSelection, build_preview
+from .validation_integration import build_admission_plan, inspect_plain_export
+from .validation_results import read_job_evidence
+from .validation_target_preview import TargetPreviewSelection, build_package
 
 
 PRIVILEGES = {
@@ -49,13 +50,23 @@ def fail(code, message):
     raise ApiError(409, code, message)
 
 
+def admission_enabled():
+    return (os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
+            and os.environ.get('MIGRATION_EKS_ADMISSION_ENABLED') == 'true')
+
+
+def admission_target(context):
+    return (admission_enabled() and context.get('targetPlatform') == 'EKS'
+            and bool(context.get('targetClusterId'))
+            and context['targetClusterId'] == os.environ.get('MIGRATION_EKS_ADMISSION_TARGET_ID'))
+
+
 def authorize(service, identifier, action, *, lock=False):
     service.require_source_first()
     preparation = os.environ.get('MIGRATION_TARGET_PREPARATION_ENABLED') == 'true'
     runtime = os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
-    # Preparation mode deliberately takes precedence over the runtime flag.
-    # Only diagnostic draft operations are reachable in this release.
-    if ((preparation and action not in {'create', 'list', 'get', 'cancel'})
+    # Keep existing offline releases diagnostic-only until admission is enabled.
+    if ((preparation and not admission_enabled() and action not in {'create', 'list', 'get', 'cancel'})
             or (not preparation and not runtime)):
         raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
     service.access.require(PRIVILEGES[action])
@@ -117,6 +128,13 @@ def current_context(service, migration, workspace_id):
 
 
 def source_preparation(service, migration, context, export_id, *, client=None, target_preview=None):
+    report, _ = prepare_source_inputs(
+        service, migration, context, export_id, client=client, target_preview=target_preview,
+    )
+    return report
+
+
+def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None):
     """Persist only a diagnostic snapshot of a server-owned, pinned export.
 
     The request identifies an export, never its key, digest, bytes, or findings.
@@ -197,32 +215,39 @@ def source_preparation(service, migration, context, export_id, *, client=None, t
     report = {'exportId':export_id, 'exportManifestDigest':digest(export),
               'exportObjectDigest':pin['sha256'], 'sourceConfigurationDigest':digest(configuration),
               'status':'SOURCE_COVERAGE_SNAPSHOT', 'coverage':coverage}
+    package = None
     if target_preview is not None:
         try:
-            report['targetPreview'] = build_preview(service,migration,context,export,workspace['artifacts'],target_preview,
-                                                    read_bundle=read_bundle,confirmations=confirmations)
+            report['targetPreview'], package = build_package(
+                service, migration, context, export, workspace['artifacts'], target_preview,
+                read_bundle=read_bundle, confirmations=confirmations,
+            )
         except PreparationError as error:
             code = str(error)
             report['targetPreview'] = {'status':'OFFLINE_TARGET_PACKAGE_BLOCKED',
                 'reason':code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,100}',code) else 'TARGET_PREPARATION_FAILED'}
-    return report
+    return report, package
 
 
 def attach_source_preparation(service, migration, context, export_id, target_preview=None):
+    prepared_context, _ = prepare_draft_context(service, migration, context, export_id, target_preview)
+    return prepared_context
+
+
+def prepare_draft_context(service, migration, context, export_id, target_preview):
     if not export_id:
         if target_preview is not None:
             fail('VALIDATION_EXPORT_REQUIRED', 'Select a verified export before preparing target mappings.')
-        return context
-    report = source_preparation(service, migration, context, export_id, target_preview=target_preview)
+        return context, None
+    report, package = prepare_source_inputs(service, migration, context, export_id, target_preview=target_preview)
     blockers = list(context['preparationBlockers'])
     if report['coverage']['blockers']:
         blockers.append('SOURCE_PREPARATION_REVIEW_REQUIRED')
-    # A preview is not a prepared runtime plan. Store the user's exact
-    # selections and keep every existing execution gate.
+    # Public preview remains diagnostic. The caller may seal private inputs.
     if target_preview is not None:
         blockers.append('OFFLINE_TARGET_PREVIEW_REQUIRES_EXECUTION_REVIEW')
         context = {**context,'targetMappingSelection':TargetPreviewSelection.model_validate(target_preview).model_dump()}
-    return {**context, 'sourcePreparation':report, 'preparationBlockers':blockers}
+    return {**context, 'sourcePreparation':report, 'preparationBlockers':blockers}, package
 
 
 COLUMNS = ('plan_id,migration_id,target_platform,version,status,context,context_digest,'
@@ -230,7 +255,7 @@ COLUMNS = ('plan_id,migration_id,target_platform,version,status,context,context_
 TABLE = 'migration_management.validation_plans'
 
 
-def public(row):
+def public(row, access=None):
     # Do not expose raw manifest content, execution lease tokens or credentials.
     result = {k: row[k] for k in ('version','status')}
     result.update(planId=row['plan_id'], migrationId=row['migration_id'],
@@ -238,6 +263,11 @@ def public(row):
                   planDigest=row['plan_digest'], approvedPlanDigest=row['approved_plan_digest'],
                   createdBy=row['created_by'], submittedBy=row['submitted_by'], approvedBy=row['approved_by'],
                   executionReady=False)
+    if row['plan_digest'] and row['context'].get('targetMappingSelection') is not None and admission_target(row['context']):
+        action = {'DRAFT':'submit', 'SUBMITTED':'approve', 'APPROVED':'execute'}.get(row['status'])
+        if (action and access and access.has(PRIVILEGES[action])
+                and (action != 'approve' or access.user_id not in {row['created_by'], row['submitted_by']})):
+            result['admissionAction'] = action
     return result
 
 
@@ -263,26 +293,71 @@ def create(service, identifier, body):
     if body['version'] != migration['version']:
         fail('CONCURRENT_UPDATE','Reload the current migration before creating a validation draft.')
     context = current_context(service,migration,body['workspaceId'])
-    context = attach_source_preparation(service,migration,context,body.get('exportId'),body.get('targetPreview'))
-    row = service.repo.db.execute(
-        f"INSERT INTO {TABLE} (plan_id,migration_id,target_platform,context,context_digest,created_by) "
-        f"VALUES (%s,%s,%s,%s::jsonb,%s,%s) RETURNING {COLUMNS}",
-        ['VAL-'+uuid.uuid4().hex,identifier,migration['target_platform'],json_text(context),digest(context),service.principal.user_id],
+    context, package = prepare_draft_context(service,migration,context,body.get('exportId'),body.get('targetPreview'))
+    plan_id = 'VAL-' + uuid.uuid4().hex
+    plan = None
+    if (admission_target(context) and package
+            and not {'PERSISTENT_DATA_STRATEGY_CONFLICT', 'WORKLOAD_ONLY_DATA_STRATEGY_REQUIRED',
+                     'RESOURCE_TREATMENT_REVIEW_REQUIRED'} & set(context['preparationBlockers'])):
+        now = datetime.now(timezone.utc)
+        try:
+            plan, task_inputs = build_admission_plan(
+                package, context['sourcePreparation']['targetPreview']['report']['packageDigest'],
+                plan_id=plan_id, version=1, created_at=now, valid_until=now + timedelta(minutes=30),
+            )
+        except PreparationError as error:
+            context['admissionPreparationBlocker'] = str(error)
+    db = service.repo.db
+    row = db.execute(
+        f"INSERT INTO {TABLE} (plan_id,migration_id,target_platform,context,context_digest,created_by,"
+        f" prepared_plan,plan_digest) VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb,%s) RETURNING {COLUMNS}",
+        [plan_id,identifier,migration['target_platform'],json_text(context),digest(context),service.principal.user_id,
+         plan.model_dump_json() if plan else None, plan.plan_digest() if plan else None],
     ).fetchone()
+    if plan:
+        db.execute(
+            "INSERT INTO migration_management.validation_plan_inputs (plan_id, task_inputs) VALUES (%s,%s::jsonb)",
+            [plan_id, json_text(task_inputs)],
+        )
     audit(service,identifier,'create',row)
-    return public(row)
+    return public(row, service.access)
 
 
 def retrieve(service,identifier,plan_id=None):
-    authorize(service,identifier,'get' if plan_id else 'list')
+    migration = authorize(service,identifier,'get' if plan_id else 'list')
     if plan_id:
-        return public(get_row(service.repo.db,identifier,plan_id))
+        row = get_row(service.repo.db, identifier, plan_id)
+        response = public(row, service.access)
+        if (
+            os.environ.get("MIGRATION_RUNTIME_VALIDATION_ENABLED") == "true"
+            and row["status"] in {"QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"}
+            and row["approved_plan_digest"]
+        ):
+            run = read_job_evidence(service.repo.db, identifier, plan_id, row["approved_plan_digest"])
+            if run is not None:
+                try:
+                    current = current_context(service, migration, row["context"]["workspaceId"])
+                except ApiError as error:
+                    if error.code not in {
+                        "VALIDATION_MIGRATION_NOT_READY", "VALIDATION_SCOPE_STALE",
+                        "VALIDATION_SCOPE_EMPTY", "VALIDATION_TARGET_STALE",
+                        "VALIDATION_WORKSPACE_STALE",
+                    }:
+                        raise
+                    current = {}
+                if any(current.get(field) != row["context"].get(field) for field in (
+                    "migrationVersion", "scopeDigest", "targetInventoryDigest",
+                    "targetConfigurationDigest", "sourceInventoryDigest", "workspaceArtifactDigest",
+                )):
+                    run = {"status": "STALE", "admissionFindings": []}
+                response["validationRun"] = run
+        return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
-    return {'migrationId':identifier,'items':[public(r) for r in rows]}
+    return {'migrationId':identifier,'items':[public(r, service.access) for r in rows]}
 
 
 def require_prepared(row, supplied_digest, now=None):
-    """A future trusted renderer must persist this record; no browser preparation route."""
+    """Require a server-rendered plan bound to the persisted draft."""
     if not row.get('prepared_plan') or not row.get('plan_digest'):
         fail('VALIDATION_PREPARATION_REQUIRED','Verified export and rendered task inputs are required before submission.')
     try:
@@ -313,7 +388,7 @@ def require_prepared(row, supplied_digest, now=None):
     return plan
 
 
-def transition(row, action, actor, supplied_digest, now=None):
+def transition(row, action, actor, supplied_digest, now=None, *, executor_available=False):
     allowed = {'submit': {'DRAFT'}, 'approve': {'SUBMITTED'}, 'execute': {'APPROVED'},
                'cancel': {'DRAFT','SUBMITTED','APPROVED'}}
     if row['status'] not in allowed[action]:
@@ -326,9 +401,9 @@ def transition(row, action, actor, supplied_digest, now=None):
     if action == 'execute':
         if not row.get('approved_by') or row.get('approved_plan_digest') != row['plan_digest']:
             fail('VALIDATION_APPROVAL_REQUIRED','Approve the exact prepared plan first.')
-        # No authorized execution transport exists yet. Even a prepared and
-        # approved record may not enqueue work in this foundation increment.
-        fail('VALIDATION_EXECUTOR_UNAVAILABLE','No authorized target validation executor is enabled.')
+        if not executor_available:
+            fail('VALIDATION_EXECUTOR_UNAVAILABLE','No authorized target validation executor is enabled.')
+        return 'QUEUED'
     return {'submit':'SUBMITTED','approve':'APPROVED'}[action]
 
 
@@ -339,14 +414,23 @@ def change(service,identifier,plan_id,action,body):
     if row['version'] != body['version']:
         fail('CONCURRENT_UPDATE','Reload the validation plan before updating it.')
     if action != 'cancel':
-        if row['context'].get('targetMappingSelection') is not None:
+        selection = row['context'].get('targetMappingSelection')
+        if selection is not None and not (admission_target(row['context']) and row.get('prepared_plan')):
             fail('VALIDATION_PREPARATION_REQUIRED','Offline target preview is diagnostic only; a trusted runtime plan is still required.')
         context = current_context(service,migration,row['context']['workspaceId'])
-        context = attach_source_preparation(service,migration,context,(row['context'].get('sourcePreparation') or {}).get('exportId'))
+        context = attach_source_preparation(
+            service,migration,context,(row['context'].get('sourcePreparation') or {}).get('exportId'),selection,
+        )
         if digest(context) != row['context_digest']:
             fail('VALIDATION_CONTEXT_CHANGED','Prepare a new plan for the current migration context.')
     actor = service.principal.user_id
-    status = transition(row,action,actor,body.get('planDigest'))
+    executor_available = False
+    if action == 'execute' and admission_target(row['context']) and selection is not None:
+        executor_available = bool(db.execute(
+            "SELECT plan_id FROM migration_management.validation_plan_inputs WHERE plan_id=%s",
+            [plan_id],
+        ).fetchone())
+    status = transition(row,action,actor,body.get('planDigest'),executor_available=executor_available)
     updated = db.execute(
         f'UPDATE {TABLE} SET status=%s,version=version+1,updated_at=now(), '
         'submitted_by=%s,approved_by=%s,approved_plan_digest=%s WHERE plan_id=%s AND migration_id=%s AND version=%s '
@@ -356,5 +440,12 @@ def change(service,identifier,plan_id,action,body):
     ).fetchone()
     if not updated:
         fail('CONCURRENT_UPDATE','Reload the validation plan before updating it.')
+    if status == 'QUEUED':
+        plan = require_prepared(row, body.get('planDigest'))
+        db.execute(
+            "INSERT INTO migration_management.validation_jobs (job_id,plan_id,plan_digest,status,deadline) "
+            "VALUES (%s,%s,%s,'QUEUED',%s)",
+            ['RUN-'+uuid.uuid4().hex,plan_id,plan.plan_digest(),plan.validUntil],
+        )
     audit(service,identifier,action,updated)
-    return public(updated)
+    return public(updated, service.access)

@@ -4,7 +4,7 @@
 
 Continue Batch 2 from the verified local source-preparation checkpoint. Use the saved per-resource findings to distinguish missing definitions, namespace confirmation, and controller-managed PVC binding work. Keep the approved execution gates in place.
 
-Recover the approved private EKS executor placement, endpoint access path, and identity before wiring live target checks. Continue independent source-preparation work while these details are being recovered.
+Verify the quota observation increment in WSL and finish the remaining quota, scheduling, and CSI/PVC evidence. The admission database migration, grants, and original validator image smoke passed. Prepare the established PROD release steps for the private ECS worker, migration API and frontend. Verify worker network access, scoped EKS identity, the target's dry-run policy and database grants before enabling admission. Check persisted results against all 22 selected resources in the UI.
 
 ## Migration sequence
 

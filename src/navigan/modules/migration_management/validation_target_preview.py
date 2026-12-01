@@ -112,7 +112,8 @@ def deployment_policy(identity):
     return instance,repositories
 
 
-def build_preview(service, migration, context, export, artifacts, selection, *, read_bundle, confirmations):
+def build_package(service, migration, context, export, artifacts, selection, *, read_bundle, confirmations):
+    """Return the public preview and private server-rendered inputs separately."""
     selection = TargetPreviewSelection.model_validate(selection)
     registered = registered_target(service,migration,context)
     instance, allowed = deployment_policy(registered)
@@ -144,6 +145,7 @@ def build_preview(service, migration, context, export, artifacts, selection, *, 
                   claim_bindings=[{**c.model_dump(),'status':'REVIEWED'} for c in selection.claimBindings],source_resources=inventory['resources'])
     # Never serialize private package. Keep report explicitly offline and
     # bind the exact selection/policy to the saved diagnostic snapshot.
-    return {'status':'OFFLINE_TARGET_PACKAGE_SNAPSHOT','selectionDigest':digest(selection.model_dump()),
+    snapshot = {'status':'OFFLINE_TARGET_PACKAGE_SNAPSHOT','selectionDigest':digest(selection.model_dump()),
             'policyDigest':digest({'instance':instance,'identity':registered,'repositories':allowed}),
             'registrationDigest':digest(registered),'report':result['report']}
+    return snapshot, result['package']

@@ -167,7 +167,7 @@ def test_draft_creation_stores_snapshot_without_sealing_plan(monkeypatch):
     service.principal.user_id='maker'
     def insert(sql,params):
         if sql.startswith('INSERT INTO '+vp.TABLE):
-            assert 'prepared_plan' not in sql.split('RETURNING')[0]
+            assert params[6:] == [None, None]
             saved=json.loads(params[3]); assert params[4]==digest(saved)
             row=dict(plan_id=params[0],migration_id=params[1],version=1,status='DRAFT',context=saved,context_digest=params[4],plan_digest=None,approved_plan_digest=None,created_by='maker',submitted_by=None,approved_by=None)
             return Mock(fetchone=lambda:row)

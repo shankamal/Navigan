@@ -3,6 +3,7 @@
 DO $$ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_api') THEN CREATE ROLE navigan_api NOLOGIN; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_events') THEN CREATE ROLE navigan_events NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_validator') THEN CREATE ROLE navigan_validator NOLOGIN; END IF;
 END $$;
 GRANT USAGE ON SCHEMA customer_management, platform TO navigan_api;
 GRANT SELECT,INSERT,UPDATE ON customer_management.customers TO navigan_api;
@@ -105,3 +106,17 @@ GRANT UPDATE ON migration_management.artifact_workspaces,
 -- Runtime validation foundation. No target Kubernetes permissions granted.
 GRANT SELECT,INSERT,UPDATE ON migration_management.validation_plans,
  migration_management.validation_jobs TO navigan_api;
+GRANT SELECT ON migration_management.validation_job_evidence TO navigan_api;
+GRANT INSERT ON migration_management.validation_plan_inputs TO navigan_api;
+GRANT SELECT (plan_id) ON migration_management.validation_plan_inputs TO navigan_api;
+
+GRANT USAGE ON SCHEMA migration_management TO navigan_validator;
+GRANT SELECT ON migration_management.validation_worker_context,
+ migration_management.validation_plan_inputs, migration_management.validation_plans,
+ migration_management.validation_jobs TO navigan_validator;
+GRANT SELECT (workspace_id,artifact_id,status,object_key,object_version,sha256,size_bytes)
+ ON migration_management.workspace_artifacts TO navigan_validator;
+GRANT UPDATE (status,version,updated_at) ON migration_management.validation_plans TO navigan_validator;
+GRANT UPDATE (status,lease_token,lease_until,updated_at) ON migration_management.validation_jobs TO navigan_validator;
+GRANT INSERT ON migration_management.validation_job_evidence TO navigan_validator;
+GRANT SELECT (task_id) ON migration_management.validation_job_evidence TO navigan_validator;

@@ -28,6 +28,36 @@ def scope_path(api, namespace, plural):
     return f"{prefix}/namespaces/{namespace}/{plural}"
 
 
+def namespace_policy_observation(transport, namespace, authorize):
+    """Observe current policy presence without estimating remaining quota."""
+    counts = {}
+    for suffix, kind in (("resourcequotas", "ResourceQuota"), ("limitranges", "LimitRange")):
+        authorize()
+        try:
+            data = transport.request(
+                "GET", scope_path("v1", namespace, suffix), body=None, query={},
+            )
+        except CheckError:
+            return {"status": "UNAVAILABLE"}
+        if not isinstance(data, dict):
+            return {"status": "UNAVAILABLE"}
+        metadata, items = data.get("metadata"), data.get("items")
+        if (
+            data.get("apiVersion") != "v1" or data.get("kind") != kind + "List"
+            or not isinstance(metadata, dict) or metadata.get("continue")
+            or not isinstance(items, list) or not all(
+                isinstance(item, dict) and isinstance(item.get("metadata"), dict)
+                and item["metadata"].get("namespace") == namespace for item in items
+            )
+        ):
+            return {"status": "UNAVAILABLE"}
+        counts[suffix] = len(items)
+    return {
+        "status": "POLICIES_OBSERVED" if any(counts.values()) else "NO_POLICIES_OBSERVED",
+        "resourceQuotas": counts["resourcequotas"], "limitRanges": counts["limitranges"],
+    }
+
+
 class KubernetesCoreChecks:
     """Only dry-run create and SubjectAccessReview; no persisted workload writes."""
     def __init__(self, transport, assert_authorized):

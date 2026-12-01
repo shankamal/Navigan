@@ -1,8 +1,9 @@
 """Connect verified artifact inputs and core checks without enabling live execution."""
 from .validation_preparation import verify_export,load_bundle,prepare_admission_documents,require,digest
 from .validation_core import KubernetesCoreChecks
+from .validation_preparation import validate_admission_document
 from .validation_scope import resolve_scope, PREREQUISITES
-from .validation_contracts import ValidationBinding
+from .validation_contracts import ValidationBinding, ValidationPlan, ValidationTask
 from .validation_registry_publication import prepare_publication, assess_publication
 from .validation_target_resources import assess_target_resources
 from pydantic import ValidationError
@@ -157,6 +158,44 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
               'publicationRequestCount':len(publication['requests']),
               'blockers':blockers, 'targetReady':False, 'executionReady':False}
     return {'package':package, 'report':report}
+
+
+def build_admission_plan(package, expected_package_digest, *, plan_id, version, created_at, valid_until):
+    """Build admission-only tasks from a trusted, server-owned rendered package.
+
+    The caller supplies the digest from its verified package record. The
+    returned task inputs are private and belong in the worker's input store.
+    """
+    require(isinstance(package, dict) and package.get("schemaVersion") == 1,
+            "VALIDATION_PACKAGE_INVALID")
+    require(digest(package) == expected_package_digest, "VALIDATION_PACKAGE_CHANGED")
+
+    documents = package.get("documents")
+    require(isinstance(documents, list) and 0 < len(documents) <= 2000
+            and all(isinstance(document, dict) for document in documents),
+            "VALIDATION_PACKAGE_DOCUMENTS_INVALID")
+    try:
+        binding = ValidationBinding.model_validate(package.get("binding"))
+    except ValidationError:
+        require(False, "VALIDATION_PACKAGE_BINDING_INVALID")
+    require(digest(documents) == binding.renderedManifestDigest,
+            "VALIDATION_RENDERED_MANIFESTS_CHANGED")
+    identities = [validate_admission_document(document) for document in documents]
+    require(len(set(identities)) == len(identities), "VALIDATION_PACKAGE_DUPLICATE_RESOURCE")
+
+    task_inputs = {f"admission-{index}": document for index, document in enumerate(documents, 1)}
+    tasks = [
+        ValidationTask(
+            taskId=task_id, capability="KUBERNETES_ADMISSION",
+            inputDigest=digest(document), validationMode="TARGET_CONTEXT",
+        )
+        for task_id, document in task_inputs.items()
+    ]
+    plan = ValidationPlan(
+        planId=plan_id, version=version, binding=binding, tasks=tasks,
+        createdAt=created_at, validUntil=valid_until,
+    )
+    return plan, task_inputs
 
 
 def run_nonpersisting_check(plan, task, task_input, transport, assert_authorized):

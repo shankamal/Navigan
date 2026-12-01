@@ -8,14 +8,16 @@ it.each([
   ["POST", base],
   ["GET", [...base, plan]],
   ["POST", [...base, plan, "cancel"]],
-])("allows scoped draft route %s %j", (method, path) => {
+  ["POST", [...base, plan, "execute"]],
+  ["POST", [...base, plan, "approve"]],
+  ["POST", [...base, plan, "submit"]],
+])("allows scoped validation route %s %j", (method, path) => {
   expect(isAllowedRoute(method as string, path as string[])).toBe(true);
 });
 it.each([
   ["DELETE", base],
-  ["POST", [...base, plan, "execute"]],
-  ["POST", [...base, plan, "approve"]],
-  ["POST", [...base, plan, "submit"]],
+  ["GET", [...base, plan, "execute"]],
+  ["POST", [...base, "VAL-invalid", "approve"]],
   ["GET", [...base, "VAL-invalid"]],
   ["POST", [...base, plan, "cancel", "extra"]],
 ])("rejects unsupported validation route %s %j", (method, path) => {

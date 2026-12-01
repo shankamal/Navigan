@@ -1,13 +1,16 @@
 """Exercise the integrated pipeline with real manifest parsing and bound evidence."""
 import base64
 from copy import deepcopy
+from datetime import timedelta
 import hashlib
 import json
 from unittest.mock import Mock
 
 import pytest
 
-from navigan.modules.migration_management.validation_integration import prepare_target_package
+from navigan.modules.migration_management.validation_integration import (
+    build_admission_plan, prepare_target_package,
+)
 from navigan.modules.migration_management.validation_preparation import PreparationError, digest
 from test_migration_validation_contracts import binding, NOW
 from test_migration_validation_registry_publication import fixtures, RAW, SHA, DST
@@ -108,3 +111,36 @@ def test_missing_ordinary_definition_and_unapproved_registry_fail_closed():
     with pytest.raises(PreparationError,match='DEPLOYMENT_PACKAGE_INCOMPLETE'): prepare_target_package(**args)
     args=inputs(); args['allowed_repositories']=[]
     with pytest.raises(PreparationError,match='PUBLICATION_DESTINATION_NOT_AUTHORIZED'): prepare_target_package(**args)
+
+
+def admission_plan(package, package_digest):
+    return build_admission_plan(
+        package, package_digest, plan_id="VAL-test", version=1,
+        created_at=NOW, valid_until=NOW + timedelta(minutes=10),
+    )
+
+
+def test_admission_plan_binds_each_task_to_its_exact_rendered_input():
+    result = prepare_target_package(**inputs())
+    package = result["package"]
+    plan, task_inputs = admission_plan(package, result["report"]["packageDigest"])
+
+    assert plan.binding.renderedManifestDigest == digest(package["documents"])
+    assert len(plan.tasks) == len(package["documents"])
+    assert list(task_inputs.values()) == package["documents"]
+    for task in plan.tasks:
+        assert task.capability == "KUBERNETES_ADMISSION"
+        assert task.validationMode == "TARGET_CONTEXT"
+        assert task.inputDigest == digest(task_inputs[task.taskId])
+    assert "documents" not in plan.model_dump()
+
+
+def test_admission_plan_rejects_modified_package_and_inconsistent_manifest_binding():
+    result = prepare_target_package(**inputs())
+    modified = deepcopy(result["package"])
+    modified["documents"][0]["metadata"]["name"] = "changed"
+
+    with pytest.raises(PreparationError, match="VALIDATION_PACKAGE_CHANGED"):
+        admission_plan(modified, result["report"]["packageDigest"])
+    with pytest.raises(PreparationError, match="VALIDATION_RENDERED_MANIFESTS_CHANGED"):
+        admission_plan(modified, digest(modified))
