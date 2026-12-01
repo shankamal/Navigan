@@ -172,7 +172,7 @@ export const clusters = {
   createScopedUpgradePlan: async (
     id: string,
     input: {
-      upgradeScope: "CLUSTER" | "NODES" | "ADDONS";
+      upgradeScope: "CLUSTER" | "CONTROL_PLANE" | "NODES" | "ADDONS";
       targetVersion?: string;
       nodeGroups?: string[];
       addons?: Record<string, string>;
@@ -215,7 +215,11 @@ export const clusters = {
       | "cancel"
       | "execute"
       | "refresh"
-      | "reschedule",
+      | "continue"
+      | "reschedule"
+      | "reconcile"
+      | "refresh-reconciliation"
+      | "apply-reconciliation",
     version: number,
     reason?: string,
     scheduledFor?: string,

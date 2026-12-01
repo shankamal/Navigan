@@ -119,6 +119,18 @@ def plan_artifacts(report, namespaces):
                 add('IMAGE', {'reference':reference, 'digest':digest}, status if digest else 'DIGEST_REQUIRED',
                     {**workload,'containerName':container.get('name'),'containerType':container.get('containerType')},
                     sourceAvailability=availability, platformStatus='NOT_CHECKED')
+    # The existing workspace is namespace-scoped, not a target deployment plan.
+    # Only add independently inspected, explicitly referenced dependency files.
+    # Do not add Secret/Namespace live exports or guess an omitted namespace.
+    from .dependency_artifact_planning import dependency_definitions
+    for source, workloads in dependency_definitions(report, namespaces):
+        key = 'ART-' + hashlib.sha256(canonical({'kind':'REPOSITORY_DEFINITION', 'source':source})).hexdigest()
+        if key in artifacts:
+            # The original file is already planned. Preserve existing workload
+            # associations and avoid changing namespace-confirmation semantics.
+            continue
+        for workload in workloads:
+            add('REPOSITORY_DEFINITION', source, 'PENDING_COLLECTION', workload)
     return list(artifacts.values())
 
 

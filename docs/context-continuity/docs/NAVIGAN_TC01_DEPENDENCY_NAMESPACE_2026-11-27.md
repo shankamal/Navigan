@@ -1,0 +1,14 @@
+# TC-01 standalone dependency namespace confirmation — 27 November 2026
+
+## 27 November 2026 — TC-01 standalone dependency namespace confirmation (local candidate)
+
+- Production API baseline remains `c71af79758b45333f599cb45d6854dc19ed1c395`. User confirmed the StatefulSet storage candidate applied seven reviewed files and passed 138 focused WSL tests. Prior focused WSL results: 157 preparation, 122 dependency enrollment, and 123 target rendering tests (suites overlap). No new Git publication or AWS change.
+- Reuse the existing source-configuration confirmation API for captured v1 ConfigMap, Service, ServiceAccount and PVC dependencies whose standalone repository manifests omit namespaces. Require a current complete analyzed repository, exact Git commit/path, complete dependency-only file evidence, unambiguous document keys, exact selected source identity and explicit user confirmation. Exclude Secret and Namespace resources from this new enrollment path. Keep original workload confirmation behavior and require explicit standalone namespace confirmation rather than inferring it from a file path or workload name.
+- Extend the existing workload evidence drawer with a dependency namespace confirmation action for one eligible pinned candidate. The UI saves through the existing source settings API; no new endpoint, schema migration, cloud operation or execution capability is added. Ambiguous or incomplete artifacts remain blocked. The source analysis and workspace must be refreshed after an authorized consolidated release; no refresh or production deployment now.
+- Focused reconstructed-snapshot backend regression: 207 passed across namespace confirmation, dependency planning, scope, rendering, runtime core and integration. Full-checkout regression and frontend typecheck remain pending until the application script is run. The actual frontend working files were not included in the upload; application requires their exact checked-in Git blob identities and unique reviewed edit anchors.
+- This remains source preparation, not proof of deployed Git revision, target creation/reuse or actual runtime compatibility. Existing shared collector package compatibility, target resource ownership/conflict review, persisted target mappings, target registry publication, API integration, authorized execution and durable evidence remain release blockers. Workload-only migration and separate data handling retained.
+- Next: integrate a governed target preparation review (current scope and target inventory, reviewed manifest mappings and resource creation/reuse evidence); then target registry publication and runtime executor. Do not deploy disconnected increments.
+
+## Acceptance boundary
+
+A confirmed source namespace only authorizes the exact pinned source identity within captured scope; it does not authorize target writes. Full target preparation and governed execution remain outstanding.

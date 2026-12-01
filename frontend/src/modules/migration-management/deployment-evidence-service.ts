@@ -62,6 +62,8 @@ export interface DeploymentWorkloadEvidence {
       commit?: string;
       filePath?: string;
       format?: string;
+      match?: string;
+      namespaceConfirmationEligible?: boolean;
     }[];
   }[];
   helmEvidence?: { status: string; reason: string } | null;

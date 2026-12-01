@@ -1,8 +1,10 @@
 import importlib.util
+import ast
 import json
 from pathlib import Path
 import subprocess
 import zipfile
+import pytest
 
 
 ROOT = Path(__file__).parents[1]
@@ -18,6 +20,70 @@ def load_release():
 
 def baseline(tree, path):
     return subprocess.check_output(["git", "show", f"{tree}:{path}"], cwd=ROOT)
+
+
+def test_release_guard_is_pinned_to_last_confirmed_deployed_backend():
+    release = load_release()
+    assert (
+        release.DEPLOYED_PLAN_TREE
+        == "a8d572439b8f5097a48a86c442955afafd19f097"
+    )
+
+
+def test_node_group_retry_release_preserves_live_service_and_dependencies(tmp_path, monkeypatch):
+    release = load_release()
+    module = release.CLUSTER_SERVICE
+    service_path = "src/" + module
+    original_service = baseline(release.NODE_GROUP_RETRY_BASELINE, service_path)
+    deployed_service = original_service + b"\n# Production-only helper\ndef helper():\n    return 42\n"
+    target_method = (ROOT / service_path).read_bytes()
+    git_source = release.git_source
+    monkeypatch.setattr(
+        release, "git_source",
+        lambda revision, path: target_method if revision == "reviewed" and path == service_path else git_source(revision, path),
+    )
+    original = tmp_path / "old.zip"
+    destination = tmp_path / "new.zip"
+    prefix = module.rsplit("/", 1)[0] + "/"
+    with zipfile.ZipFile(original, "w") as package:
+        package.writestr(module, deployed_service)
+        package.writestr(prefix + "handler.py", b"# keep the live handler")
+        package.writestr(prefix + "__pycache__/service.cpython-312.pyc", b"old bytecode")
+        package.writestr(prefix + "__pycache__/handler.cpython-312.pyc", b"keep handler bytecode")
+
+    release.package_node_group_retry(original, destination, "reviewed")
+
+    with zipfile.ZipFile(destination) as package:
+        updated = package.read(module)
+        assert ast.dump(release.node_group_request_method(updated)) == ast.dump(
+            release.node_group_request_method(target_method)
+        )
+        start = release.node_group_request_method(deployed_service).lineno - 1
+        assert updated.splitlines()[:start] == deployed_service.splitlines()[:start]
+        assert updated.endswith(b"\n# Production-only helper\ndef helper():\n    return 42\n")
+        assert package.read(prefix + "handler.py") == b"# keep the live handler"
+        assert package.read(prefix + "__pycache__/handler.cpython-312.pyc") == b"keep handler bytecode"
+        assert prefix + "__pycache__/service.cpython-312.pyc" not in package.namelist()
+
+
+def test_node_group_retry_release_rejects_unreviewed_live_method(tmp_path, monkeypatch):
+    release = load_release()
+    module = release.CLUSTER_SERVICE
+    path = "src/" + module
+    original_service = baseline(release.NODE_GROUP_RETRY_BASELINE, path)
+    target_method = (ROOT / path).read_bytes()
+    monkeypatch.setattr(
+        release, "git_source",
+        lambda revision, _: target_method if revision == "reviewed" else original_service,
+    )
+    original = tmp_path / "old.zip"
+    with zipfile.ZipFile(original, "w") as package:
+        package.writestr(module, original_service.replace(
+            b"Only a failed node-group request can be retried.", b"A different live retry rule.",
+        ))
+
+    with pytest.raises(RuntimeError, match="Live node-group method differs"):
+        release.package_node_group_retry(original, tmp_path / "new.zip", "reviewed")
 
 
 def test_execution_policy_is_limited_to_required_eks_resources():
@@ -61,7 +127,11 @@ def test_release_preserves_live_modules_and_adds_only_scoped_plan_code(tmp_path)
         assert "upgrade_connector" not in normalized
         assert "ConnectorUpgradeRequest" not in normalized
         assert "EksUpgradePlans" in normalized
+        assert "reconcile" in normalized
+        assert "refresh-reconciliation" in normalized
+        assert "apply-reconciliation" in normalized
         assert package.read(prefix + "utility_upgrades.py") == (ROOT / "src" / prefix / "utility_upgrades.py").read_bytes()
+        assert package.read(prefix + "utility_gitops.py") == (ROOT / "src" / prefix / "utility_gitops.py").read_bytes()
         assert package.read(prefix + "upgrade_paths.py") == (ROOT / "src" / prefix / "upgrade_paths.py").read_bytes()
         assert package.read(prefix + "upgrade_actors.py") == (ROOT / "src" / prefix / "upgrade_actors.py").read_bytes()
         assert package.read(prefix + "models.py") == live_models
@@ -86,13 +156,14 @@ def test_deployed_baseline_matches_observed_production_semantics():
     assert "summary" in normalized
 
 
-def test_release_updates_reviewed_installed_plans_without_duplicate_members(tmp_path):
+@pytest.mark.parametrize("retry_response", [False, True])
+def test_release_updates_reviewed_installed_plans_without_duplicate_members(tmp_path, retry_response):
     release = load_release()
     prefix = "navigan/modules/cluster_management/"
     source, target = tmp_path / "old.zip", tmp_path / "new.zip"
     with zipfile.ZipFile(source, "w") as package:
-        package.writestr(prefix + "handler.py", release.scoped_handler_target(
-            baseline(release.DEPLOYED_PLAN_TREE, "src/" + prefix + "handler.py")))
+        reviewed_handler = release.scoped_handler_target(baseline(release.DEPLOYED_PLAN_TREE, "src/" + prefix + "handler.py"))
+        package.writestr(prefix + "handler.py", release.retry_response_handler(reviewed_handler) if retry_response else reviewed_handler)
         package.writestr(prefix + "upgrade_readiness.py", baseline(
             release.DEPLOYED_PLAN_TREE, "src/" + prefix + "upgrade_readiness.py"))
         package.writestr(prefix + "upgrade_plans.py", baseline(
@@ -101,6 +172,21 @@ def test_release_updates_reviewed_installed_plans_without_duplicate_members(tmp_
     with zipfile.ZipFile(target) as package:
         assert package.namelist().count(prefix + "upgrade_plans.py") == 1
         assert package.read(prefix + "upgrade_plans.py") == (ROOT / "src" / prefix / "upgrade_plans.py").read_bytes()
+        assert 'status = 202 if parts[3] in {"execute", "refresh", "continue", "retry",' in package.read(prefix + "handler.py").decode()
+
+
+def test_release_rejects_extra_drift_even_when_retry_response_matches(tmp_path):
+    release=load_release()
+    prefix="navigan/modules/cluster_management/"
+    source,target=tmp_path/"old.zip",tmp_path/"new.zip"
+    handler=release.retry_response_handler(release.scoped_handler_target(baseline(release.DEPLOYED_PLAN_TREE,"src/"+prefix+"handler.py")))
+    handler=handler.replace(b"status = 202 if parts[3]", b"status = 203 if parts[3]")
+    with zipfile.ZipFile(source,"w") as package:
+        package.writestr(prefix+"handler.py",handler)
+        package.writestr(prefix+"upgrade_readiness.py",baseline(release.DEPLOYED_PLAN_TREE,"src/"+prefix+"upgrade_readiness.py"))
+        package.writestr(prefix+"upgrade_plans.py",baseline(release.DEPLOYED_PLAN_TREE,"src/"+prefix+"upgrade_plans.py"))
+    with pytest.raises(RuntimeError,match="Deployed handler differs"):
+        release.package(source,target)
 
 
 def test_release_rejects_an_unreviewed_live_handler(tmp_path):
@@ -131,7 +217,7 @@ def test_production_baseline_includes_both_rescheduling_handler_fixes():
         release.DEPLOYED_PLAN_TREE, "src/navigan/modules/cluster_management/handler.py"
     ))
     source = handler.decode()
-    assert '"refresh", "reschedule"}' in source
+    assert '"execute", "refresh", "continue", "reschedule", "reconcile", "refresh-reconciliation", "apply-reconciliation"}' in source
     assert 'if (create_upgrade_plan or upgrade_plan_action) and body.get("scheduledFor")' in source
     plans = baseline(release.DEPLOYED_PLAN_TREE, "src/navigan/modules/cluster_management/upgrade_plans.py").decode()
     assert 'if action == "reschedule":' in plans
@@ -232,3 +318,106 @@ def test_normalization_never_accepts_unreviewed_readiness_behavior(tmp_path):
         archive.writestr(prefix+"upgrade_plans.py",baseline(release.DEPLOYED_PLAN_TREE,"src/"+prefix+"upgrade_plans.py"))
     with pytest.raises(RuntimeError,match="Deployed upgrade-readiness module differs"):
         release.package(original,tmp_path/"rejected.zip")
+
+
+def utilities_baseline(path):
+    release = load_release()
+    prefix = 'navigan/modules/cluster_management/'
+    contents = {prefix + name + '.py': baseline(release.DEPLOYED_PLAN_TREE, 'src/' + prefix + name + '.py') for name in ('upgrade_plans', 'utility_upgrades', 'upgrade_actors')}
+    contents[prefix + 'handler.py'] = release.retry_response_handler(release.scoped_handler_target(baseline(release.DEPLOYED_PLAN_TREE, 'src/' + prefix + 'handler.py')))
+    contents[prefix + 'upgrade_readiness.py'] = (ROOT / 'src' / prefix / 'upgrade_readiness.py').read_bytes()
+    contents[prefix + 'upgrade_paths.py'] = baseline(release.DEPLOYED_PLAN_TREE, 'src/' + prefix + 'upgrade_paths.py') + b"\ndef production_recovery_guard(): return 'preserve'\n"
+    for name in ('github_app', 'repository'):
+        contents[prefix + name + '.py'] = (ROOT / 'src' / prefix / (name + '.py')).read_bytes()
+    contents['yaml/__init__.py'] = b'# deployed dependency\n'
+    contents['navigan/shared/untouched.py'] = b'# unrelated deployed module\n'
+    contents[prefix + '__pycache__/upgrade_paths.cpython-312.pyc'] = b'preserve live cache'
+    contents[prefix + '__pycache__/utility_upgrades.cpython-312.pyc'] = b'remove replaced cache'
+    contents[prefix + '__pycache__/handler.cpython-312.pyc'] = b'remove patched handler cache'
+    contents['navigan/modules/customer_management/__pycache__/handler.cpython-312.pyc'] = b'preserve other handler cache'
+    with zipfile.ZipFile(path, 'w') as archive:
+        for name, data in contents.items(): archive.writestr(name, data)
+    return contents
+
+
+def test_utilities_only_preserves_live_recovery_and_all_unrelated_bytes(tmp_path):
+    release = load_release()
+    source, target = tmp_path/'old.zip', tmp_path/'new.zip'
+    original = utilities_baseline(source)
+    release.package(source, target, utilities_only=True)
+    prefix = 'navigan/modules/cluster_management/'
+    with zipfile.ZipFile(target) as archive:
+        for name, data in original.items():
+            if name in {prefix+'utility_upgrades.py', prefix+'handler.py', prefix+'__pycache__/handler.cpython-312.pyc'} or '/utility_upgrades.' in name: continue
+            assert archive.read(name) == data
+        assert archive.read(prefix+'handler.py') == release.utility_query_handler(original[prefix+'handler.py'])
+        for module in ('utility_upgrades', 'utility_gitops'):
+            assert archive.read(prefix+module+'.py') == (ROOT/'src'/prefix/(module+'.py')).read_bytes()
+        assert prefix+'__pycache__/utility_upgrades.cpython-312.pyc' not in archive.namelist()
+        assert prefix+'__pycache__/handler.cpython-312.pyc' not in archive.namelist()
+
+
+@pytest.mark.parametrize('change', ['handler', 'utility', 'missing_yaml', 'missing_github_method'])
+def test_utilities_only_keeps_dependency_and_routing_guards(tmp_path, change):
+    release = load_release()
+    source, target = tmp_path/'old.zip', tmp_path/'new.zip'
+    contents = utilities_baseline(source)
+    prefix = 'navigan/modules/cluster_management/'
+    if change == 'handler': contents[prefix+'handler.py'] += b'\ndef unreviewed_route(): pass\n'
+    if change == 'utility': contents[prefix+'utility_upgrades.py'] += b'\ndef unreviewed_utility(): pass\n'
+    if change == 'missing_yaml': del contents['yaml/__init__.py']
+    if change == 'missing_github_method': contents[prefix+'github_app.py'] = b'class GitHubApp: pass\n'
+    with zipfile.ZipFile(source, 'w') as archive:
+        for name, data in contents.items(): archive.writestr(name, data)
+    with pytest.raises(RuntimeError): release.package(source, target, utilities_only=True)
+
+
+def test_utilities_only_adds_yaml_without_replacing_production_helpers(tmp_path):
+    release=load_release()
+    source,target=tmp_path/'old.zip',tmp_path/'new.zip'
+    contents=utilities_baseline(source)
+    del contents['yaml/__init__.py']
+    helper='navigan/modules/cluster_management/github_app.py'
+    contents[helper]=b'class GitHubApp:\n def repository_token(self,*args): pass\n def _request(self,*args): pass\n'
+    with zipfile.ZipFile(source,'w') as archive:
+        for name,data in contents.items():archive.writestr(name,data)
+    dependency={'yaml/__init__.py':b'# pinned package fixture\n','yaml/_yaml.cpython-312-x86_64-linux-gnu.so':b'pinned native extension fixture'}
+    release.package(source,target,utilities_only=True,yaml_dependency=dependency)
+    with zipfile.ZipFile(target) as archive:
+        for name,data in contents.items():
+            if name in {'navigan/modules/cluster_management/handler.py', 'navigan/modules/cluster_management/__pycache__/handler.cpython-312.pyc'} or name.endswith('utility_upgrades.py') or '/utility_upgrades.' in name:continue
+            assert archive.read(name)==data
+        for name,data in dependency.items():assert archive.read(name)==data
+
+
+def test_utility_query_patch_accepts_confirmed_release_and_preserves_recovery(tmp_path):
+    release = load_release()
+    source, target = tmp_path/'old.zip', tmp_path/'new.zip'
+    contents = utilities_baseline(source)
+    prefix = 'navigan/modules/cluster_management/'
+    contents[prefix+'utility_upgrades.py'] = baseline(release.DEPLOYED_UTILITY_TREE, 'src/'+prefix+'utility_upgrades.py')
+    with zipfile.ZipFile(source, 'w') as archive:
+        for name, data in contents.items(): archive.writestr(name, data)
+    release.package(source, target, utilities_only=True)
+    with zipfile.ZipFile(target) as archive:
+        handler = archive.read(prefix+'handler.py')
+        assert release.utility_query_handler(handler) == handler
+        assert b'allow_utility=True' in handler
+        assert archive.read(prefix+'upgrade_paths.py') == contents[prefix+'upgrade_paths.py']
+
+
+def test_utility_query_patch_handles_canonical_production_formatting():
+    import ast
+    release = load_release()
+    path = 'src/navigan/modules/cluster_management/handler.py'
+    live = release.retry_response_handler(release.scoped_handler_target(baseline(release.DEPLOYED_PLAN_TREE, path)))
+    canonical = ast.unparse(ast.parse(live)).encode()
+    fixed = release.utility_query_handler(canonical)
+    assert b'allow_utility=True' in fixed
+    assert release.utility_query_handler(fixed) == fixed
+
+
+def test_yaml_dependency_rejects_wrong_checksum():
+    release=load_release()
+    with pytest.raises(RuntimeError,match='checksum'):
+        release.utility_yaml_dependency(lambda _:b'not the pinned wheel')

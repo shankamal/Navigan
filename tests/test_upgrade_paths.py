@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from datetime import timedelta
 from unittest.mock import MagicMock
@@ -34,14 +35,23 @@ class Discovery:
 @pytest.fixture
 def service():
     eks=Eks(); repo=MagicMock()
-    repo.get.return_value={"cluster_id":"CLU-one","cluster_name":"demo","customer_id":"CUS-one","environment_id":"ENV-one","environment_approved_version":1}
-    repo.pinned_environment_snapshot.return_value=({}, {})
+    repo.get.return_value={
+        "cluster_id":"CLU-one","cluster_name":"demo","customer_id":"CUS-one",
+        "environment_id":"ENV-one","environment_approved_version":1,
+        "configuration":{"kubernetesVersion":"1.34","nodeGroups":[]},
+        "terraform_state_key":"customers/CUS-one/clusters/demo/terraform.tfstate",
+        "terraform_module_version":"1.0.0","version":7,"status":"ACTIVE",
+    }
+    repo.pinned_environment_snapshot.return_value=({}, {"configuration":{}})
     repo.db.execute.return_value.fetchone.return_value=None
+    provisioner=MagicMock()
+    provisioner.bucket="artifacts"
+    provisioner.start.return_value=("build-1","executions/CUS-one/CLU-one/run-1")
     access=EffectiveAccess("engineer","Engineer",0,frozenset({"cluster.upgrade.plan","cluster.upgrade.execute"}),(Scope("PLATFORM"),))
-    return ScopedEksUpgradePlans(repo, access,"test",Discovery(eks))
+    return ScopedEksUpgradePlans(repo, access,"test",Discovery(eks),provisioner)
 
 def payload(scope="CLUSTER",**changes):
-    return {"upgradeScope":scope,"targetVersion":"1.37" if scope=="CLUSTER" else None,"changeReason":"Apply supported upgrade",**changes}
+    return {"upgradeScope":scope,"targetVersion":"1.37" if scope in {"CLUSTER","CONTROL_PLANE"} else None,"changeReason":"Apply supported upgrade",**changes}
 
 def row(service, body=None):
     captured={}
@@ -67,8 +77,23 @@ def test_draft_stores_complete_path_without_calling_update_api(service):
     p=row(service)
     assert [s["targetVersion"] for s in p["plan_spec"]["steps"]]==["1.35","1.36","1.37"]
     assert all([o["kind"] for o in s["operations"]]==["CONTROL_PLANE","NODEGROUP"] for s in p["plan_spec"]["steps"])
+    assert all([o["stage"] for o in s["operations"]]==["CONTROL_PLANE","DATA_PLANE"] for s in p["plan_spec"]["steps"])
     assert service.discovery.eks.writes==[]
     assert "readinessEvidence" not in service.present(p)
+
+def test_control_plane_only_scope_never_adds_node_groups_or_addons(service):
+    p=row(service,payload("CONTROL_PLANE",targetVersion="1.35"))
+    assert p["plan_spec"]["scope"]=="CONTROL_PLANE"
+    assert p["plan_spec"]["nodeGroups"]==[]
+    assert p["plan_spec"]["addonNames"]==[]
+    assert [o["kind"] for o in p["plan_spec"]["steps"][0]["operations"]]==["CONTROL_PLANE"]
+    assert service.discovery.eks.writes==[]
+
+def test_control_plane_only_blocks_incompatible_installed_addon(service):
+    service.discovery.eks.versions["1.35"]=["v1.1.0"]
+    with pytest.raises(ApiError,match="managed add-on plan"):
+        row(service,payload("CONTROL_PLANE",targetVersion="1.35"))
+    assert service.discovery.eks.writes==[]
 
 def test_node_only_scope_catches_up_without_control_plane_update(service):
     service.discovery.eks.version="1.35"
@@ -87,6 +112,7 @@ def test_incompatible_addon_becomes_prerequisite_before_control_plane(service):
     service.discovery.eks.versions["1.35"]=["v1.1.0"]
     p=row(service,payload(targetVersion="1.35"))
     assert [o["kind"] for o in p["plan_spec"]["steps"][0]["operations"]]==["ADDON","CONTROL_PLANE","NODEGROUP"]
+    assert [o["stage"] for o in p["plan_spec"]["steps"][0]["operations"]]==["PREREQUISITE_COMPONENTS","CONTROL_PLANE","DATA_PLANE"]
     service.discovery.eks.versions["1.35"]=["v2.0.0"]
     with pytest.raises(ApiError,match="compatible with both"):
         row(service,payload(targetVersion="1.35"))
@@ -100,21 +126,196 @@ def test_maker_permission_cannot_execute_and_expired_windows_never_call_aws(serv
     with pytest.raises(ApiError) as error: service._execute(p)
     assert error.value.status==403
 
-def test_one_hop_advances_components_then_waits_for_next_window(service):
+def test_full_platform_pauses_at_health_gates_before_next_stage(service):
     p=approve(row(service),utcnow()-timedelta(minutes=1))
     saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
     service._execute(p);p=saved[-1]
+    assert p["execution"]["startPreflight"]["status"]=="PASSED"
+    assert p["execution"]["startPreflight"]["operatorId"]=="engineer"
+    assert p["execution"]["startPreflight"]["approvedBy"]=="architect"
+    assert p["execution"]["startPreflight"]["windowStartsAt"]==p["plan_spec"]["steps"][0]["window"]["scheduledFor"]
+    assert p["execution"]["startPreflight"]["windowEndsAt"] > p["execution"]["startPreflight"]["windowStartsAt"]
+    assert p["execution"]["startPreflight"]["firstStage"]=="CONTROL_PLANE"
+    assert p["execution"]["startPreflight"]["controlPlaneVersion"]=="1.34"
+    assert p["execution"]["startPreflight"]["upgradeInsightsPassing"] is True
+    assert p["execution"]["startPreflight"]["applicationValidation"]=="OPERATOR_CONFIRMED_BEFORE_START"
     assert service.discovery.eks.writes[-1][0]=="CONTROL_PLANE"
     service.discovery.eks.version="1.35"
     service._refresh(p);p=saved[-1]
+    assert p["status"]=="EXECUTING"
+    assert p["execution"]["phase"]=="AWAITING_CONTROL_PLANE_HEALTH"
+    assert p["execution"]["gate"]["nextStage"]=="DATA_PLANE"
+    assert len(service.discovery.eks.writes)==1
+    with pytest.raises(ApiError,match="explicitly continue"):
+        service._refresh(p)
+    service._continue(p);p=saved[-1]
     assert service.discovery.eks.writes[-1][0]=="NODEGROUP"
     assert service.discovery.eks.writes[-1][1].get("force") is None
+    assert p["execution"]["gateHistory"][0]["afterStage"]=="CONTROL_PLANE"
     service.discovery.eks.nodes[0]["version"]="1.35"
     service._refresh(p);p=saved[-1]
+    assert p["execution"]["phase"]=="AWAITING_DATA_PLANE_HEALTH"
+    assert p["execution"]["gate"]["nextStage"]=="POST_VALIDATION"
+    assert len(service.discovery.eks.writes)==2
+    service._continue(p);p=saved[-1]
     assert p["status"]=="SCHEDULED" and p["execution"]["hopIndex"]==1
     assert len(p["execution"]["results"])==2
+    assert len(p["execution"]["gateHistory"])==2
     with pytest.raises(ApiError,match="not started"):service._execute(p)
     assert len(service.discovery.eks.writes)==2
+
+def test_health_gate_rechecks_live_state_before_continuing(service):
+    p=approve(row(service,payload(targetVersion="1.35")),utcnow()-timedelta(minutes=1))
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._execute(p);p=saved[-1]
+    service.discovery.eks.version="1.35"
+    service._refresh(p);p=saved[-1]
+    service.discovery.eks.nodes[0]["status"]="DEGRADED"
+    with pytest.raises(ApiError,match="must be healthy"):
+        service._continue(p)
+    assert len(service.discovery.eks.writes)==1
+
+def test_component_only_plans_do_not_use_full_platform_gate(service):
+    service.discovery.eks.version="1.35"
+    p=approve(row(service,payload("NODES",nodeGroups=["system"])),utcnow()-timedelta(minutes=1))
+    service.discovery.eks.nodes[0]["version"]="1.34"
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._execute(p);p=saved[-1]
+    service.discovery.eks.nodes[0]["version"]="1.35"
+    service._refresh(p);p=saved[-1]
+    assert p["status"]=="SUCCEEDED"
+    assert p["execution"]["phase"]=="POST_VALIDATION"
+    with pytest.raises(ApiError,match="full platform"):
+        service._continue({**p,"status":"EXECUTING"})
+
+def test_final_success_records_provider_post_validation(service):
+    service.discovery.eks.version="1.35"
+    p=approve(row(service,payload("NODES",nodeGroups=["system"])),utcnow()-timedelta(minutes=1))
+    service.discovery.eks.nodes[0]["version"]="1.34"
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._execute(p);p=saved[-1]
+    service.discovery.eks.nodes[0]["version"]="1.35"
+    service._refresh(p);p=saved[-1]
+    assert p["status"]=="SUCCEEDED"
+    assert p["execution"]["phase"]=="POST_VALIDATION"
+    assert p["execution"]["postValidation"]["status"]=="PASSED"
+    assert p["execution"]["postValidation"]["controlPlaneVersion"]=="1.35"
+    assert p["execution"]["postValidation"]["applicationValidation"]=="OPERATOR_VERIFICATION_REQUIRED"
+
+def successful_reconciliation_plan(service):
+    p=row(service,payload(targetVersion="1.35"))
+    p.update(
+        status="SUCCEEDED",
+        execution={
+            "phase":"POST_VALIDATION",
+            "postValidation":{"status":"PASSED"},
+        },
+    )
+    service.discovery.eks.version="1.35"
+    service.discovery.eks.nodes[0]["version"]="1.35"
+    return p
+
+
+def test_iac_reconciliation_blocks_missing_backend_state_before_plan(service):
+    p=successful_reconciliation_plan(service)
+    service.provisioner.state_exists.return_value=False
+    with pytest.raises(ApiError) as error:
+        service._start_iac_reconciliation(p)
+    assert error.value.code=="TERRAFORM_STATE_NOT_FOUND"
+    service.provisioner.start.assert_not_called()
+    service.repo.save.assert_not_called()
+
+
+def test_iac_reconciliation_starts_plan_only_after_provider_success(service):
+    p=successful_reconciliation_plan(service)
+    service.provisioner.state_exists.return_value=True
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._start_iac_reconciliation(p)
+    result=saved[-1]["execution"]["iacReconciliation"]
+    assert result["status"]=="PLAN_RUNNING"
+    assert result["desiredVersionBefore"]=="1.34"
+    assert result["targetVersion"]=="1.35"
+    candidate=service.provisioner.start.call_args.args[1]
+    assert service.provisioner.start.call_args.args[0]=="plan"
+    assert candidate["configuration"]["kubernetesVersion"]=="1.35"
+    assert service.repo.get.return_value["configuration"]["kubernetesVersion"]=="1.34"
+    service.repo.save.assert_not_called()
+
+
+def test_iac_reconciliation_blocks_any_non_noop_terraform_plan(service):
+    p=successful_reconciliation_plan(service)
+    _, candidate=service._reconciliation_candidate(p)
+    p["execution"]["iacReconciliation"]={
+        "status":"PLAN_RUNNING","planBuildId":"build-1",
+        "planArtifactPrefix":"executions/CUS-one/CLU-one/run-1",
+        "targetVersion":"1.35","desiredVersionBefore":"1.34",
+        "candidateFingerprint":service._reconciliation_candidate_fingerprint(candidate),
+    }
+    service.provisioner.codebuild.batch_get_builds.return_value={
+        "builds":[{"buildStatus":"SUCCEEDED"}]
+    }
+    body=MagicMock()
+    body.read.return_value=json.dumps({
+        "success":True,"planSha256":"abc",
+        "planSummary":{"actions":{"update":1}},
+        "certification":{"status":"PASSED"},
+        "securityScan":{"status":"PASSED"},
+    }).encode()
+    service.provisioner.s3.get_object.return_value={"Body":body}
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._refresh_iac_reconciliation(p)
+    reconciliation=saved[-1]["execution"]["iacReconciliation"]
+    assert reconciliation["status"]=="BLOCKED"
+    assert reconciliation["failureCode"]=="UNEXPECTED_TERRAFORM_CHANGES"
+    service.repo.save.assert_not_called()
+
+
+def test_iac_reconciliation_certifies_noop_then_persists_only_after_apply(service):
+    p=successful_reconciliation_plan(service)
+    _, candidate=service._reconciliation_candidate(p)
+    p["execution"]["iacReconciliation"]={
+        "status":"PLAN_RUNNING","planBuildId":"build-1",
+        "planArtifactPrefix":"executions/CUS-one/CLU-one/run-1",
+        "targetVersion":"1.35","desiredVersionBefore":"1.34",
+        "candidateFingerprint":service._reconciliation_candidate_fingerprint(candidate),
+    }
+    service.provisioner.codebuild.batch_get_builds.return_value={
+        "builds":[{"buildStatus":"SUCCEEDED"}]
+    }
+    plan_body=MagicMock()
+    plan_body.read.return_value=json.dumps({
+        "success":True,"planSha256":"plan-sha",
+        "planSummary":{"actions":{"no-op":4}},
+        "certification":{"status":"PASSED"},
+        "securityScan":{"status":"PASSED"},
+    }).encode()
+    service.provisioner.s3.get_object.return_value={"Body":plan_body}
+    saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
+    service._refresh_iac_reconciliation(p);p=saved[-1]
+    assert p["execution"]["iacReconciliation"]["status"]=="PLAN_READY"
+    service.repo.save.assert_not_called()
+
+    service.provisioner.start.return_value=("apply-1","executions/CUS-one/CLU-one/apply-1")
+    service._apply_iac_reconciliation(p);p=saved[-1]
+    assert p["execution"]["iacReconciliation"]["status"]=="APPLYING"
+    candidate=service.provisioner.start.call_args.args[1]
+    assert service.provisioner.start.call_args.args[0]=="apply"
+    assert candidate["plan_artifact_key"].endswith("/terraform.tfplan")
+    assert candidate["plan_sha256"]=="plan-sha"
+    service.repo.save.assert_not_called()
+
+    apply_body=MagicMock()
+    apply_body.read.return_value=json.dumps({"success":True,"mode":"apply","outputs":{}}).encode()
+    service.provisioner.s3.get_object.return_value={"Body":apply_body}
+    service._refresh_iac_reconciliation(p)
+    final=saved[-1]
+    assert final["execution"]["phase"]=="IAC_SYNCHRONIZED"
+    assert final["execution"]["iacReconciliation"]["status"]=="SYNCHRONIZED"
+    reconciled=service.repo.save.call_args.args[0]
+    assert reconciled["configuration"]["kubernetesVersion"]=="1.35"
+    assert reconciled["version"]==8
+    service.repo.record.assert_called_once()
+
 
 def test_failed_stage_never_advances_to_node_update(service):
     p=approve(row(service),utcnow()-timedelta(minutes=1))
@@ -144,16 +345,20 @@ def test_addon_minor_path_and_downgrade_guard(service):
     with pytest.raises(ApiError,match="newer"):
         row(service,payload("ADDONS",addons={"cni":"v1.0.0"}))
 
-def test_expired_window_stops_between_components(service):
+def test_expired_window_stops_before_next_stage_after_health_gate(service):
     p=approve(row(service,payload(targetVersion="1.35")),utcnow()-timedelta(minutes=1))
     saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
     service._execute(p);p=saved[-1]
     service.discovery.eks.version="1.35"
     p["plan_spec"]["steps"][0]["window"]["scheduledFor"]=(utcnow()-timedelta(hours=3)).isoformat()
-    service._refresh(p)
+    service._refresh(p);p=saved[-1]
+    assert p["status"]=="EXECUTING"
+    assert p["execution"]["phase"]=="AWAITING_CONTROL_PLANE_HEALTH"
+    assert len(service.discovery.eks.writes)==1
+    assert p["execution"]["results"][0]["status"]=="SUCCEEDED"
+    service._continue(p)
     assert saved[-1]["status"]=="FAILED"
     assert len(service.discovery.eks.writes)==1
-    assert saved[-1]["execution"]["results"][0]["status"]=="SUCCEEDED"
 
 def test_drift_or_bad_insights_never_starts_provider_update(service):
     p=approve(row(service),utcnow()-timedelta(minutes=1))

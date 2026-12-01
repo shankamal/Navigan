@@ -3,13 +3,24 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { UpgradePathDetails } from "./scoped-upgrade-planner";
-import { X, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleDot,
+  Clock3,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { clusters } from "@/modules/cluster-management/service";
 import { hasPermission } from "@/shared/auth/permissions";
 import { Button } from "@/shared/components/ui";
 import { useUpgradePlans } from "./upgrade-plan-data";
 import { PlanComponents, EvidenceChecks, PlanCheck } from "./plan-components";
-import { scheduleOverdue, useScheduleClock } from "./schedule-state";
+import {
+  executionWindowState,
+  scheduleOverdue,
+  useScheduleClock,
+} from "./schedule-state";
 import { ClusterContext } from "./cluster-context";
 import { MaintenanceCalendar } from "./maintenance-calendar";
 import { rescheduleBlockReason } from "./plan-availability";
@@ -28,6 +39,312 @@ function actorName(name?: string | null, id?: string | null) {
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name)
     ? name
     : "Name unavailable";
+}
+
+function executionStageLabel(operation?: {
+  kind: "CONTROL_PLANE" | "NODEGROUP" | "ADDON";
+  stage?:
+    | "PREREQUISITE_COMPONENTS"
+    | "CONTROL_PLANE"
+    | "COMPATIBILITY_COMPONENTS"
+    | "DATA_PLANE";
+}) {
+  if (operation?.stage)
+    return operation.stage.replaceAll("_", " ").toLowerCase();
+  if (operation?.kind === "CONTROL_PLANE") return "control plane";
+  if (operation?.kind === "NODEGROUP") return "data plane";
+  if (operation?.kind === "ADDON") return "compatibility components";
+  return "approved component";
+}
+
+type UpgradePlanRecord = ReturnType<
+  typeof useUpgradePlans
+>["rows"][number]["plan"];
+
+type ExecutionTrackerState =
+  "complete" | "active" | "pending" | "attention" | "skipped";
+
+type ExecutionTrackerItem = {
+  id: string;
+  label: string;
+  state: ExecutionTrackerState;
+  detail?: string;
+};
+
+function completedOperationKinds(plan: UpgradePlanRecord) {
+  const results = Array.isArray(plan.execution.results)
+    ? (plan.execution.results as Record<string, unknown>[])
+    : [];
+  return new Set(
+    results
+      .filter((result) => result.status === "SUCCEEDED")
+      .map((result) => String(result.kind ?? "")),
+  );
+}
+
+function executionTracker(plan: UpgradePlanRecord): ExecutionTrackerItem[] {
+  const scope = plan.planSpec?.scope;
+  const execution = plan.execution as Record<string, unknown>;
+  const phase = String(execution.phase ?? "");
+  const completedKinds = completedOperationKinds(plan);
+  const gate = execution.gate;
+  const gatePending =
+    typeof gate === "object" &&
+    gate !== null &&
+    "status" in gate &&
+    (gate as Record<string, unknown>).status === "PENDING";
+  const gateHistory = Array.isArray(execution.gateHistory)
+    ? (execution.gateHistory as Record<string, unknown>[])
+    : [];
+  const gatePassed = (afterStage: string) =>
+    gateHistory.some(
+      (item) => item.afterStage === afterStage && item.status === "PASSED",
+    );
+
+  const isFailed =
+    plan.status === "FAILED" ||
+    plan.status === "REJECTED" ||
+    phase.includes("FAILED");
+  const isApproved =
+    ["APPROVED", "SCHEDULED", "EXECUTING", "SUCCEEDED"].includes(plan.status) ||
+    Boolean(plan.approvedAt);
+  const windowReached =
+    ["SCHEDULED", "EXECUTING", "SUCCEEDED"].includes(plan.status) ||
+    Boolean(plan.execution.startedAt);
+  const postValidationPassed =
+    typeof execution.postValidation === "object" &&
+    execution.postValidation !== null &&
+    (execution.postValidation as Record<string, unknown>).status === "PASSED";
+  const iac =
+    typeof execution.iacReconciliation === "object" &&
+    execution.iacReconciliation !== null
+      ? (execution.iacReconciliation as Record<string, unknown>)
+      : undefined;
+  const iacStatus = String(iac?.status ?? "");
+  const iacComplete =
+    phase === "IAC_SYNCHRONIZED" ||
+    iacStatus === "SYNCHRONIZED" ||
+    iacStatus === "APPLIED";
+  const fullyUpgraded =
+    plan.status === "SUCCEEDED" && (scope === "ADDONS" || iacComplete);
+
+  const operationActive = (kind: string) =>
+    plan.status === "EXECUTING" && phase.startsWith(kind + ":");
+  const operationState = (
+    kind: "CONTROL_PLANE" | "ADDON" | "NODEGROUP",
+    applicable: boolean,
+  ): ExecutionTrackerState => {
+    if (!applicable) return "skipped";
+    if (completedKinds.has(kind)) return "complete";
+    if (operationActive(kind)) return isFailed ? "attention" : "active";
+    if (isFailed) return "attention";
+    return "pending";
+  };
+
+  const controlApplicable = scope === "CLUSTER" || scope === "CONTROL_PLANE";
+  const addonApplicable = scope === "CLUSTER" || scope === "ADDONS";
+  const nodesApplicable = scope === "CLUSTER" || scope === "NODES";
+  const iacApplicable = scope !== "ADDONS";
+
+  const controlState = operationState("CONTROL_PLANE", controlApplicable);
+  const addonState = operationState("ADDON", addonApplicable);
+  const nodeState = operationState("NODEGROUP", nodesApplicable);
+
+  const controlGateState: ExecutionTrackerState =
+    scope !== "CLUSTER"
+      ? "skipped"
+      : gatePassed("CONTROL_PLANE")
+        ? "complete"
+        : gatePending && phase === "AWAITING_CONTROL_PLANE_HEALTH"
+          ? "active"
+          : isFailed && phase.includes("CONTROL_PLANE")
+            ? "attention"
+            : "pending";
+
+  const nodeGateState: ExecutionTrackerState =
+    scope !== "CLUSTER"
+      ? "skipped"
+      : gatePassed("DATA_PLANE")
+        ? "complete"
+        : gatePending && phase === "AWAITING_DATA_PLANE_HEALTH"
+          ? "active"
+          : isFailed && phase.includes("DATA_PLANE")
+            ? "attention"
+            : "pending";
+
+  const postValidationState: ExecutionTrackerState = postValidationPassed
+    ? "complete"
+    : plan.status === "SUCCEEDED" || phase === "POST_VALIDATION"
+      ? "active"
+      : isFailed
+        ? "attention"
+        : "pending";
+
+  const iacState: ExecutionTrackerState = !iacApplicable
+    ? "skipped"
+    : iacComplete
+      ? "complete"
+      : plan.status === "SUCCEEDED"
+        ? iacStatus === "FAILED" || iacStatus === "BLOCKED"
+          ? "attention"
+          : "active"
+        : "pending";
+
+  return [
+    {
+      id: "readiness",
+      label: "Readiness",
+      state: "complete",
+      detail: "Provider evidence captured",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      state: plan.status === "DRAFT" ? "active" : "complete",
+      detail: scope === "CLUSTER" ? "Full Upgrade" : "Targeted Upgrade",
+    },
+    {
+      id: "approval",
+      label: "Approval",
+      state:
+        plan.status === "REJECTED"
+          ? "attention"
+          : isApproved
+            ? "complete"
+            : plan.status === "SUBMITTED"
+              ? "active"
+              : "pending",
+      detail:
+        plan.status === "SUBMITTED"
+          ? "Awaiting Platform Architect"
+          : plan.approvedAt
+            ? "Approved"
+            : undefined,
+    },
+    {
+      id: "window",
+      label: "Maintenance Window",
+      state: windowReached ? "complete" : isApproved ? "active" : "pending",
+      detail: plan.scheduledFor
+        ? timeLabel(plan.scheduledFor)
+        : "Not scheduled",
+    },
+    {
+      id: "control",
+      label: "Control Plane",
+      state: controlState,
+    },
+    {
+      id: "control-gate",
+      label: "Health Gate",
+      state: controlGateState,
+      detail:
+        phase === "AWAITING_CONTROL_PLANE_HEALTH"
+          ? "Operator validation required"
+          : undefined,
+    },
+    {
+      id: "addons",
+      label: "Add-ons",
+      state: addonState,
+    },
+    {
+      id: "nodes",
+      label: "Node Groups",
+      state: nodeState,
+    },
+    {
+      id: "node-gate",
+      label: "Health Gate",
+      state: nodeGateState,
+      detail:
+        phase === "AWAITING_DATA_PLANE_HEALTH"
+          ? "Operator validation required"
+          : undefined,
+    },
+    {
+      id: "validation",
+      label: "Post Validation",
+      state: postValidationState,
+    },
+    {
+      id: "iac",
+      label: "IaC Sync",
+      state: iacState,
+      detail:
+        iacState === "active"
+          ? iacStatus || "Reconciliation required"
+          : iacState === "attention"
+            ? iacStatus || "Reconciliation needs attention"
+            : undefined,
+    },
+    {
+      id: "upgraded",
+      label: "Upgraded",
+      state: fullyUpgraded ? "complete" : isFailed ? "attention" : "pending",
+    },
+  ];
+}
+
+function ExecutionTracker({ plan }: { plan: UpgradePlanRecord }) {
+  const items = executionTracker(plan);
+  const active = items.find((item) => item.state === "active");
+  return (
+    <section
+      className="upgrade-execution-tracker"
+      aria-label="Upgrade execution progress"
+    >
+      <header>
+        <div>
+          <h3>Execution Progress</h3>
+          <p>
+            Governed lifecycle progress from live plan and execution evidence.
+          </p>
+        </div>
+        {active && (
+          <span className="upgrade-execution-current">
+            <CircleDot size={14} aria-hidden="true" />
+            {active.label}
+          </span>
+        )}
+      </header>
+      <ol className="upgrade-execution-stage-grid">
+        {items.map((item, index) => (
+          <li key={item.id} data-state={item.state}>
+            <div className="upgrade-execution-stage-marker" aria-hidden="true">
+              {item.state === "complete" ? (
+                <CheckCircle2 size={17} />
+              ) : item.state === "attention" ? (
+                <AlertTriangle size={17} />
+              ) : item.state === "active" ? (
+                <RefreshCw size={16} className="spin" />
+              ) : item.state === "skipped" ? (
+                <span>—</span>
+              ) : (
+                <Clock3 size={16} />
+              )}
+            </div>
+            <div>
+              <span className="upgrade-execution-stage-index">{index + 1}</span>
+              <strong>{item.label}</strong>
+              <small>
+                {item.detail ??
+                  (item.state === "complete"
+                    ? "Completed"
+                    : item.state === "active"
+                      ? "In progress"
+                      : item.state === "attention"
+                        ? "Needs attention"
+                        : item.state === "skipped"
+                          ? "Not applicable"
+                          : "Pending")}
+              </small>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
 }
 
 export function UpgradePlansWorkspace({
@@ -161,7 +478,11 @@ export function UpgradePlansWorkspace({
         | "cancel"
         | "execute"
         | "refresh"
-        | "reschedule";
+        | "continue"
+        | "reschedule"
+        | "reconcile"
+        | "refresh-reconciliation"
+        | "apply-reconciliation";
     }) => {
       const row = data.rows.find((item) => item.plan.planId === planId)!;
       if (name === "reschedule")
@@ -205,7 +526,42 @@ export function UpgradePlansWorkspace({
     },
   });
   const plan = selected?.plan;
+  const utilityPolicy =
+    plan?.kind === "UTILITY"
+      ? plan.utilityEvidence?.executionPolicy
+      : undefined;
+  const iacReconciliation =
+    plan &&
+    typeof plan.execution.iacReconciliation === "object" &&
+    plan.execution.iacReconciliation !== null
+      ? (plan.execution.iacReconciliation as Record<string, unknown>)
+      : undefined;
+  const planSummary =
+    iacReconciliation &&
+    typeof iacReconciliation.planSummary === "object" &&
+    iacReconciliation.planSummary !== null
+      ? (iacReconciliation.planSummary as Record<string, unknown>)
+      : undefined;
+  const terraformActions =
+    planSummary &&
+    typeof planSummary.actions === "object" &&
+    planSummary.actions !== null
+      ? (planSummary.actions as Record<string, unknown>)
+      : undefined;
+  const gate = plan?.execution.gate;
+  const gatePending =
+    typeof gate === "object" &&
+    gate !== null &&
+    "status" in gate &&
+    gate.status === "PENDING";
   const overdue = plan ? scheduleOverdue(plan, now) : false;
+  const executionWindow = plan
+    ? executionWindowState(plan, now)
+    : { state: "UNSCHEDULED" as const, hopIndex: 0 };
+  const currentStep =
+    plan?.planSpec?.steps[executionWindow.hopIndex] ?? plan?.planSpec?.steps[0];
+  const firstOperation = currentStep?.operations[0];
+  const firstStage = executionStageLabel(firstOperation);
   const canReviewSelected = Boolean(
     plan &&
     plan.status === "SUBMITTED" &&
@@ -225,7 +581,11 @@ export function UpgradePlansWorkspace({
       | "cancel"
       | "execute"
       | "refresh"
-      | "reschedule",
+      | "continue"
+      | "reschedule"
+      | "reconcile"
+      | "refresh-reconciliation"
+      | "apply-reconciliation",
   ) => {
     if (plan) action.mutate({ planId: plan.planId, name });
   };
@@ -467,6 +827,9 @@ export function UpgradePlansWorkspace({
               kind="platform"
             />
             <ClusterContext cluster={selected.cluster} />
+            {plan.kind !== "UTILITY" && plan.planSpec && (
+              <ExecutionTracker plan={plan} />
+            )}
             <dl className="upgrade-scope-list">
               <div>
                 <dt>Plan</dt>
@@ -528,50 +891,60 @@ export function UpgradePlansWorkspace({
             <p>
               Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone}.
             </p>
-            {overdue && !plan.planSpec && (
-              <div className="upgrade-overdue-notice" role="alert">
-                <strong>Past due · schedule inactive</strong>
-                <p>
-                  The requested start time has passed. Approval is blocked. An
-                  authorized Cloud Engineer must choose a future schedule and
-                  resubmit.
-                </p>
-                {rescheduleBlocked && (
-                  <p className="upgrade-access-explanation">
-                    {rescheduleBlocked}
-                  </p>
-                )}
-                <>
-                  <label className="upgrade-live-field">
-                    <span>New maintenance start</span>
-                    <input
-                      type="datetime-local"
-                      aria-label="New maintenance start"
-                      ref={rescheduleRef}
-                      disabled={Boolean(rescheduleBlocked)}
-                      value={newSchedule}
-                      onChange={(event) => setNewSchedule(event.target.value)}
-                    />
-                  </label>
-                  <Button
-                    disabled={
-                      Boolean(rescheduleBlocked) ||
-                      action.isPending ||
-                      !newSchedule ||
-                      !Number.isFinite(new Date(newSchedule).getTime()) ||
-                      new Date(newSchedule).getTime() <= now
-                    }
-                    onClick={() => run("reschedule")}
-                  >
-                    Save new schedule
-                  </Button>
+            {(overdue ||
+              (plan.kind === "UTILITY" &&
+                ["DRAFT", "SUBMITTED", "APPROVED", "SCHEDULED"].includes(
+                  plan.status,
+                ))) &&
+              !plan.planSpec && (
+                <div className="upgrade-overdue-notice" role="alert">
+                  <strong>
+                    {overdue
+                      ? "Past due · schedule inactive"
+                      : "Revise maintenance start"}
+                  </strong>
                   <p>
-                    Saving returns the plan to Draft and clears the previous
-                    submission. Submit it again for Platform Architect approval.
+                    {plan.kind === "UTILITY"
+                      ? "Choose a future schedule and submit the plan for approval again. Saving a new schedule clears the previous approval."
+                      : "The requested start time has passed. Approval is blocked. An authorized Cloud Engineer must choose a future schedule and resubmit."}
                   </p>
-                </>
-              </div>
-            )}
+                  {rescheduleBlocked && (
+                    <p className="upgrade-access-explanation">
+                      {rescheduleBlocked}
+                    </p>
+                  )}
+                  <>
+                    <label className="upgrade-live-field">
+                      <span>New maintenance start</span>
+                      <input
+                        type="datetime-local"
+                        aria-label="New maintenance start"
+                        ref={rescheduleRef}
+                        disabled={Boolean(rescheduleBlocked)}
+                        value={newSchedule}
+                        onChange={(event) => setNewSchedule(event.target.value)}
+                      />
+                    </label>
+                    <Button
+                      disabled={
+                        Boolean(rescheduleBlocked) ||
+                        action.isPending ||
+                        !newSchedule ||
+                        !Number.isFinite(new Date(newSchedule).getTime()) ||
+                        new Date(newSchedule).getTime() <= now
+                      }
+                      onClick={() => run("reschedule")}
+                    >
+                      Save new schedule
+                    </Button>
+                    <p>
+                      Saving returns the plan to Draft and clears the previous
+                      submission and approval. Submit it again for Platform
+                      Architect approval.
+                    </p>
+                  </>
+                </div>
+              )}
             {plan.planSpec && ["DRAFT", "SUBMITTED"].includes(plan.status) && (
               <section className="upgrade-path-step">
                 <h3>
@@ -657,9 +1030,37 @@ export function UpgradePlansWorkspace({
                   {plan.targetVersion}
                 </p>
                 <p>
-                  Approval records the reviewed request. Chart compatibility and
-                  GitOps execution are not enabled in this release.
+                  {utilityPolicy
+                    ? "Headlamp execution uses the reviewed 120-minute maintenance window. Approval must include a compatibility and recovery review. Starting prepares a durable Git commit; Publish prepared upgrade updates the registered branch and Argo reconciles it."
+                    : "This plan has planning-only evidence. Headlamp plans must be rescheduled and submitted for execution review before starting; other utility execution adapters are not enabled."}
                 </p>
+                {utilityPolicy && (
+                  <>
+                    <p>
+                      Reviewed package: Headlamp{" "}
+                      {utilityPolicy.artifact.chartVersion} · SHA256{" "}
+                      {utilityPolicy.artifact.sha256}
+                    </p>
+                    <p>
+                      Git branch: {utilityPolicy.snapshot.branch} · Reviewed
+                      commit: {utilityPolicy.snapshot.baseCommit}. Compatibility
+                      sign-off must cover the target release, existing values,
+                      Kubernetes version and recovery through a reviewed Git
+                      revert. Automatic rollback is not provided.
+                    </p>
+                  </>
+                )}
+                {plan.utilityEvidence?.gitOps && (
+                  <p>
+                    Repository checked when drafted:{" "}
+                    {plan.utilityEvidence.gitOps.path}
+                    {" · "}
+                    {plan.utilityEvidence.gitOps.branch}
+                    {" · "}Chart {plan.utilityEvidence.gitOps.currentVersion}{" "}
+                    matched the installed version. This check does not verify
+                    compatibility or deploy the upgrade.
+                  </p>
+                )}
               </section>
             ) : plan.planSpec ? (
               <UpgradePathDetails
@@ -720,7 +1121,9 @@ export function UpgradePlansWorkspace({
             {canReviewSelected && (
               <label className="upgrade-live-field">
                 <span>
-                  Review comment (optional for approval; required for rejection)
+                  {utilityPolicy
+                    ? "Compatibility and recovery review (required for approval)"
+                    : "Review comment (optional for approval; required for rejection)"}
                 </span>
                 <textarea
                   aria-label="Review comment"
@@ -750,12 +1153,66 @@ export function UpgradePlansWorkspace({
                 {String(plan.execution.providerStatus ?? "")}
               </p>
             )}
+            {plan.status === "SUCCEEDED" &&
+              plan.kind !== "UTILITY" &&
+              plan.planSpec &&
+              iacReconciliation && (
+                <div className="upgrade-blocker-notice" role="status">
+                  <strong>IaC reconciliation</strong>
+                  <p>
+                    Status: {String(iacReconciliation.status ?? "Not started")}
+                  </p>
+                  {iacReconciliation.targetVersion != null && (
+                    <p>
+                      Desired Kubernetes version:{" "}
+                      {String(
+                        iacReconciliation.desiredVersionBefore ?? "Unknown",
+                      )}{" "}
+                      → {String(iacReconciliation.targetVersion)}
+                    </p>
+                  )}
+                  {iacReconciliation.failureCode != null && (
+                    <p>
+                      Reconciliation finding:{" "}
+                      {String(iacReconciliation.failureCode)}
+                    </p>
+                  )}
+                  {terraformActions && (
+                    <p>
+                      Terraform actions:{" "}
+                      {Object.entries(terraformActions)
+                        .map(([action, count]) => `${action}: ${String(count)}`)
+                        .join(", ")}
+                    </p>
+                  )}
+                </div>
+              )}
+            {gatePending && (
+              <div className="upgrade-blocker-notice" role="status">
+                <strong>Stage health gate required</strong>
+                <p>
+                  The previous stage completed successfully. Navigan will
+                  re-read live EKS health before starting the next approved
+                  stage. Confirm application health and maintenance coverage
+                  before continuing.
+                </p>
+              </div>
+            )}
             {!plan.planSpec &&
               plan.kind !== "UTILITY" &&
               ["APPROVED", "SCHEDULED"].includes(plan.status) && (
                 <p>
                   Legacy plan: create a new plan with explicit component scope
                   and maintenance windows before execution.
+                </p>
+              )}
+            {plan.planSpec &&
+              plan.kind !== "UTILITY" &&
+              ["APPROVED", "SCHEDULED"].includes(plan.status) &&
+              !canExecute && (
+                <p role="status">
+                  Execution must be started by an authorized Cloud Engineer
+                  during the approved maintenance window.
                 </p>
               )}
             <footer>
@@ -780,7 +1237,10 @@ export function UpgradePlansWorkspace({
                     Reject with reason
                   </Button>
                   <Button
-                    disabled={action.isPending}
+                    disabled={
+                      action.isPending ||
+                      Boolean(utilityPolicy && reason.trim().length < 8)
+                    }
                     onClick={() => run("approve")}
                   >
                     {plan.createdBy === subject || plan.submittedBy === subject
@@ -802,30 +1262,29 @@ export function UpgradePlansWorkspace({
                   </Button>
                 )}
               {["APPROVED", "SCHEDULED"].includes(plan.status) &&
+                plan.kind === "UTILITY" &&
+                utilityPolicy &&
                 canExecute &&
-                plan.kind !== "UTILITY" &&
-                Boolean(plan.planSpec) &&
-                !overdue && (
+                (executionWindow.state === "READY" ? (
                   <>
-                    {plan.scheduledFor &&
-                    new Date(plan.scheduledFor).getTime() > Date.now() ? (
-                      <p>
-                        Execution becomes available when the approved window
-                        starts.
-                      </p>
-                    ) : confirmStart ? (
+                    <p>
+                      Approved window closes {timeLabel(executionWindow.endsAt)}
+                      . Preparing does not publish the change.
+                    </p>
+                    {!confirmStart ? (
+                      <Button
+                        disabled={action.isPending}
+                        onClick={() => setConfirmStart(true)}
+                      >
+                        Start approved Headlamp upgrade
+                      </Button>
+                    ) : (
                       <>
-                        <p>
-                          This starts the approved component operations for this
-                          step. Confirm application health and maintenance
-                          coverage before continuing. Recovery must follow the
-                          provider-supported procedure.
-                        </p>
                         <Button
                           disabled={action.isPending}
                           onClick={() => run("execute")}
                         >
-                          Confirm start upgrade
+                          Confirm prepare Headlamp upgrade
                         </Button>
                         <Button
                           variant="secondary"
@@ -834,24 +1293,169 @@ export function UpgradePlansWorkspace({
                           Go back
                         </Button>
                       </>
-                    ) : (
-                      <Button
-                        disabled={action.isPending}
-                        onClick={() => setConfirmStart(true)}
-                      >
-                        Start approved upgrade
-                      </Button>
                     )}
+                  </>
+                ) : (
+                  <p>
+                    Headlamp execution window:{" "}
+                    {timeLabel(executionWindow.startsAt)} —{" "}
+                    {timeLabel(executionWindow.endsAt)}.{" "}
+                    {executionWindow.state === "EXPIRED"
+                      ? "Reschedule and obtain approval again."
+                      : "Wait until the approved start."}
+                  </p>
+                ))}
+              {plan.kind === "UTILITY" &&
+                plan.status === "EXECUTING" &&
+                canExecute && (
+                  <>
+                    <Button
+                      disabled={action.isPending}
+                      onClick={() => run("refresh")}
+                    >
+                      {plan.execution.phase === "GITOPS_PREPARED"
+                        ? "Publish prepared upgrade"
+                        : "Refresh upgrade status"}
+                    </Button>
+                    <p>
+                      Each refresh checks the saved commit and fresh cluster
+                      evidence. A Git commit alone does not mark the upgrade
+                      successful. If validation fails, investigate Argo and use
+                      a reviewed desired-state revert.
+                    </p>
+                  </>
+                )}
+              {["APPROVED", "SCHEDULED"].includes(plan.status) &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                Boolean(plan.planSpec) &&
+                executionWindow.state === "UPCOMING" && (
+                  <p role="status">
+                    Approved execution window opens{" "}
+                    {timeLabel(executionWindow.startsAt)} and closes{" "}
+                    {timeLabel(executionWindow.endsAt)}. No upgrade can start
+                    before this window.
+                  </p>
+                )}
+              {["APPROVED", "SCHEDULED"].includes(plan.status) &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                Boolean(plan.planSpec) &&
+                executionWindow.state === "EXPIRED" && (
+                  <div className="upgrade-blocker-notice" role="alert">
+                    <strong>Approved execution window expired</strong>
+                    <p>
+                      No new provider operation can start. Create a new
+                      maintenance schedule and obtain approval again.
+                    </p>
+                  </div>
+                )}
+              {["APPROVED", "SCHEDULED"].includes(plan.status) &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                Boolean(plan.planSpec) &&
+                executionWindow.state === "READY" &&
+                !confirmStart && (
+                  <>
+                    <p role="status">
+                      Approved execution window is open. Starting remains a
+                      manual Cloud Engineer action.
+                    </p>
+                    <Button
+                      disabled={action.isPending}
+                      onClick={() => setConfirmStart(true)}
+                    >
+                      Start approved upgrade
+                    </Button>
+                  </>
+                )}
+              {["APPROVED", "SCHEDULED"].includes(plan.status) &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                Boolean(plan.planSpec) &&
+                executionWindow.state === "READY" &&
+                confirmStart && (
+                  <>
+                    <p role="status">
+                      Execution window is open until{" "}
+                      {timeLabel(executionWindow.endsAt)}. Confirming starts the
+                      first approved stage: {firstStage}. Navigan will re-read
+                      live EKS health, versions, compatibility and upgrade
+                      insights before calling the provider.
+                    </p>
+                    <Button
+                      disabled={action.isPending}
+                      onClick={() => run("execute")}
+                    >
+                      Confirm start upgrade
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => setConfirmStart(false)}
+                    >
+                      Go back
+                    </Button>
                   </>
                 )}
               {plan.status === "EXECUTING" &&
+              canExecute &&
+              plan.kind !== "UTILITY" &&
+              gatePending ? (
+                <Button
+                  disabled={action.isPending}
+                  onClick={() => run("continue")}
+                >
+                  Validate health & continue
+                </Button>
+              ) : (
+                plan.status === "EXECUTING" &&
                 canExecute &&
                 plan.kind !== "UTILITY" && (
                   <Button
                     disabled={action.isPending}
                     onClick={() => run("refresh")}
                   >
-                    Refresh execution / advance stage
+                    Refresh execution
+                  </Button>
+                )
+              )}
+              {plan.status === "SUCCEEDED" &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                plan.planSpec?.scope !== "ADDONS" &&
+                Boolean(plan.planSpec) &&
+                (!iacReconciliation ||
+                  iacReconciliation.status === "FAILED" ||
+                  iacReconciliation.status === "BLOCKED") && (
+                  <Button
+                    disabled={action.isPending}
+                    onClick={() => run("reconcile")}
+                  >
+                    Reconcile IaC
+                  </Button>
+                )}
+              {plan.status === "SUCCEEDED" &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                ["PLAN_RUNNING", "APPLYING"].includes(
+                  String(iacReconciliation?.status ?? ""),
+                ) && (
+                  <Button
+                    disabled={action.isPending}
+                    onClick={() => run("refresh-reconciliation")}
+                  >
+                    Refresh IaC reconciliation
+                  </Button>
+                )}
+              {plan.status === "SUCCEEDED" &&
+                canExecute &&
+                plan.kind !== "UTILITY" &&
+                String(iacReconciliation?.status ?? "") === "PLAN_READY" && (
+                  <Button
+                    disabled={action.isPending}
+                    onClick={() => run("apply-reconciliation")}
+                  >
+                    Apply certified reconciliation
                   </Button>
                 )}
             </footer>

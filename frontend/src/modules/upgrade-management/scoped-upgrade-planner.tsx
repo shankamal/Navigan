@@ -1,7 +1,18 @@
 "use client";
+import { WorkspaceHeading } from "@/shared/components/workspace-heading";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Cpu, Layers3, Puzzle } from "lucide-react";
+import {
+  ArrowLeft,
+  CalendarClock,
+  CheckCircle2,
+  Cpu,
+  GitBranch,
+  Layers3,
+  Puzzle,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
 import { clusters } from "@/modules/cluster-management/service";
 import type {
   EksUpgradePlan,
@@ -10,7 +21,6 @@ import type {
 import { Button } from "@/shared/components/ui";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
-import { ClusterContext } from "./cluster-context";
 import { PlatformIdentity, containerIdentity } from "./platform-identity";
 import { calendarSchedule } from "./schedule-state";
 import type { UpgradeCluster } from "./upgrade-workspace";
@@ -20,6 +30,22 @@ const labels = {
   NODEGROUP: "Managed node group",
   ADDON: "Managed add-on",
 };
+const stageLabels = {
+  PREREQUISITE_COMPONENTS: "Prerequisite components",
+  CONTROL_PLANE: "Control plane",
+  COMPATIBILITY_COMPONENTS: "Compatibility components",
+  DATA_PLANE: "Data plane",
+};
+function operationStage(
+  operation: UpgradeSpec["steps"][number]["operations"][number],
+) {
+  if (operation.stage) return stageLabels[operation.stage];
+  if (operation.kind === "CONTROL_PLANE") return stageLabels.CONTROL_PLANE;
+  if (operation.kind === "NODEGROUP") return stageLabels.DATA_PLANE;
+  return operation.prerequisite
+    ? stageLabels.PREREQUISITE_COMPONENTS
+    : stageLabels.COMPATIBILITY_COMPONENTS;
+}
 export function UpgradePathDetails({
   spec,
   execution = {},
@@ -30,6 +56,13 @@ export function UpgradePathDetails({
   const results = Array.isArray(execution.results)
     ? (execution.results as Record<string, unknown>[])
     : [];
+  const postValidation = execution.postValidation;
+  const postValidationStatus =
+    typeof postValidation === "object" &&
+    postValidation !== null &&
+    "status" in postValidation
+      ? String(postValidation.status)
+      : null;
   return (
     <section
       className="upgrade-path-details"
@@ -37,10 +70,12 @@ export function UpgradePathDetails({
     >
       <h3>
         {spec.scope === "CLUSTER"
-          ? "Cluster upgrade path"
-          : spec.scope === "NODES"
-            ? "Selected node group upgrades"
-            : "Selected managed add-on upgrades"}
+          ? "Full platform upgrade path"
+          : spec.scope === "CONTROL_PLANE"
+            ? "Control plane upgrade path"
+            : spec.scope === "NODES"
+              ? "Selected node group upgrades"
+              : "Selected managed add-on upgrades"}
       </h3>
       {spec.steps.map((step, index) => (
         <section key={index} className="upgrade-path-step">
@@ -62,6 +97,7 @@ export function UpgradePathDetails({
                   <th>Component</th>
                   <th>Version change</th>
                   <th>Stage</th>
+                  <th>Execution</th>
                 </tr>
               </thead>
               <tbody>
@@ -79,6 +115,7 @@ export function UpgradePathDetails({
                     <td>
                       {op.from} → {op.to}
                     </td>
+                    <td>{operationStage(op)}</td>
                     <td>
                       {results.some(
                         (r) =>
@@ -90,7 +127,9 @@ export function UpgradePathDetails({
                         ? "Completed"
                         : execution.hopIndex === index &&
                             execution.operationIndex === i &&
-                            execution.phase !== "AWAITING_NEXT_WINDOW"
+                            !String(execution.phase ?? "").startsWith(
+                              "AWAITING_",
+                            )
                           ? String(execution.providerStatus ?? "Pending")
                           : "Pending"}
                     </td>
@@ -106,6 +145,14 @@ export function UpgradePathDetails({
         inside its approved window. Check application health before starting the
         next step.
       </p>
+      {postValidationStatus && (
+        <p role="status">
+          Provider post-validation: {postValidationStatus}
+          {" · "}
+          Application validation remains operator-confirmed until workload
+          health evidence is integrated.
+        </p>
+      )}
     </section>
   );
 }
@@ -130,7 +177,9 @@ export function ScopedUpgradePlanner({
     queryFn: () => clusters.upgradeOptions(cluster.id),
     retry: false,
   });
-  const [scope, setScope] = useState<"CLUSTER" | "NODES" | "ADDONS">("CLUSTER");
+  const [scope, setScope] = useState<
+    "CLUSTER" | "CONTROL_PLANE" | "NODES" | "ADDONS"
+  >("CLUSTER");
   const [target, setTarget] = useState("");
   const [nodes, setNodes] = useState<string[]>([]);
   const [addons, setAddons] = useState<Record<string, string>>({});
@@ -139,64 +188,67 @@ export function ScopedUpgradePlanner({
     [{ start: calendarSchedule(initialDate), duration: 120 }],
   );
   const [created, setCreated] = useState<EksUpgradePlan>();
-  const data = options.data,
-    finalTarget = target || data?.targetVersions[0] || "";
+
+  const data = options.data;
+  const finalTarget = target || data?.targetVersions[0] || "";
   const count =
-    scope === "CLUSTER" && data && finalTarget
+    ["CLUSTER", "CONTROL_PLANE"].includes(scope) && data && finalTarget
       ? Number(finalTarget.split(".")[1]) -
         Number(data.currentVersion.split(".")[1])
       : 1;
   const dates = Array.from(
     { length: Math.max(1, count) },
-    (_, i) => windows[i] || { start: "", duration: 120 },
+    (_, index) => windows[index] || { start: "", duration: 120 },
   );
-  const supplied = dates.filter((w) => w.start).length;
+  const supplied = dates.filter((window) => window.start).length;
   const validDates = dates.every(
-    (w, i) =>
-      !w.start ||
-      (Number.isFinite(new Date(w.start).getTime()) &&
-        new Date(w.start).getTime() > Date.now() &&
-        (i === 0 ||
-          !dates[i - 1].start ||
-          new Date(w.start).getTime() >=
-            new Date(dates[i - 1].start).getTime() +
-              dates[i - 1].duration * 60000)),
+    (window, index) =>
+      !window.start ||
+      (Number.isFinite(new Date(window.start).getTime()) &&
+        new Date(window.start).getTime() > Date.now() &&
+        (index === 0 ||
+          !dates[index - 1].start ||
+          new Date(window.start).getTime() >=
+            new Date(dates[index - 1].start).getTime() +
+              dates[index - 1].duration * 60000)),
   );
+
   const missing = !hasPermission(identity, "cluster.upgrade.plan")
     ? "Your account needs upgrade planning permission."
     : !data
       ? "Load live component options before saving."
       : reason.trim().length < 8
         ? "Enter a change reason of at least 8 characters."
-        : scope === "CLUSTER" && !finalTarget
+        : ["CLUSTER", "CONTROL_PLANE"].includes(scope) && !finalTarget
           ? "No supported cluster upgrade path is available. You can still select a component-only scope."
           : scope === "NODES" && !nodes.length
             ? "Select a node group that needs a Kubernetes version update."
             : scope === "ADDONS" && !Object.keys(addons).length
               ? "Select an add-on target version."
               : dates.some(
-                    (w) =>
-                      !Number.isInteger(w.duration) ||
-                      w.duration < 30 ||
-                      w.duration > 1440,
+                    (window) =>
+                      !Number.isInteger(window.duration) ||
+                      window.duration < 30 ||
+                      window.duration > 1440,
                   ) ||
                   !validDates ||
                   (supplied > 0 && supplied !== dates.length)
                 ? "Choose future, ordered, non-overlapping windows for every step, or leave all windows empty for a draft."
                 : "";
+
   const mutation = useMutation({
     mutationFn: async () => {
       const plan = await clusters.createScopedUpgradePlan(cluster.id, {
         upgradeScope: scope,
-        ...(scope === "CLUSTER"
+        ...(["CLUSTER", "CONTROL_PLANE"].includes(scope)
           ? { targetVersion: finalTarget }
           : scope === "NODES"
             ? { nodeGroups: nodes }
             : { addons }),
         hopWindows: supplied
-          ? dates.map((w) => ({
-              scheduledFor: new Date(w.start).toISOString(),
-              durationMinutes: w.duration,
+          ? dates.map((window) => ({
+              scheduledFor: new Date(window.start).toISOString(),
+              durationMinutes: window.duration,
             }))
           : [],
         changeReason: reason.trim(),
@@ -208,6 +260,7 @@ export function ScopedUpgradePlanner({
       void cache.invalidateQueries({ queryKey: ["eks-upgrade-plans"] });
     },
   });
+
   const submit = useMutation({
     mutationFn: async () => {
       const plan = await clusters.changeUpgradePlan(
@@ -223,291 +276,754 @@ export function ScopedUpgradePlanner({
       void cache.invalidateQueries({ queryKey: ["eks-upgrade-plans"] });
     },
   });
+
   const locked = Boolean(created) || mutation.isPending;
+  const isFullUpgrade = scope === "CLUSTER";
+  const scopeLabel =
+    scope === "CLUSTER"
+      ? "Full Upgrade"
+      : scope === "CONTROL_PLANE"
+        ? "Control Plane"
+        : scope === "NODES"
+          ? "Node Groups"
+          : "Managed Add-ons";
+  const windowSummary =
+    supplied === 0
+      ? "Draft / unscheduled"
+      : supplied === dates.length
+        ? supplied === 1
+          ? new Date(dates[0].start).toLocaleString()
+          : supplied + " maintenance windows"
+        : supplied + " of " + dates.length + " selected";
+
+  const resetWindows = () =>
+    setWindows([
+      {
+        start: calendarSchedule(initialDate),
+        duration: 120,
+      },
+    ]);
+
+  const selectPlanType = (type: "FULL" | "SCOPED") => {
+    setScope(type === "FULL" ? "CLUSTER" : "CONTROL_PLANE");
+    setNodes([]);
+    setAddons({});
+    resetWindows();
+  };
+
+  const nodeVersionSummary =
+    data?.nodeGroups
+      .map((node) => node.version)
+      .filter((value): value is string => Boolean(value))
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .join(", ") || "Not reported";
+
+  const readinessChecks = [
+    {
+      label: "Live upgrade options loaded",
+      complete: Boolean(data),
+    },
+    {
+      label: "Provider-supported upgrade path enforced",
+      complete:
+        scope === "NODES" ||
+        scope === "ADDONS" ||
+        Boolean(finalTarget && data?.targetVersions.includes(finalTarget)),
+    },
+    {
+      label: "Cluster readiness evidence is available",
+      complete: Boolean(cluster.evidence),
+    },
+    {
+      label: missing || "Required planning inputs are complete",
+      complete: !missing,
+    },
+  ];
+
   return (
-    <section className="upgrade-scoped-planner">
-      <button type="button" className="upgrade-back-link" onClick={onClose}>
-        <ArrowLeft size={16} /> Back to Upgrade Centre
-      </button>
-      <header className="upgrade-planner-heading">
-        <h2>Create upgrade plan</h2>
-        <p>
-          Select a component scope, review the provider-supported path and
-          request a maintenance window for each step.
-        </p>
-      </header>
-      <ClusterContext
-        cluster={{
-          clusterId: cluster.id,
-          clusterName: cluster.name,
-          environmentName: cluster.environment,
-        }}
-      />
-      {options.isPending && (
-        <p role="status">Loading live component versions and compatibility…</p>
-      )}
-      {options.isError && (
-        <div role="alert">
-          {options.error.message}{" "}
-          <Button variant="secondary" onClick={() => void options.refetch()}>
-            Retry discovery
-          </Button>
+    <section className="upgrade-scoped-planner upgrade-plan-console">
+      <WorkspaceHeading>
+        <header className="upgrade-plan-console-header">
+          <button
+            type="button"
+            className="upgrade-back-link upgrade-plan-back"
+            onClick={onClose}
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>Back to Upgrade Centre</span>
+          </button>
+          <div className="upgrade-plan-console-title">
+            <div>
+              <h2>Create Upgrade Plan</h2>
+              <p>
+                Configure a governed Kubernetes upgrade with scope, versions,
+                maintenance windows and approval controls.
+              </p>
+            </div>
+          </div>
+        </header>
+      </WorkspaceHeading>
+
+      <section className="upgrade-plan-context" aria-label="Selected cluster">
+        <div className="upgrade-plan-context-primary">
+          <Server size={20} aria-hidden="true" />
+          <div>
+            <span>Cluster</span>
+            <strong>{cluster.name}</strong>
+          </div>
         </div>
-      )}
-      {created ? (
-        <>
-          <p role="status">
-            {created.status === "SUBMITTED"
-              ? "Submitted for Platform Architect approval."
-              : "Draft saved. Review the exact operations below before submitting."}
-          </p>
-          {created.planSpec && <UpgradePathDetails spec={created.planSpec} />}
-        </>
-      ) : (
-        data && (
-          <fieldset disabled={locked}>
-            <legend>1. Upgrade scope</legend>
-            <div className="upgrade-scope-options">
-              {(
-                [
-                  { id: "CLUSTER", label: "Cluster version", Icon: Cpu },
-                  { id: "NODES", label: "Node groups", Icon: Layers3 },
-                  { id: "ADDONS", label: "Managed add-ons", Icon: Puzzle },
-                ] as const
-              ).map((s) => (
-                <label key={s.id}>
-                  <input
-                    type="radio"
-                    name="upgradeScope"
-                    checked={scope === s.id}
-                    onChange={() => {
-                      setScope(s.id);
-                      setWindows([
-                        { start: calendarSchedule(initialDate), duration: 120 },
-                      ]);
-                    }}
-                  />
-                  <s.Icon size={18} />
-                  {s.label}
-                </label>
-              ))}
-            </div>
-            <div className="upgrade-scoped-version">
-              <PlatformIdentity
-                identity={containerIdentity("EKS")}
-                kind="platform"
-              />
-              <span>
-                Control plane: <strong>{data.currentVersion}</strong> ·{" "}
-                {data.region}
-              </span>
-            </div>
-            {scope === "CLUSTER" ? (
-              <>
-                <label className="upgrade-live-field">
-                  <span>Final Kubernetes target</span>
-                  <select
-                    value={finalTarget}
-                    onChange={(e) => {
-                      setTarget(e.target.value);
-                      setWindows([
-                        { start: calendarSchedule(initialDate), duration: 120 },
-                      ]);
-                    }}
-                  >
-                    {!data.targetVersions.length && (
-                      <option value="">No supported target</option>
-                    )}
-                    {data.targetVersions.map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-                <p>
-                  Upgrade path:{" "}
-                  {[
-                    data.currentVersion,
-                    ...Array.from(
-                      { length: Math.max(0, count) },
-                      (_, i) =>
-                        `1.${Number(data.currentVersion.split(".")[1]) + i + 1}`,
-                    ),
-                  ].join(" → ")}
-                </p>
-                <p>
-                  Includes the control plane, managed node groups and any add-on
-                  changes required for compatibility. Versions cannot be
-                  skipped. Future steps are checked again before execution.
-                </p>
-              </>
-            ) : scope === "NODES" ? (
-              <>
-                <p>
-                  {data.nodeUpgradeNote} Same-version AMI patching is not
-                  included.
-                </p>
-                {data.nodeGroups.map((n) => (
-                  <label key={n.name} className="upgrade-node-selection">
-                    <input
-                      type="checkbox"
-                      checked={nodes.includes(n.name)}
-                      disabled={
-                        n.version === data.currentVersion ||
-                        n.amiType === "CUSTOM"
-                      }
-                      onChange={(e) =>
-                        setNodes(
-                          e.target.checked
-                            ? [...nodes, n.name]
-                            : nodes.filter((v) => v !== n.name),
-                        )
-                      }
-                    />
-                    {n.name} · {n.version ?? "Unknown"} → {data.currentVersion}
-                    {n.version === data.currentVersion
-                      ? " · Already aligned"
-                      : n.amiType === "CUSTOM"
-                        ? " · Custom AMI requires a separate workflow"
-                        : ""}
-                  </label>
-                ))}
-                {!data.nodeGroups.length && (
-                  <p>No managed node groups discovered.</p>
-                )}
-              </>
-            ) : (
-              <>
-                {data.addons.map((a) => (
-                  <label key={a.name} className="upgrade-live-field">
-                    <span>
-                      {a.name} · Installed {a.version}
-                    </span>
-                    <select
-                      value={addons[a.name] || ""}
-                      onChange={(e) =>
-                        setAddons((prev) => {
-                          const next = { ...prev };
-                          if (e.target.value) next[a.name] = e.target.value;
-                          else delete next[a.name];
-                          return next;
-                        })
-                      }
-                    >
-                      <option value="">Keep installed version</option>
-                      {a.versions
-                        .filter((v) => v.version !== a.version)
-                        .map((v) => (
-                          <option key={v.version} value={v.version}>
-                            {v.version}
-                            {v.recommended ? " · Provider recommended" : ""}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                ))}
-                <p>
-                  Only provider-compatible releases are listed. Saving validates
-                  that each selected target is newer and that intermediate minor
-                  releases are available.
-                </p>
-              </>
+        <div>
+          <span>Customer</span>
+          <strong>
+            {cluster.customerName ?? cluster.customerId ?? "Customer"}
+          </strong>
+        </div>
+        <div>
+          <span>Environment</span>
+          <strong>{cluster.environment}</strong>
+        </div>
+        <div>
+          <span>Platform</span>
+          <PlatformIdentity
+            identity={containerIdentity(
+              cluster.providerLabel || cluster.provider,
             )}
-            <h3>2. Maintenance windows</h3>
-            <p>
-              Separate windows allow application checks between Kubernetes
-              version steps. Times shown in{" "}
-              {Intl.DateTimeFormat().resolvedOptions().timeZone}. Leave all
-              dates empty to save an unscheduled draft.
-            </p>
-            {dates.map((w, i) => (
-              <div key={i} className="upgrade-window-fields">
-                <label className="upgrade-live-field">
-                  <span>Step {i + 1} maintenance start</span>
-                  <input
-                    type="datetime-local"
-                    aria-label={`Step ${i + 1} maintenance start`}
-                    value={w.start}
-                    onChange={(e) =>
-                      setWindows(
-                        dates.map((d, j) =>
-                          j === i ? { ...d, start: e.target.value } : d,
-                        ),
-                      )
-                    }
-                  />
-                </label>
-                <label className="upgrade-live-field">
-                  <span>Duration (minutes)</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={1440}
-                    step={30}
-                    value={w.duration}
-                    onChange={(e) =>
-                      setWindows(
-                        dates.map((d, j) =>
-                          j === i
-                            ? { ...d, duration: Number(e.target.value) }
-                            : d,
-                        ),
-                      )
-                    }
-                  />
-                </label>
-              </div>
-            ))}
-            <label className="upgrade-live-field">
-              <span>3. Change reason</span>
-              <textarea
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                maxLength={2000}
-              />
-            </label>
-          </fieldset>
-        )
-      )}
-      {(mutation.isError || submit.isError) && (
-        <div role="alert">
-          {mutation.error?.message || submit.error?.message}
+            kind="platform"
+          />
+        </div>
+        <div className="upgrade-plan-context-version">
+          <span>Current</span>
+          <strong>{data?.currentVersion ?? cluster.currentVersion}</strong>
+          <b aria-hidden="true">→</b>
+          <span>Target</span>
+          <strong>{finalTarget || cluster.targetVersion}</strong>
+        </div>
+      </section>
+
+      {options.isPending && (
+        <div className="upgrade-planner-loading" role="status">
+          <span className="upgrade-plan-loading-spinner" aria-hidden="true" />
+          Loading live component versions and compatibility…
         </div>
       )}
-      <footer className="upgrade-scoped-actions">
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
-        {!created ? (
-          <>
-            <span>{missing}</span>
-            <Button
-              disabled={Boolean(missing) || mutation.isPending}
-              onClick={() => mutation.mutate()}
-            >
-              Save draft & review
+
+      {options.isError && (
+        <>
+          <div role="alert" className="upgrade-planner-alert">
+            <span>{options.error.message}</span>
+            <Button variant="secondary" onClick={() => void options.refetch()}>
+              Retry discovery
             </Button>
-          </>
-        ) : (
-          created.status === "DRAFT" && (
-            <>
-              <span>
-                {created.planSpec?.steps.some((s) => !s.window)
-                  ? "Add all maintenance windows from the plan details before submission."
-                  : "Saving and approval do not start an upgrade."}
-              </span>
+          </div>
+          <footer className="upgrade-plan-console-actions">
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <span>Load live component options before saving.</span>
+            <Button disabled>Save draft &amp; review</Button>
+          </footer>
+        </>
+      )}
+
+      {created ? (
+        <section className="upgrade-planner-created">
+          <div className="upgrade-planner-created-status" role="status">
+            <CheckCircle2 size={18} aria-hidden="true" />
+            <span>
+              {created.status === "SUBMITTED"
+                ? "Submitted for Platform Architect approval."
+                : "Draft saved. Review the exact operations below before submitting."}
+            </span>
+          </div>
+          {created.planSpec && <UpgradePathDetails spec={created.planSpec} />}
+          {(mutation.isError || submit.isError) && (
+            <div role="alert" className="upgrade-planner-alert">
+              {mutation.error?.message || submit.error?.message}
+            </div>
+          )}
+          <footer className="upgrade-plan-console-actions">
+            <Button variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+            {created.status === "DRAFT" && (
               <Button
                 disabled={
                   submit.isPending ||
-                  created.planSpec?.steps.some((s) => !s.window)
+                  created.planSpec?.steps.some((step) => !step.window)
                 }
                 onClick={() => submit.mutate()}
               >
                 Submit for approval
               </Button>
-            </>
-          )
-        )}
-      </footer>
+            )}
+          </footer>
+        </section>
+      ) : (
+        data && (
+          <fieldset disabled={locked} className="upgrade-plan-console-fieldset">
+            <legend className="sr-only">Create upgrade plan inputs</legend>
+
+            <div className="upgrade-plan-console-layout">
+              <div className="upgrade-plan-console-main">
+                <section className="upgrade-plan-section">
+                  <header>
+                    <div>
+                      <h3>
+                        Plan Type <span aria-hidden="true">*</span>
+                      </h3>
+                      <p>Select the breadth of this upgrade plan.</p>
+                    </div>
+                  </header>
+                  <div className="upgrade-plan-type-options">
+                    <label>
+                      <input
+                        type="radio"
+                        name="planType"
+                        aria-label="Full Upgrade"
+                        checked={isFullUpgrade}
+                        onChange={() => selectPlanType("FULL")}
+                      />
+                      <Layers3 size={22} aria-hidden="true" />
+                      <span>
+                        <strong>Full Upgrade</strong>
+                        <small>
+                          Control plane, managed node groups, compatible managed
+                          add-ons and required validations.
+                        </small>
+                      </span>
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="planType"
+                        aria-label="Targeted Upgrade"
+                        checked={!isFullUpgrade}
+                        onChange={() => selectPlanType("SCOPED")}
+                      />
+                      <Server size={22} aria-hidden="true" />
+                      <span>
+                        <strong>Targeted Upgrade</strong>
+                        <small>
+                          Upgrade a selected control plane, node group or
+                          managed add-on scope with governed safety gates.
+                        </small>
+                      </span>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="upgrade-plan-section">
+                  <header>
+                    <div>
+                      <h3>
+                        Upgrade Scope <span aria-hidden="true">*</span>
+                      </h3>
+                      <p>
+                        {isFullUpgrade
+                          ? "The governed full-upgrade path includes all required platform stages."
+                          : "Choose the specific cluster component scope to upgrade."}
+                      </p>
+                    </div>
+                  </header>
+
+                  {isFullUpgrade ? (
+                    <div className="upgrade-plan-included-scope">
+                      {(
+                        [
+                          { label: "Control Plane", Icon: Cpu },
+                          { label: "Node Groups", Icon: Server },
+                          { label: "Managed Add-ons", Icon: Puzzle },
+                          { label: "Validation", Icon: ShieldCheck },
+                          { label: "IaC Reconciliation", Icon: GitBranch },
+                        ] as const
+                      ).map(({ label, Icon }) => (
+                        <div key={label}>
+                          <CheckCircle2 size={16} aria-hidden="true" />
+                          <Icon size={16} aria-hidden="true" />
+                          <span>{label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="upgrade-plan-scope-options">
+                      {(
+                        [
+                          {
+                            id: "CONTROL_PLANE",
+                            label: "Control Plane",
+                            description:
+                              "Managed Kubernetes control plane only.",
+                            Icon: Cpu,
+                          },
+                          {
+                            id: "NODES",
+                            label: "Node Groups",
+                            description: "Selected managed node groups.",
+                            Icon: Server,
+                          },
+                          {
+                            id: "ADDONS",
+                            label: "Managed Add-ons",
+                            description: "Selected provider-managed add-ons.",
+                            Icon: Puzzle,
+                          },
+                        ] as const
+                      ).map((item) => (
+                        <label key={item.id}>
+                          <input
+                            type="radio"
+                            name="upgradeScope"
+                            aria-label={
+                              item.id === "CONTROL_PLANE"
+                                ? "Control plane only"
+                                : item.label
+                            }
+                            checked={scope === item.id}
+                            onChange={() => {
+                              setScope(item.id);
+                              setNodes([]);
+                              setAddons({});
+                              resetWindows();
+                            }}
+                          />
+                          <item.Icon size={18} aria-hidden="true" />
+                          <span>
+                            <strong>{item.label}</strong>
+                            <small>{item.description}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                <section className="upgrade-plan-section">
+                  <header>
+                    <div>
+                      <h3>Version &amp; Component Details</h3>
+                      <p>
+                        Review the exact live component versions used to build
+                        this governed plan.
+                      </p>
+                    </div>
+                  </header>
+
+                  {["CLUSTER", "CONTROL_PLANE"].includes(scope) && (
+                    <div className="upgrade-plan-target-row">
+                      <label className="upgrade-live-field">
+                        <span>Final Kubernetes target</span>
+                        <select
+                          aria-label="Final Kubernetes target"
+                          value={finalTarget}
+                          onChange={(event) => {
+                            setTarget(event.target.value);
+                            resetWindows();
+                          }}
+                        >
+                          {!data.targetVersions.length && (
+                            <option value="">No supported target</option>
+                          )}
+                          {data.targetVersions.map((version) => (
+                            <option key={version} value={version}>
+                              {version}
+                              {version === data.targetVersions[0]
+                                ? " · Recommended"
+                                : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div>
+                        <span>Upgrade path</span>
+                        <strong>
+                          {[
+                            data.currentVersion,
+                            ...Array.from(
+                              { length: Math.max(0, count) },
+                              (_, index) =>
+                                "1." +
+                                (Number(data.currentVersion.split(".")[1]) +
+                                  index +
+                                  1),
+                            ),
+                          ].join(" → ")}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="upgrade-plan-component-table-wrap">
+                    <table className="upgrade-plan-component-table">
+                      <thead>
+                        <tr>
+                          <th>Component</th>
+                          <th>Current Version</th>
+                          <th>Target Version</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {["CLUSTER", "CONTROL_PLANE"].includes(scope) && (
+                          <tr>
+                            <td>
+                              <span className="upgrade-plan-component-name">
+                                <Cpu size={16} aria-hidden="true" />
+                                Kubernetes Control Plane
+                              </span>
+                            </td>
+                            <td>{data.currentVersion}</td>
+                            <td>{finalTarget || "Not available"}</td>
+                            <td>
+                              <span className="upgrade-plan-action-label">
+                                Upgrade
+                              </span>
+                            </td>
+                          </tr>
+                        )}
+
+                        {scope === "CLUSTER" && (
+                          <tr>
+                            <td>
+                              <span className="upgrade-plan-component-name">
+                                <Server size={16} aria-hidden="true" />
+                                Managed Node Groups ({data.nodeGroups.length})
+                              </span>
+                            </td>
+                            <td>{nodeVersionSummary}</td>
+                            <td>{finalTarget || "Not available"}</td>
+                            <td>
+                              <span className="upgrade-plan-action-label">
+                                Upgrade
+                              </span>
+                            </td>
+                          </tr>
+                        )}
+
+                        {scope === "NODES" &&
+                          data.nodeGroups.map((node) => {
+                            const selectable =
+                              node.version !== data.currentVersion &&
+                              node.amiType !== "CUSTOM";
+                            return (
+                              <tr key={node.name}>
+                                <td>
+                                  <label className="upgrade-plan-component-check">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={
+                                        node.name +
+                                        " · " +
+                                        (node.version ?? "Unknown")
+                                      }
+                                      checked={nodes.includes(node.name)}
+                                      disabled={!selectable}
+                                      onChange={(event) =>
+                                        setNodes(
+                                          event.target.checked
+                                            ? [...nodes, node.name]
+                                            : nodes.filter(
+                                                (value) => value !== node.name,
+                                              ),
+                                        )
+                                      }
+                                    />
+                                    <Server size={16} aria-hidden="true" />
+                                    <span>{node.name}</span>
+                                  </label>
+                                </td>
+                                <td>{node.version ?? "Unknown"}</td>
+                                <td>{data.currentVersion}</td>
+                                <td>{selectable ? "Upgrade" : "Keep"}</td>
+                              </tr>
+                            );
+                          })}
+
+                        {(scope === "CLUSTER" || scope === "ADDONS") &&
+                          data.addons.map((addon) => {
+                            const recommended =
+                              addon.versions.find(
+                                (version) =>
+                                  version.recommended &&
+                                  version.version !== addon.version,
+                              )?.version ?? addon.version;
+                            const selected =
+                              scope === "ADDONS"
+                                ? addons[addon.name] || ""
+                                : recommended;
+                            return (
+                              <tr key={addon.name}>
+                                <td>
+                                  <span className="upgrade-plan-component-name">
+                                    <Puzzle size={16} aria-hidden="true" />
+                                    {addon.name}
+                                  </span>
+                                </td>
+                                <td>{addon.version}</td>
+                                <td>
+                                  {scope === "ADDONS" ? (
+                                    <select
+                                      aria-label={addon.name}
+                                      value={selected}
+                                      onChange={(event) =>
+                                        setAddons((previous) => {
+                                          const next = { ...previous };
+                                          if (event.target.value)
+                                            next[addon.name] =
+                                              event.target.value;
+                                          else delete next[addon.name];
+                                          return next;
+                                        })
+                                      }
+                                    >
+                                      <option value="">
+                                        Keep installed version
+                                      </option>
+                                      {addon.versions
+                                        .filter(
+                                          (version) =>
+                                            version.version !== addon.version,
+                                        )
+                                        .map((version) => (
+                                          <option
+                                            key={version.version}
+                                            value={version.version}
+                                          >
+                                            {version.version}
+                                            {version.recommended
+                                              ? " · Recommended"
+                                              : ""}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  ) : (
+                                    recommended
+                                  )}
+                                </td>
+                                <td>
+                                  {selected && selected !== addon.version
+                                    ? "Upgrade"
+                                    : "Keep"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {scope === "NODES" && (
+                    <p className="upgrade-plan-inline-guidance">
+                      {data.nodeUpgradeNote} Same-version AMI patching remains
+                      in the separate Patching capability.
+                    </p>
+                  )}
+                </section>
+
+                <section className="upgrade-plan-section">
+                  <header>
+                    <div>
+                      <h3>Maintenance &amp; Approval</h3>
+                      <p>
+                        Define the requested window and change reason. Platform
+                        Architect approval remains mandatory before execution.
+                      </p>
+                    </div>
+                  </header>
+
+                  <div className="upgrade-plan-maintenance-grid">
+                    <div className="upgrade-plan-window-list">
+                      {dates.map((window, index) => (
+                        <div className="upgrade-plan-window-row" key={index}>
+                          <label className="upgrade-live-field">
+                            <span>
+                              {dates.length > 1
+                                ? "Step " + (index + 1) + " start"
+                                : "Maintenance start"}
+                            </span>
+                            <input
+                              type="datetime-local"
+                              aria-label={
+                                "Step " + (index + 1) + " maintenance start"
+                              }
+                              value={window.start}
+                              onChange={(event) =>
+                                setWindows(
+                                  dates.map((date, dateIndex) =>
+                                    dateIndex === index
+                                      ? { ...date, start: event.target.value }
+                                      : date,
+                                  ),
+                                )
+                              }
+                            />
+                          </label>
+                          <label className="upgrade-live-field">
+                            <span>Duration (minutes)</span>
+                            <input
+                              type="number"
+                              min={30}
+                              max={1440}
+                              step={30}
+                              value={window.duration}
+                              onChange={(event) =>
+                                setWindows(
+                                  dates.map((date, dateIndex) =>
+                                    dateIndex === index
+                                      ? {
+                                          ...date,
+                                          duration: Number(event.target.value),
+                                        }
+                                      : date,
+                                  ),
+                                )
+                              }
+                            />
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+
+                    <label className="upgrade-live-field upgrade-plan-reason">
+                      <span>Change reason</span>
+                      <textarea
+                        aria-label="3. Change reason"
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        maxLength={2000}
+                        placeholder="Describe why this upgrade is required…"
+                      />
+                    </label>
+                  </div>
+                </section>
+              </div>
+
+              <aside className="upgrade-plan-console-side">
+                <section className="upgrade-plan-side-card">
+                  <header>
+                    <Layers3 size={18} aria-hidden="true" />
+                    <h3>Plan Summary</h3>
+                  </header>
+                  <dl>
+                    <div>
+                      <dt>Plan Type</dt>
+                      <dd>
+                        {isFullUpgrade ? "Full Upgrade" : "Targeted Upgrade"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Cluster</dt>
+                      <dd>{cluster.name}</dd>
+                    </div>
+                    <div>
+                      <dt>Environment</dt>
+                      <dd>{cluster.environment}</dd>
+                    </div>
+                    <div>
+                      <dt>Platform</dt>
+                      <dd>{cluster.providerLabel}</dd>
+                    </div>
+                    <div>
+                      <dt>Upgrade Path</dt>
+                      <dd>
+                        {["CLUSTER", "CONTROL_PLANE"].includes(scope)
+                          ? data.currentVersion + " → " + (finalTarget || "—")
+                          : scopeLabel}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Scope</dt>
+                      <dd>{scopeLabel}</dd>
+                    </div>
+                    <div>
+                      <dt>Maintenance</dt>
+                      <dd>{windowSummary}</dd>
+                    </div>
+                    <div>
+                      <dt>Approval</dt>
+                      <dd>Platform Architect</dd>
+                    </div>
+                  </dl>
+                </section>
+
+                <section className="upgrade-plan-side-card">
+                  <header>
+                    <GitBranch size={18} aria-hidden="true" />
+                    <h3>Workflow Preview</h3>
+                  </header>
+                  <ol className="upgrade-plan-workflow-list upgrade-plan-workflow-12">
+                    <li>Readiness</li>
+                    <li>Plan</li>
+                    <li>Approval</li>
+                    <li>Maintenance Window</li>
+                    <li
+                      data-applicable={
+                        scope === "CLUSTER" || scope === "CONTROL_PLANE"
+                      }
+                    >
+                      Control Plane
+                    </li>
+                    <li data-applicable={scope === "CLUSTER"}>Health Gate</li>
+                    <li
+                      data-applicable={
+                        scope === "CLUSTER" || scope === "ADDONS"
+                      }
+                    >
+                      Add-ons
+                    </li>
+                    <li
+                      data-applicable={scope === "CLUSTER" || scope === "NODES"}
+                    >
+                      Node Groups
+                    </li>
+                    <li data-applicable={scope === "CLUSTER"}>Health Gate</li>
+                    <li>Post Validation</li>
+                    <li data-applicable={scope !== "ADDONS"}>IaC Sync</li>
+                    <li>Upgraded</li>
+                  </ol>
+                </section>
+
+                <section className="upgrade-plan-side-card">
+                  <header>
+                    <ShieldCheck size={18} aria-hidden="true" />
+                    <h3>Readiness Checks</h3>
+                  </header>
+                  <div className="upgrade-plan-readiness-list">
+                    {readinessChecks.map((check) => (
+                      <div key={check.label} data-complete={check.complete}>
+                        {check.complete ? (
+                          <CheckCircle2 size={15} aria-hidden="true" />
+                        ) : (
+                          <span className="upgrade-plan-readiness-dot" />
+                        )}
+                        <span>{check.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </aside>
+            </div>
+
+            {(mutation.isError || submit.isError) && (
+              <div role="alert" className="upgrade-planner-alert">
+                {mutation.error?.message || submit.error?.message}
+              </div>
+            )}
+
+            <footer className="upgrade-plan-console-actions">
+              <Button variant="secondary" onClick={onClose}>
+                Cancel
+              </Button>
+              <span>{missing}</span>
+              <Button
+                disabled={Boolean(missing) || mutation.isPending}
+                onClick={() => mutation.mutate()}
+              >
+                Save draft &amp; review
+              </Button>
+            </footer>
+          </fieldset>
+        )
+      )}
     </section>
   );
 }

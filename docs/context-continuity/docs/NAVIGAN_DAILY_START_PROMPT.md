@@ -1,3 +1,101 @@
+## Follow-up — verified target versions, manual candidates and Falco evidence
+
+User approved publication of the pending buttons/navigation changes, then requested these fixes before publication. Publish the complete diff from origin/feature/upgrade-patching-ui-approved (b4efae4) through current HEAD, including all pending increments; do not publish just the newest commit.
+
+Version discovery now reads fixed official Helm chart indexes instead of the first 100 mixed GitHub releases. Transport is bounded to 12 MB/10-second socket timeout, with five-minute warm cache; parser materializes one chart entry at a time for the existing 256 MiB function. Live read-only checks succeeded for Headlamp (55 stable chart entries), monitoring (1190) and Falco (238); observed peak process memory 73.6 MiB in this environment, not an AWS memory measurement. Official chart source/network failure, missing installed version in catalogue, newer release and verified up-to-date are distinct. Empty/failed lookup never becomes Up to date. UI shows Up to date — no action needed for verified current charts and suppresses their upgrade action. Query keys include actor/revision/cluster/chart/installed version; failed or in-flight refresh cannot retain an Up to date claim.
+
+Manual target entry is an optional candidate input. Save is permitted only when the exact newer stable version is verified against the official catalogue; backend rechecks on create. Catalogue failure does not allow an unverified upgrade plan. Existing compatibility, approval and execution gates remain intact. This is not approval of arbitrary versions or user-supplied repository URLs.
+
+Falco Progressing originates in the connector's Argo CD application observation; no live cause or running-cluster configuration was verified here. UI now exposes Argo health plus fresh reported Falco DaemonSet readiness and matching warning events. Expired/stale/missing runtime evidence is explicit; 0 desired pods does not mean healthy. Source template uses modern_ebpf and platform-services node selection, which are investigation leads, not confirmed causes. No connector code/image, Falco values, node labels, driver or cluster setting was changed. Obtain the failing Argo resource/health message and live DaemonSet/pod evidence before remediation.
+
+Backend release packaging now includes utility_gitops.py (the earlier Headlamp preflight dependency) and excludes its stale bytecode. A guarded ClusterFunction backend release is required for the catalogue/status fix; a frontend-only release cannot deliver it. Existing deploy-eks-upgrade-plans-prod.py supports --profile navigan --source-branch feature/upgrade-patching-ui-approved --prepare, then its exact generated plan for execution after review. Do not bypass baseline guards or assume no backend drift. No AWS deployment, new routes/permissions, DB migration, utility execution, main merge or DEV sync occurred.
+
+Validation: 58 backend utility/preflight/plans/release-packaging tests passed with test AWS region configured and metadata lookup disabled; 78 tests across seven frontend suites passed; TypeScript passed during production build. Next production build --webpack completed successfully. git diff --check passed. Visual QA remains blocked by the previous local preview connection issue.
+
+---
+
+## Follow-up — separate Upgrades, Patching and System Utilities navigation
+
+User requested System Utilities removed from the combined Upgrades & Patching workspace, and separate Upgrades/Patching sidebar entries. Confirmed Upgrades has ONLY Upgrade Centre and Maintenance Calendar tabs. Sidebar now has Upgrades (/upgrades), Patching (/upgrades/patching), System Utilities (/upgrades/utilities), preserving existing permissions and longest-path active selection. Patching and Utilities use standalone shared capability headers with Platform Maintenance breadcrumbs and no upgrade tabs. Legacy /upgrades?tab=utilities|patching redirects preserve plan/date. Calendar utility creation navigates to the dedicated utility page with the date; cluster upgrade calendar entry remains in Upgrades. No backend or execution changes. Patching is still the existing UI foundation, not implemented patch execution. Utility label changed from Dedicated procedure to Upgrade not available yet, with explanatory copy.
+
+Includes the preceding locally committed Cancel/Save draft fix (0bbf481), which remains unpublished pending explicit approval of publication with continuity records after automatic approval review blocked it. Do not retry publication without that approval. New source checkpoint will include both increments. Visual QA remains blocked by the previously observed preview connection issue. No production deployment, main merge or DEV sync.
+
+Validation: 70 tests across six shell/upgrade/route/calendar/role/shortcut suites passed; TypeScript passed. Next production build --webpack passed, including standalone /upgrades/patching. git diff --check passed. Publication must include the complete diff from origin/feature/upgrade-patching-ui-approved (b4efae4) to local HEAD, including the preceding unpublished 0bbf481, not just this final navigation commit.
+
+---
+
+## Follow-up — utility Create Plan actions
+
+Added Cancel and Save draft to the utility upgrade form. Cancel returns to the previous utility view without calling the save API and discards unsaved form inputs. Save draft uses the existing validated DRAFT creation API and opens the saved plan for review; it does not submit, approve or execute. Both actions are disabled during the save request. Removed the redundant top Back button so it cannot leave the screen while saving. Regression checks cover cancel/no-write/reopen and the existing save/review path. No deployment performed by this change. Prior frontend :80 was prepared from b4efae4; execution/stability output remains absent.
+
+Validation: 31 upgrade workspace tests passed; TypeScript validation rerun after correcting test query types. Visual review remains pending from the previous preview connection blocker.
+
+---
+
+## Current follow-up — approved System Utilities workspace
+
+User accepted the first generated System Utilities Installed Utilities sample and asked to implement it. This is an existing-repository production UI task, not a separate Sites prototype.
+
+Implemented: dedicated /upgrades/utilities route uses the shared merged header, existing white sidebar and IBM Plex Sans, without unrelated Upgrade Centre/Patching tabs. Four utility views: Installed utilities, Catalogue, Change plans, Maintenance & history. Actor-keyed live inventory, complete authorized fleet list reused from upgrade-plan read model, global customer/environment filtering, cluster selection, search, real recorded metrics, grouped Grafana/Prometheus chart, fresh-evidence health (15 minutes), stale/future/missing evidence Unverified, explicit application-version Not reported. Existing installed-utility draft/review/approval forms and maintenance-date entry points are retained. Catalogue describes current adapters only, with category/search/detail and supported upgrade planning. Argo/connector/unknown utility maintenance is not advertised as a generic upgrade adapter. New registration/installation and execution remain explicitly unavailable; no fake Install/Register buttons or sample live metrics. Change plans show active utility plans; history includes terminal records. Actual plan maintenance starts populate upcoming changes.
+
+Strategy and target architecture: NAVIGAN_SYSTEM_UTILITIES_STRATEGY.md. Future catalogue persistence/registration, installation plans, compatibility/recovery checks and maintenance-gated GitOps execution need separate backend implementation; this source increment does not claim them complete. Prior Headlamp preflight source checkpoint is published as 2d487519410457b5201858fc4730c76a4ede2f71 (same tree as local 4665515), not deployed. Do not rebuild/deploy backend merely for this UI change.
+
+Validation: TypeScript passed; 72 tests across seven frontend suites passed (utility evidence, upgrade workspace/roles/calendar, shared headers, shell and shortcuts); Next production build --webpack passed; git diff --check passed. Fresh health requires READY, Synced, Healthy and a consistent reported chart version. Local fixture preview attempted with real UI components and intercepted services; cloud browser returned upstream connection termination, so visual QA is BLOCKED. Do not call the preview verified or this increment production-ready. No deployment, system-repository write, utility upgrade, main merge or DEV sync.
+
+---
+
+## Current override — 16 November 2026 System Utilities continuation
+
+User accepted the capability-wide UI from c4ce9fb (prepared frontend task :79, digest sha256:43c81e59cb3acca4a37eb5b337e54ac7583371a25b0094f20face8fb065d0beb; exact service revision remains unverified) and requested System Utilities upgrade continuation.
+
+First implementation increment: Headlamp draft creation now reads applications/30-headlamp.yaml from the selected cluster's registered active system repository/default branch using the existing repository-scoped GitHub App read token. It validates the supported Application identity, destination, official chart source and registered values repository/branch, and requires desired chart version to match fresh installed-version evidence. Invalid manifests, drift and GitHub failures block saving. Successful read-only evidence is persisted in utilityEvidence.gitOps and shown in the reviewer panel. Existing plans without this optional evidence remain readable. This snapshot does not establish chart compatibility or guarantee the repository has not changed afterward.
+
+No repository write, PR creation/merge, Argo sync, backend deployment or cluster mutation occurred. Utility execute/refresh remain explicitly blocked. Next implementation: compatibility evidence and an authorized, concurrency-safe GitOps PR workflow, then rollout/health observation; revalidate repository and live versions at those stages. Monitoring remains one shared Grafana/Prometheus chart. Do not treat approval as deployment or dispatch utility plans to the EKS executor.
+
+Checks: 42 backend utility/GitOps/upgrade-plan tests passed. TypeScript passed; 29 frontend upgrade/role tests passed, with the 27-test upgrade workspace suite rerun after adding the repository-evidence assertion. Ruff passed for the new adapter/tests; git diff --check passed. Branch remains feature/upgrade-patching-ui-approved; no main merge or DEV sync. This increment includes backend code and must not be presented as deployed by a frontend-only release.
+
+---
+
+## Current override — 16 November 2026 Dashboard theme pilot
+
+Read `NAVIGAN_SESSION_HANDOFF_2026-11-16_LATEST.md` first (under `docs/` from the kit README). Branch remains `feature/upgrade-patching-ui-approved`. Login intro bypass and scope-selector alignment are global; IBM Plex Sans/white-sidebar/neutral-panel theme and left-aligned title are Dashboard-only for review. No deployment, main merge, DEV sync or backend changes. Refresh frontend dependencies for the new bundled font. Preserve 15-Nov history and Upgrade governance.
+
+---
+
+## Current resume instruction — 15 November 2026 UI standardization checkpoint
+
+Read `NAVIGAN_SESSION_HANDOFF_2026-11-15_LATEST.md` first, then the newest entries in `NAVIGAN_DAILY_CHECKPOINT.md` and `NAVIGAN_MASTER_CONTEXT.md`. This supersedes older frontend/UI resume instructions.
+
+Repository: `shankamal/Navigan`
+Local checkout: `/mnt/b/Langchain_Ai/Navigan-migration-test`
+Active branch: `feature/upgrade-patching-ui-approved`
+Latest product-code head before continuity-only documentation updates: `19ea59c57208b6ee0f81d65c6e635bb5abc9deba`.
+
+Current accepted frontend baseline:
+- single-line graphite Navigan global top bar with green circular first N;
+- Customer and Environment selectors in the same row;
+- persisted workspace scope;
+- route-aware sticky breadcrumb;
+- cloud-white sticky capability header below the breadcrumb;
+- role-specific sidebar;
+- shared header standard across major capabilities;
+- Dashboard title `Platform Command Centre`;
+- Upgrade & Patching Create Plan uses Full Upgrade vs Targeted Upgrade;
+- View Plan has real-evidence Execution Progress;
+- final regression: 6 files / 60 tests passed.
+
+Latest frontend candidate prepared: task definition `:73`, digest `sha256:7be364b70e460a3d5281fc2d091bbca65afc939ed2512d1a2e6102277e1f4bdb`, source `19ea59c`. Prepare said frontend service unchanged. The retained chat does not include the execute/stabilization output, so do not assert `:73` is the confirmed running revision unless fresh ECS evidence is collected. User visually reviewed the new direction and said it is “much better” but wants a few refinements in the morning.
+
+Resume by inspecting the current UI and fixing only the reported/visible refinements: sticky offsets/overlap, breadcrumb wording/depth, title/description/action alignment, density, or capability-specific CSS conflicts. Do not redesign the shell from scratch. Do not merge to main or sync DEV unless explicitly asked. Preserve all unrelated local files and all existing Upgrade governance behavior.
+
+Important limits:
+- global Customer/Environment scope exists, but not every page query/filter consumes it yet;
+- search and notification controls are shell UI only;
+- effective role switching is not yet implemented;
+- exact live ECS revision after candidate `:73` is unverified from retained terminal output.
+
+---
+
 ## Current resume instruction — 11 November 2026 end of session
 
 Read the final consolidated end-of-session checkpoint in NAVIGAN_DAILY_CHECKPOINT.md and NAVIGAN_SESSION_HANDOFF_2026-11-07_LATEST.md before older instructions. It covers all upgrade work since the previous checkpoint. User accepted the current result for now and deferred remaining findings to tomorrow: wait for those findings, then reproduce and fix them. Authorized Platform Architect self-approval supersedes the earlier independent-review restriction; effective approval privilege and scope still required. Names were populated by the user (Ashok Rajendran, Suhas); do not repeat the profile updates. Backend 1894355b execution is confirmed. Frontend :56 digest 17ea535563d60ab334b3afac21a693575b04e002b285a6e221a6c58b557e1007 was prepared and execute command supplied; final execution output was not pasted. Do not automatically redeploy. No upgrade was started; utility execution and agentic scheduling remain disabled. Legacy plans require explicit scope/windows before execution. Preserve all unrelated local work and private continuity records.

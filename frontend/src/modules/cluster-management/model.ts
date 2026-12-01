@@ -356,6 +356,14 @@ export const eksUpgradeReadinessSchema = z.object({
   }),
 });
 export const utilityUpgradeOptionsSchema = z.object({
+  releaseStatus: z
+    .enum([
+      "UPDATE_AVAILABLE",
+      "UP_TO_DATE",
+      "UNAVAILABLE",
+      "INSTALLED_VERSION_UNVERIFIED",
+    ])
+    .optional(),
   utilityCode: z.string(),
   label: z.string(),
   chart: z.string().nullable(),
@@ -373,7 +381,7 @@ export const upgradeWindowSchema = z.object({
 });
 export const upgradeSpecSchema = z.object({
   format: z.literal(1),
-  scope: z.enum(["CLUSTER", "NODES", "ADDONS"]),
+  scope: z.enum(["CLUSTER", "CONTROL_PLANE", "NODES", "ADDONS"]),
   sourceVersion: z.string(),
   finalVersion: z.string(),
   nodeGroups: z.array(z.string()),
@@ -387,6 +395,14 @@ export const upgradeSpecSchema = z.object({
       operations: z.array(
         z.object({
           kind: z.enum(["CONTROL_PLANE", "NODEGROUP", "ADDON"]),
+          stage: z
+            .enum([
+              "PREREQUISITE_COMPONENTS",
+              "CONTROL_PLANE",
+              "COMPATIBILITY_COMPONENTS",
+              "DATA_PLANE",
+            ])
+            .optional(),
           name: z.string(),
           from: z.string(),
           to: z.string(),
@@ -446,6 +462,36 @@ export const eksUpgradePlanSchema = z
         observedAt: z.string().nullable(),
         source: z.string().optional(),
         compatibility: z.string().optional(),
+        executionPolicy: z
+          .object({
+            adapter: z.literal("HEADLAMP_045_TO_046_V1"),
+            durationMinutes: z.literal(120),
+            snapshot: z.object({
+              repositoryUrl: z.string(),
+              branch: z.string(),
+              baseCommit: z.string(),
+              manifestSha: z.string(),
+              valuesSha: z.string(),
+              manifestHash: z.string(),
+              valuesHash: z.string(),
+            }),
+            artifact: z.object({
+              chartVersion: z.string(),
+              applicationVersion: z.string(),
+              sha256: z.string(),
+            }),
+          })
+          .optional(),
+        gitOps: z
+          .object({
+            status: z.literal("VERIFIED"),
+            path: z.string(),
+            repositoryUrl: z.string(),
+            branch: z.string(),
+            currentVersion: z.string(),
+            application: z.string(),
+          })
+          .optional(),
       })
       .optional(),
     strategy: z.enum(["PROVIDER_MANAGED_ROLLING", "GITOPS_REVIEW"]),

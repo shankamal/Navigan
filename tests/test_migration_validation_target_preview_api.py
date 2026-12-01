@@ -1,0 +1,114 @@
+"""Exercise the draft's offline target preview and destination policy boundaries."""
+import json
+from copy import deepcopy
+from unittest.mock import Mock
+
+import pytest
+from pydantic import ValidationError
+
+from navigan.modules.migration_management import validation_target_preview as tp, validation_plans as vp
+from navigan.modules.migration_management.validation_preparation import PreparationError
+from navigan.shared.errors import ApiError
+from test_migration_validation_source_preparation_api import scenario, EXP
+from test_migration_validation_registry_publication import REPO, SRC, SHA
+
+
+def setup(monkeypatch):
+    service,migration,context,workspace,client,*_=scenario(monkeypatch)
+    identity=dict(cluster_id=context['targetClusterId'],cluster_name='target',customer_id=context['customerId'],
+                  environment_id=context['environmentId'],environment_approved_version=1,platform=context['targetPlatform'],connectorId='connector')
+    monkeypatch.setattr(tp,'registered_target',lambda *a:identity)
+    monkeypatch.setenv('MIGRATION_PLATFORM_INSTANCE_ID','platform-test')
+    policy=dict(customerId=identity['customer_id'],environmentId=identity['environment_id'],targetClusterId=identity['cluster_id'],targetPlatform=identity['platform'],repositories=[REPO])
+    monkeypatch.setenv('MIGRATION_TARGET_PREPARATION_POLICY',json.dumps([policy]))
+    service.repo.get_source_inventory.return_value={'inventory':{'inventoryDigest':context['sourceInventoryDigest'],'resources':[]}}
+    selection=dict(retainSourceNamespaces=True,images=[dict(sourceImage=SRC,targetRepository=REPO)])
+    return service,migration,context,workspace,client,selection,policy
+
+
+def test_real_pipeline_preview_persistable_and_private(monkeypatch):
+    s,m,c,w,client,selection,_=setup(monkeypatch)
+    result=vp.attach_source_preparation(s,m,c,EXP,selection)
+    snapshot=result['sourcePreparation']['targetPreview']
+    assert snapshot['status']=='OFFLINE_TARGET_PACKAGE_SNAPSHOT',snapshot
+    assert snapshot['report']['renderedResourceCount']==1
+    assert snapshot['report']['publicationRequestCount']==1
+    assert snapshot['report']['targetResources']['counts']=={'PENDING_EVIDENCE':1}
+    assert not snapshot['report']['executionReady'] and not snapshot['report']['targetReady']
+    assert result['targetMappingSelection']['images']==selection['images']
+    assert 'OFFLINE_TARGET_PREVIEW_REQUIRES_EXECUTION_REVIEW' in result['preparationBlockers']
+    assert 'AUTHORIZED_TARGET_EXECUTOR_REQUIRED' in result['preparationBlockers']
+    assert 'TRUSTED_EXPORT_AND_RENDER_REQUIRED' in result['preparationBlockers']
+    assert client.get_object.call_count==2 # export and one unique bundle, not two downloads
+    raw=json.dumps(result)
+    for artifact in w['artifacts']:
+        assert artifact['storage']['key'] not in raw
+    assert 'contentBase64' not in raw and 'publicationPlan' not in raw and 'documents' not in snapshot['report']
+
+
+@pytest.mark.parametrize('change,reason', [('policy','TARGET_PREPARATION_POLICY_REQUIRED'),('customer','TARGET_PREPARATION_POLICY_REQUIRED'),('repo','PUBLICATION_DESTINATION_NOT_AUTHORIZED'),('image','COLLECTED_IMAGE_DIGEST_UNVERIFIED'),('inventory','TARGET_PREPARATION_SOURCE_INVENTORY_CHANGED')])
+def test_blocked_snapshot_preserves_source_coverage(monkeypatch,change,reason):
+    s,m,c,w,client,selection,policy=setup(monkeypatch)
+    if change=='policy': monkeypatch.delenv('MIGRATION_TARGET_PREPARATION_POLICY')
+    if change=='customer': monkeypatch.setenv('MIGRATION_TARGET_PREPARATION_POLICY',json.dumps([{**policy,'customerId':'another'}]))
+    if change=='repo': selection['images'][0]['targetRepository']='other.example/repo'
+    if change=='image': selection['images'][0]['sourceImage']='uncollected:tag'
+    if change=='inventory': s.repo.get_source_inventory.return_value={'inventory':{'inventoryDigest':'x','resources':[]}}
+    result=vp.attach_source_preparation(s,m,c,EXP,selection)
+    assert result['sourcePreparation']['coverage']['admissionShapeVerified']==1
+    assert result['sourcePreparation']['targetPreview']=={'status':'OFFLINE_TARGET_PACKAGE_BLOCKED','reason':reason}
+
+
+def test_selection_contract_no_client_supplied_evidence():
+    valid=dict(retainSourceNamespaces=True,images=[dict(sourceImage=SRC,targetRepository=REPO)])
+    assert tp.TargetPreviewSelection.model_validate(valid).images[0].sourceImage==SRC
+    for change in ({'targetIdentityDigest':'a'*64},{'allowedRepositories':[REPO]},{'targetObservations':[]},{'retainSourceNamespaces':False},{'images':[{'sourceImage':SRC,'targetRepository':REPO,'sourceDigest':SHA}]},{'images':valid['images']*2}):
+        with pytest.raises(ValidationError): tp.TargetPreviewSelection.model_validate({**valid,**change})
+
+
+def test_preview_needs_export(monkeypatch):
+    s,m,c,_,_,selection,_=setup(monkeypatch)
+    with pytest.raises(ApiError) as e: vp.attach_source_preparation(s,m,c,None,selection)
+    assert e.value.code=='VALIDATION_EXPORT_REQUIRED'
+
+
+def test_preview_cannot_transition_to_execution(monkeypatch):
+    s,m,c,_,_,selection,_=setup(monkeypatch)
+    monkeypatch.setattr(vp,'authorize',lambda *a,**kw:m)
+    monkeypatch.setattr(vp,'get_row',lambda *a,**kw:dict(version=1,context={'targetMappingSelection':selection}))
+    with pytest.raises(ApiError) as e: vp.change(s,m['migration_id'],'VAL-test','execute',{'version':1})
+    assert e.value.code=='VALIDATION_PREPARATION_REQUIRED'
+
+
+@pytest.mark.parametrize('change', [None,'customer','environment','approvedVersion','archived','connector','revision','snapshot'])
+def test_registered_target_is_bound_to_current_registration_and_connector(monkeypatch,change):
+    import sys
+    from types import ModuleType
+    from datetime import datetime, timezone, timedelta
+    s=Mock()
+    c=dict(targetClusterId='CLU-test',customerId='CUS-test',targetPlatform='EKS',assessmentVersion=1)
+    m=dict(migration_id='MIG-test',target_configuration=dict(targetType='EXISTING_CLUSTER',clusterId='CLU-test',clusterName='target',environmentId='ENV-test',environmentApprovedVersion=1,platform='EKS'))
+    target=dict(cluster_id='CLU-test',cluster_name='target',customer_id='CUS-test',created_by='creator',environment_id='ENV-test',environment_approved_version=1,platform='EKS',status='ACTIVE',workflow={})
+    now=datetime.now(timezone.utc)
+    live=dict(status='READY',connectorId='CON-test',sourceRevision=2,observedAt=now.isoformat(),expiresAt=(now+timedelta(minutes=10)).isoformat())
+    snapshot=dict(source='CLUSTER_MANAGEMENT_CONNECTOR',naviganClusterId='CLU-test',platform='EKS',clusterName='target',**{k:v for k,v in live.items() if k!='status'})
+    c['targetInventoryDigest']=tp.digest(snapshot)
+    s.repo.get_target_assessment.return_value={'assessment':dict(targetClusterId='CLU-test',assessmentVersion=1,snapshot=snapshot)}
+    repository=Mock();repository.get.return_value=target;repository.runtime_inventory.return_value=live
+    module=ModuleType('navigan.modules.cluster_management.repository');module.Repository=Mock(return_value=repository)
+    monkeypatch.setitem(sys.modules,module.__name__,module)
+    if change=='customer': target['customer_id']='other'
+    if change=='environment': target['environment_id']='other'
+    if change=='approvedVersion': target['environment_approved_version']=2
+    if change=='archived': target['workflow']['ownershipStatus']='ARCHIVED'
+    if change=='connector': live['connectorId']='other'
+    if change=='revision': live['sourceRevision']=3
+    if change=='snapshot': snapshot['clusterName']='other'
+    if change:
+        with pytest.raises(PreparationError,match='TARGET_REGIST'): tp.registered_target(s,m,c)
+    else:
+        identity=tp.registered_target(s,m,c)
+        assert identity['connectorId']=='CON-test' and identity['environment_id']=='ENV-test'
+        s.access.require_customer.assert_called_once_with('CUS-test','creator')
+        repository.get.assert_called_once_with('CLU-test')
+        repository.runtime_inventory.assert_called_once_with('CLU-test',cluster=target)

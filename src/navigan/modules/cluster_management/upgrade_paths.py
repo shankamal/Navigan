@@ -6,6 +6,7 @@ its approved window. Refresh advances only a healthy, already started hop.
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import re
 from functools import wraps
 import uuid
@@ -16,6 +17,7 @@ from pydantic import Field, model_validator
 from navigan.shared.errors import ApiError
 from .capabilities import storage_enrollment_blocks_changes
 from .models import Model
+from .provisioning import Provisioner
 from .upgrade_plans import EksUpgradePlans, ACTIVE, UpgradePlanAction, utcnow
 from .upgrade_readiness import minor_tuple, EksUpgradeDiscovery
 
@@ -44,7 +46,7 @@ class HopWindow(Model):
 
 
 class CreateScopedUpgradePlan(Model):
-    upgradeScope: str = Field(pattern=r"^(CLUSTER|NODES|ADDONS)$")
+    upgradeScope: str = Field(pattern=r"^(CLUSTER|CONTROL_PLANE|NODES|ADDONS)$")
     targetVersion: str | None = Field(default=None, pattern=r"^1\.[0-9]{2}$")
     nodeGroups: list[str] = Field(default_factory=list, max_length=100)
     addons: dict[str, str] = Field(default_factory=dict)
@@ -54,7 +56,7 @@ class CreateScopedUpgradePlan(Model):
 
     @model_validator(mode="after")
     def valid_scope(self):
-        if self.upgradeScope == "CLUSTER" and not self.targetVersion:
+        if self.upgradeScope in {"CLUSTER", "CONTROL_PLANE"} and not self.targetVersion:
             raise ValueError("Choose a final Kubernetes target.")
         if self.upgradeScope == "NODES" and not self.nodeGroups:
             raise ValueError("Select at least one managed node group.")
@@ -134,6 +136,10 @@ def addon_path(installed, desired, catalogue):
 
 
 class ScopedEksUpgradePlans(EksUpgradePlans):
+    def __init__(self, repo, access, correlation, discovery=None, provisioner=None):
+        super().__init__(repo, access, correlation, discovery)
+        self.provisioner = provisioner or Provisioner()
+
     def present(self, row):
         result = super().present(row)
         if not row.get("plan_spec"):
@@ -202,12 +208,12 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
 
     def _specification(self, cluster, eks, body):
         cp, nodes, addons = self._inventory(cluster, eks)
-        self._healthy(cp, nodes, addons, eks, cluster["cluster_name"], require_aligned=body["upgradeScope"] == "CLUSTER")
+        self._healthy(cp, nodes, addons, eks, cluster["cluster_name"], require_aligned=body["upgradeScope"] in {"CLUSTER", "CONTROL_PLANE"})
         scope, current = body["upgradeScope"], cp["version"]
-        targets = sequential_path(current, body["targetVersion"], self.discovery._versions(eks)) if scope == "CLUSTER" else [current]
+        targets = sequential_path(current, body["targetVersion"], self.discovery._versions(eks)) if scope in {"CLUSTER", "CONTROL_PLANE"} else [current]
         if scope == "NODES" and body.get("targetVersion") not in {None, current}:
             fail("NODE_TARGET_INVALID", "Node-only plans must target the current control-plane version.")
-        if (scope == "CLUSTER" and (body.get("nodeGroups") or body.get("addons"))) or (scope == "NODES" and body.get("addons")) or (scope == "ADDONS" and body.get("nodeGroups")):
+        if (scope in {"CLUSTER", "CONTROL_PLANE"} and (body.get("nodeGroups") or body.get("addons"))) or (scope == "NODES" and body.get("addons")) or (scope == "ADDONS" and body.get("nodeGroups")):
             fail("UPGRADE_SCOPE_INVALID", "Use the components belonging to the selected upgrade scope.")
         if scope == "ADDONS" and body.get("targetVersion") not in {None, current}:
             fail("ADDON_TARGET_INVALID", "Add-on-only plans use the current control-plane version.")
@@ -228,7 +234,7 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
         addon_versions = {name: a["version"] for name, a in addon_by_name.items()}
         for index, target in enumerate(targets):
             operations = []
-            names = list(addon_by_name) if scope == "CLUSTER" else list(body.get("addons", {})) if scope == "ADDONS" else []
+            names = list(addon_by_name) if scope in {"CLUSTER", "CONTROL_PLANE"} else list(body.get("addons", {})) if scope == "ADDONS" else []
             before, after = [], []
             for name in names:
                 installed = addon_versions[name]
@@ -241,8 +247,10 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
                     if desired != installed:
                         previous = installed
                         for version in addon_path(installed, desired, choices):
-                            after.append({"kind": "ADDON", "name": name, "from": previous, "to": version})
+                            after.append({"kind": "ADDON", "stage": "COMPATIBILITY_COMPONENTS", "name": name, "from": previous, "to": version})
                             previous = version
+                elif scope == "CONTROL_PLANE" and installed not in valid:
+                    fail("ADDON_PREREQUISITE_REQUIRED", f"Managed add-on {name} at {installed} is not compatible with Kubernetes {target}. Create and approve a managed add-on plan before the control-plane upgrade.")
                 elif installed not in valid:
                     source_choices = {c["version"] for c in self._compatible(eks, name, current)}
                     bridge = next((c["version"] for c in choices if c["recommended"] and c["version"] in source_choices), None)
@@ -251,19 +259,19 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
                         fail("ADDON_BRIDGE_UNAVAILABLE", f"Add-on {name} has no provider-reported version compatible with both {current} and {target}. Remediate it before this upgrade.")
                     previous = installed
                     for version in addon_path(installed, bridge, self._compatible(eks, name, current)):
-                        before.append({"kind": "ADDON", "name": name, "from": previous, "to": version, "prerequisite": True})
+                        before.append({"kind": "ADDON", "stage": "PREREQUISITE_COMPONENTS", "name": name, "from": previous, "to": version, "prerequisite": True})
                         previous = version
                     desired = bridge
                 else:
                     desired = installed
                 addon_versions[name] = desired
             operations.extend(before)
-            if scope == "CLUSTER":
-                operations.append({"kind": "CONTROL_PLANE", "name": cluster["cluster_name"], "from": current, "to": target})
+            if scope in {"CLUSTER", "CONTROL_PLANE"}:
+                operations.append({"kind": "CONTROL_PLANE", "stage": "CONTROL_PLANE", "name": cluster["cluster_name"], "from": current, "to": target})
             operations.extend(after)
             for name in selected:
                 if node_versions[name] != target:
-                    operations.append({"kind": "NODEGROUP", "name": name, "from": node_versions[name], "to": target})
+                    operations.append({"kind": "NODEGROUP", "stage": "DATA_PLANE", "name": name, "from": node_versions[name], "to": target})
                     node_versions[name] = target
             if not operations:
                 fail("NO_UPGRADE_CHANGES", "Selected components are already at the requested versions. Same-version AMI patching is not included in this adapter.")
@@ -272,7 +280,7 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             current = target
         validate_windows(steps, future=True)
         return {"format": 1, "scope": scope, "sourceVersion": cp["version"], "finalVersion": targets[-1],
-                "steps": steps, "nodeGroups": selected, "addonNames": list(addon_by_name) if scope == "CLUSTER" else list(body.get("addons", {})),
+                "steps": steps, "nodeGroups": selected, "addonNames": list(addon_by_name) if scope == "CLUSTER" else list(body.get("addons", {})) if scope == "ADDONS" else [],
                 "validation": "Only discovered EKS-managed components are included. Self-managed nodes and utilities require separate plans. Application checks require operator verification."}
 
     @provider_read
@@ -324,6 +332,14 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             execution = deepcopy(plan.get("execution") or {})
             execution["cancellationReason"] = body.get("reason")
             return self._transition(plan, "CANCELLED", "ScopedEksUpgradeCancelled", {"execution": execution})
+        if action == "continue":
+            return self._continue(plan)
+        if action == "reconcile":
+            return self._start_iac_reconciliation(plan)
+        if action == "refresh-reconciliation":
+            return self._refresh_iac_reconciliation(plan)
+        if action == "apply-reconciliation":
+            return self._apply_iac_reconciliation(plan)
         if action == "reschedule":
             self.access.require("cluster.upgrade.plan")
             self._require_status(plan, {"DRAFT", "SUBMITTED"})
@@ -339,6 +355,364 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             return self._transition(plan, "DRAFT", "ScopedEksUpgradePlanRescheduled", {"plan_spec": spec, "scheduled_for": timestamp(windows[0]["scheduledFor"]), "submitted_by": None, "submitted_at": None, "approved_by": None, "approved_at": None})
         return super().change(cluster_id, plan_id, action, body)
 
+    def _reconciliation_candidate(self, plan):
+        cluster = self.repo.get(plan["cluster_id"], lock=True)
+        if not cluster.get("terraform_state_key") or not cluster.get(
+            "terraform_module_version"
+        ):
+            fail(
+                "IAC_RECONCILIATION_UNAVAILABLE",
+                "This cluster does not have a Navigan Terraform state binding.",
+            )
+        target = plan["plan_spec"]["finalVersion"]
+        configuration = deepcopy(cluster.get("configuration") or {})
+        groups = [
+            deepcopy(item)
+            for item in configuration.get("nodeGroups", [])
+            if isinstance(item, dict)
+        ]
+        names = {item.get("name") for item in groups}
+        for item in self.repo.active_application_node_groups(cluster["cluster_id"]):
+            if item.get("name") not in names:
+                groups.append(deepcopy(item))
+                names.add(item.get("name"))
+        configuration["nodeGroups"] = groups
+        configured = configuration.get("kubernetesVersion")
+        allowed = {plan["plan_spec"]["sourceVersion"], target}
+        if configured not in allowed:
+            fail(
+                "IAC_DESIRED_STATE_CHANGED",
+                "Cluster Management desired state changed after this upgrade. Review the current cluster configuration before reconciling.",
+            )
+        candidate = deepcopy(cluster)
+        configuration["kubernetesVersion"] = target
+        candidate["configuration"] = configuration
+        return cluster, candidate
+
+    @staticmethod
+    def _reconciliation_candidate_fingerprint(candidate):
+        payload = {
+            "configuration": candidate.get("configuration") or {},
+            "terraformStateKey": candidate.get("terraform_state_key"),
+            "terraformModuleVersion": candidate.get("terraform_module_version"),
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    def _verify_reconciliation_live_state(self, plan):
+        cluster, environment, eks, _ = self._context(plan["cluster_id"])
+        cp, nodes, addons = self._inventory(cluster, eks)
+        self._healthy(
+            cp,
+            nodes,
+            addons,
+            eks,
+            cluster["cluster_name"],
+            require_aligned=False,
+        )
+        target = plan["plan_spec"]["finalVersion"]
+        if cp["version"] != target:
+            fail(
+                "IAC_RECONCILIATION_LIVE_DRIFT",
+                "The live EKS control plane no longer matches the successfully validated upgrade target.",
+            )
+        selected = set(plan["plan_spec"].get("nodeGroups") or [])
+        if any(
+            node["name"] in selected and node.get("version") != target
+            for node in nodes
+        ):
+            fail(
+                "IAC_RECONCILIATION_LIVE_DRIFT",
+                "A managed node group no longer matches the successfully validated upgrade target.",
+            )
+        return cluster, environment
+
+    def _start_iac_reconciliation(self, plan):
+        self.access.require("cluster.upgrade.execute")
+        self._require_status(plan, {"SUCCEEDED"})
+        if not plan.get("plan_spec") or plan["plan_spec"].get("scope") == "ADDONS":
+            fail(
+                "IAC_RECONCILIATION_UNAVAILABLE",
+                "This upgrade plan does not change Terraform-managed Kubernetes version state.",
+            )
+        post = (plan.get("execution") or {}).get("postValidation") or {}
+        if post.get("status") != "PASSED":
+            fail(
+                "IAC_RECONCILIATION_NOT_READY",
+                "Provider post-validation must pass before Terraform reconciliation.",
+            )
+        execution = deepcopy(plan.get("execution") or {})
+        current = execution.get("iacReconciliation") or {}
+        if current.get("status") in {"PLAN_RUNNING", "PLAN_READY", "APPLYING", "SYNCHRONIZED"}:
+            fail(
+                "IAC_RECONCILIATION_STATE_CONFLICT",
+                "Refresh the current Terraform reconciliation before starting another.",
+            )
+        cluster, environment = self._verify_reconciliation_live_state(plan)
+        if not self.provisioner.state_exists(cluster):
+            fail(
+                "TERRAFORM_STATE_NOT_FOUND",
+                "The cluster Terraform state is not present in the configured backend. Restore or migrate the authoritative state before reconciliation.",
+            )
+        _, candidate = self._reconciliation_candidate(plan)
+        candidate_fingerprint = self._reconciliation_candidate_fingerprint(candidate)
+        build_id, prefix = self.provisioner.start("plan", candidate, environment)
+        execution["iacReconciliation"] = {
+            "status": "PLAN_RUNNING",
+            "requestedAt": utcnow().isoformat(),
+            "requestedBy": self.access.user_id,
+            "desiredVersionBefore": (cluster.get("configuration") or {}).get(
+                "kubernetesVersion"
+            ),
+            "targetVersion": plan["plan_spec"]["finalVersion"],
+            "candidateFingerprint": candidate_fingerprint,
+            "planBuildId": build_id,
+            "planArtifactPrefix": prefix,
+        }
+        return self._transition(
+            plan,
+            "SUCCEEDED",
+            "ScopedEksUpgradeIaCPlanStarted",
+            {"execution": execution},
+        )
+
+    def _read_reconciliation_result(self, prefix):
+        try:
+            response = self.provisioner.s3.get_object(
+                Bucket=self.provisioner.bucket,
+                Key=prefix + "/result.json",
+            )
+            return json.loads(response["Body"].read())
+        except (ClientError, BotoCoreError, ValueError, KeyError, TypeError) as error:
+            raise ApiError(
+                502,
+                "IAC_RECONCILIATION_RESULT_UNAVAILABLE",
+                "Terraform reconciliation result evidence is unavailable.",
+            ) from error
+
+    def _reconciliation_build(self, build_id):
+        try:
+            builds = self.provisioner.codebuild.batch_get_builds(ids=[build_id]).get(
+                "builds", []
+            )
+        except (ClientError, BotoCoreError) as error:
+            raise ApiError(
+                502,
+                "IAC_RECONCILIATION_STATUS_UNAVAILABLE",
+                "Terraform reconciliation status is unavailable.",
+            ) from error
+        if not builds:
+            raise ApiError(
+                502,
+                "IAC_RECONCILIATION_STATUS_UNAVAILABLE",
+                "Terraform reconciliation build could not be found.",
+            )
+        return builds[0]
+
+    @staticmethod
+    def _unexpected_plan_actions(result):
+        actions = ((result.get("planSummary") or {}).get("actions") or {})
+        return {
+            str(action): int(count)
+            for action, count in actions.items()
+            if action != "no-op" and isinstance(count, int) and count > 0
+        }
+
+    def _refresh_iac_reconciliation(self, plan):
+        self.access.require("cluster.upgrade.execute")
+        self._require_status(plan, {"SUCCEEDED"})
+        execution = deepcopy(plan.get("execution") or {})
+        reconciliation = deepcopy(execution.get("iacReconciliation") or {})
+        status = reconciliation.get("status")
+        if status not in {"PLAN_RUNNING", "APPLYING"}:
+            fail(
+                "IAC_RECONCILIATION_NOT_RUNNING",
+                "No Terraform reconciliation build is currently running.",
+            )
+        applying = status == "APPLYING"
+        build_id = (
+            reconciliation.get("applyBuildId")
+            if applying
+            else reconciliation.get("planBuildId")
+        )
+        prefix = (
+            reconciliation.get("applyArtifactPrefix")
+            if applying
+            else reconciliation.get("planArtifactPrefix")
+        )
+        build = self._reconciliation_build(build_id)
+        build_status = build.get("buildStatus")
+        reconciliation["lastCheckedAt"] = utcnow().isoformat()
+        reconciliation["buildStatus"] = build_status
+        if build_status in {"IN_PROGRESS"}:
+            execution["iacReconciliation"] = reconciliation
+            return self._transition(
+                plan,
+                "SUCCEEDED",
+                "ScopedEksUpgradeIaCChecked",
+                {"execution": execution},
+            )
+        if build_status != "SUCCEEDED":
+            reconciliation.update(
+                {
+                    "status": "FAILED",
+                    "failureCode": build_status or "UNKNOWN",
+                }
+            )
+            execution["iacReconciliation"] = reconciliation
+            return self._transition(
+                plan,
+                "SUCCEEDED",
+                "ScopedEksUpgradeIaCFailed",
+                {"execution": execution},
+            )
+        result = self._read_reconciliation_result(prefix)
+        if result.get("success") is not True:
+            reconciliation.update(
+                {
+                    "status": "FAILED",
+                    "failureCode": result.get("errorCode")
+                    or "TERRAFORM_RECONCILIATION_FAILED",
+                }
+            )
+            execution["iacReconciliation"] = reconciliation
+            return self._transition(
+                plan,
+                "SUCCEEDED",
+                "ScopedEksUpgradeIaCFailed",
+                {"execution": execution},
+            )
+        if not applying:
+            unexpected = self._unexpected_plan_actions(result)
+            certification = result.get("certification") or {}
+            security = result.get("securityScan") or {}
+            reconciliation.update(
+                {
+                    "planSha256": result.get("planSha256"),
+                    "planSummary": result.get("planSummary") or {},
+                    "certification": certification,
+                    "securityScan": security,
+                }
+            )
+            if (
+                not reconciliation.get("planSha256")
+                or certification.get("status") != "PASSED"
+                or security.get("status") != "PASSED"
+                or unexpected
+            ):
+                reconciliation.update(
+                    {
+                        "status": "BLOCKED",
+                        "unexpectedActions": unexpected,
+                        "failureCode": "UNEXPECTED_TERRAFORM_CHANGES"
+                        if unexpected
+                        else "TERRAFORM_CERTIFICATION_FAILED",
+                    }
+                )
+                execution["iacReconciliation"] = reconciliation
+                return self._transition(
+                    plan,
+                    "SUCCEEDED",
+                    "ScopedEksUpgradeIaCPlanBlocked",
+                    {"execution": execution},
+                )
+            reconciliation["status"] = "PLAN_READY"
+            reconciliation["planReadyAt"] = utcnow().isoformat()
+            execution["iacReconciliation"] = reconciliation
+            return self._transition(
+                plan,
+                "SUCCEEDED",
+                "ScopedEksUpgradeIaCPlanReady",
+                {"execution": execution},
+            )
+        self._verify_reconciliation_live_state(plan)
+        old_cluster, candidate = self._reconciliation_candidate(plan)
+        if (
+            reconciliation.get("candidateFingerprint")
+            != self._reconciliation_candidate_fingerprint(candidate)
+        ):
+            fail(
+                "IAC_RECONCILIATION_CANDIDATE_CHANGED",
+                "Cluster desired state changed while Terraform reconciliation was applying. Do not persist stale desired state.",
+            )
+        target = plan["plan_spec"]["finalVersion"]
+        candidate["version"] = old_cluster["version"] + 1
+        candidate["updated_by"] = self.access.user_id
+        candidate["updated_at"] = utcnow()
+        self.repo.save(candidate)
+        self.repo.record(
+            old_cluster,
+            candidate,
+            "ClusterKubernetesVersionIaCReconciled",
+            {
+                "reason": (
+                    f"Upgrade plan {plan['plan_id']} Terraform reconciliation "
+                    f"to Kubernetes {target}"
+                )
+            },
+            self.correlation,
+        )
+        reconciliation.update(
+            {
+                "status": "SYNCHRONIZED",
+                "synchronizedAt": utcnow().isoformat(),
+                "synchronizedBy": self.access.user_id,
+                "clusterRecordVersion": candidate["version"],
+            }
+        )
+        execution["iacReconciliation"] = reconciliation
+        execution["phase"] = "IAC_SYNCHRONIZED"
+        execution["providerStatus"] = "Successful"
+        return self._transition(
+            plan,
+            "SUCCEEDED",
+            "ScopedEksUpgradeIaCSynchronized",
+            {"execution": execution},
+        )
+
+    def _apply_iac_reconciliation(self, plan):
+        self.access.require("cluster.upgrade.execute")
+        self._require_status(plan, {"SUCCEEDED"})
+        execution = deepcopy(plan.get("execution") or {})
+        reconciliation = deepcopy(execution.get("iacReconciliation") or {})
+        if reconciliation.get("status") != "PLAN_READY":
+            fail(
+                "IAC_RECONCILIATION_NOT_READY",
+                "A certified no-change Terraform reconciliation plan is required before apply.",
+            )
+        _, environment = self._verify_reconciliation_live_state(plan)
+        _, candidate = self._reconciliation_candidate(plan)
+        if (
+            reconciliation.get("candidateFingerprint")
+            != self._reconciliation_candidate_fingerprint(candidate)
+        ):
+            fail(
+                "IAC_RECONCILIATION_CANDIDATE_CHANGED",
+                "Cluster desired state changed after the Terraform reconciliation plan was generated. Start reconciliation again.",
+            )
+        candidate["plan_artifact_key"] = (
+            reconciliation["planArtifactPrefix"] + "/terraform.tfplan"
+        )
+        candidate["plan_sha256"] = reconciliation["planSha256"]
+        build_id, prefix = self.provisioner.start("apply", candidate, environment)
+        reconciliation.update(
+            {
+                "status": "APPLYING",
+                "applyBuildId": build_id,
+                "applyArtifactPrefix": prefix,
+                "applyStartedAt": utcnow().isoformat(),
+                "applyStartedBy": self.access.user_id,
+            }
+        )
+        execution["iacReconciliation"] = reconciliation
+        return self._transition(
+            plan,
+            "SUCCEEDED",
+            "ScopedEksUpgradeIaCApplyStarted",
+            {"execution": execution},
+        )
+
     @staticmethod
     def _healthy(cp, nodes, addons, eks, name, require_aligned):
         if cp.get("status") != "ACTIVE" or any(n.get("status") != "ACTIVE" or not minor_tuple(n.get("version")) or n.get("healthIssues") for n in nodes) or any(a.get("status") != "ACTIVE" or a.get("healthIssues") for a in addons):
@@ -347,6 +721,207 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             fail("NODE_ALIGNMENT_REQUIRED", "Align managed node groups with the control plane before starting this version transition.")
         if any(u.get("status") in {"InProgress", "Pending"} for u in EksUpgradeDiscovery._updates(eks, name)):
             fail("EKS_UPDATE_IN_PROGRESS", "An EKS update is already in progress.")
+
+    @staticmethod
+    def _operation_stage(operation):
+        explicit = operation.get("stage")
+        if explicit:
+            return explicit
+        if operation["kind"] == "CONTROL_PLANE":
+            return "CONTROL_PLANE"
+        if operation["kind"] == "NODEGROUP":
+            return "DATA_PLANE"
+        if operation.get("prerequisite"):
+            return "PREREQUISITE_COMPONENTS"
+        return "COMPATIBILITY_COMPONENTS"
+
+    @staticmethod
+    def _gate_phase(stage):
+        return f"AWAITING_{stage}_HEALTH"
+
+    def _complete_step(self, plan, execution):
+        execution["completedHops"] = execution["hopIndex"] + 1
+        if execution["completedHops"] < len(plan["plan_spec"]["steps"]):
+            execution["hopIndex"] += 1
+            execution["operationIndex"] = 0
+            execution["phase"] = "AWAITING_NEXT_WINDOW"
+            execution.pop("gate", None)
+            next_window = plan["plan_spec"]["steps"][execution["hopIndex"]]["window"]
+            return self._transition(
+                plan,
+                "SCHEDULED",
+                "ScopedEksUpgradeHopCompleted",
+                {
+                    "execution": execution,
+                    "scheduled_for": timestamp(next_window["scheduledFor"]),
+                },
+            )
+        cluster, _, eks, _ = self._context(plan["cluster_id"])
+        cp, nodes, addons = self._inventory(cluster, eks)
+        self._healthy(
+            cp,
+            nodes,
+            addons,
+            eks,
+            cluster["cluster_name"],
+            require_aligned=False,
+        )
+        final_target = plan["plan_spec"]["finalVersion"]
+        selected = set(plan["plan_spec"].get("nodeGroups") or [])
+        if cp["version"] != final_target:
+            fail(
+                "UPGRADE_POST_VALIDATION_FAILED",
+                "The control plane does not match the approved final target.",
+            )
+        if any(
+            node["name"] in selected and node.get("version") != final_target
+            for node in nodes
+        ):
+            fail(
+                "UPGRADE_POST_VALIDATION_FAILED",
+                "Managed node groups have not all reached the approved final target.",
+            )
+        observed = utcnow().isoformat()
+        execution.update(
+            {
+                "phase": "POST_VALIDATION",
+                "completedAt": observed,
+                "postValidation": {
+                    "status": "PASSED",
+                    "observedAt": observed,
+                    "controlPlaneVersion": cp["version"],
+                    "nodeGroupsHealthy": all(
+                        node.get("status") == "ACTIVE" and not node.get("healthIssues")
+                        for node in nodes
+                    ),
+                    "addonsHealthy": all(
+                        addon.get("status") == "ACTIVE" and not addon.get("healthIssues")
+                        for addon in addons
+                    ),
+                    "applicationValidation": "OPERATOR_VERIFICATION_REQUIRED",
+                },
+            }
+        )
+        execution.pop("gate", None)
+        return self._transition(
+            plan,
+            "SUCCEEDED",
+            "ScopedEksUpgradeSucceeded",
+            {"execution": execution},
+        )
+
+    def _pause_for_gate(self, plan, execution, after_stage, next_stage):
+        observed = utcnow().isoformat()
+        execution.update(
+            {
+                "phase": self._gate_phase(after_stage),
+                "providerStatus": "Successful",
+                "gate": {
+                    "afterStage": after_stage,
+                    "nextStage": next_stage,
+                    "status": "PENDING",
+                    "requiredAt": observed,
+                },
+            }
+        )
+        return self._transition(
+            plan,
+            "EXECUTING",
+            "ScopedEksUpgradeHealthGateRequired",
+            {"execution": execution},
+        )
+
+    def _continue(self, plan):
+        self._compatibility_cache = {}
+        self.access.require("cluster.upgrade.execute")
+        self._require_status(plan, {"EXECUTING"})
+        spec = plan.get("plan_spec")
+        if not spec or spec.get("scope") != "CLUSTER":
+            fail(
+                "UPGRADE_HEALTH_GATE_UNAVAILABLE",
+                "Explicit stage continuation is only used by full platform upgrade plans.",
+            )
+        execution = deepcopy(plan.get("execution") or {})
+        gate = execution.get("gate")
+        if not isinstance(gate, dict) or gate.get("status") != "PENDING":
+            fail(
+                "UPGRADE_HEALTH_GATE_NOT_READY",
+                "No staged health gate is awaiting confirmation.",
+            )
+        expected_phase = self._gate_phase(gate.get("afterStage"))
+        if execution.get("phase") != expected_phase:
+            fail(
+                "UPGRADE_HEALTH_GATE_NOT_READY",
+                "Refresh the execution state before continuing.",
+            )
+        cluster, _, eks, _ = self._context(plan["cluster_id"])
+        cp, nodes, addons = self._inventory(cluster, eks)
+        self._healthy(
+            cp,
+            nodes,
+            addons,
+            eks,
+            cluster["cluster_name"],
+            require_aligned=False,
+        )
+        step = spec["steps"][execution["hopIndex"]]
+        after_stage = gate["afterStage"]
+        if after_stage == "CONTROL_PLANE":
+            if cp["version"] != step["targetVersion"]:
+                fail(
+                    "UPGRADE_HEALTH_GATE_FAILED",
+                    "The control plane has not reached the approved target version.",
+                )
+            incompatible = [
+                addon["name"]
+                for addon in addons
+                if addon.get("version")
+                not in {
+                    item["version"]
+                    for item in self._compatible(
+                        eks, addon["name"], step["targetVersion"]
+                    )
+                }
+            ]
+            if incompatible:
+                fail(
+                    "UPGRADE_HEALTH_GATE_FAILED",
+                    "Managed add-ons are not compatible with the upgraded control plane.",
+                )
+        elif after_stage == "DATA_PLANE":
+            selected = set(spec.get("nodeGroups") or [])
+            lagging = [
+                node["name"]
+                for node in nodes
+                if node["name"] in selected
+                and node.get("version") != step["targetVersion"]
+            ]
+            if lagging:
+                fail(
+                    "UPGRADE_HEALTH_GATE_FAILED",
+                    "Managed node groups have not all reached the approved target version.",
+                )
+        else:
+            fail(
+                "UPGRADE_HEALTH_GATE_NOT_READY",
+                "This execution stage does not require an operator continuation.",
+            )
+        gate.update(
+            {
+                "status": "PASSED",
+                "confirmedAt": utcnow().isoformat(),
+                "confirmedBy": self.access.user_id,
+            }
+        )
+        execution["gate"] = gate
+        history = list(execution.get("gateHistory") or [])
+        history.append(deepcopy(gate))
+        execution["gateHistory"] = history
+        execution.pop("gate", None)
+        if execution["operationIndex"] < len(step["operations"]):
+            execution["phase"] = "STARTING_NEXT_STAGE"
+            return self._start_operation(plan, execution, eks, cluster)
+        return self._complete_step(plan, execution)
 
     def _execute(self, plan):
         self._compatibility_cache = {}
@@ -372,13 +947,49 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             fail("UPGRADE_COMPONENT_DRIFT", "Managed component membership changed after approval. Create a fresh plan.")
         if cp["version"] != step["fromVersion"]:
             fail("UPGRADE_EVIDENCE_CHANGED", "The live control-plane version differs from the approved upgrade step.")
-        self._healthy(cp, nodes, addons, eks, cluster["cluster_name"], require_aligned=spec["scope"] == "CLUSTER")
-        if spec["scope"] == "CLUSTER":
+        self._healthy(cp, nodes, addons, eks, cluster["cluster_name"], require_aligned=spec["scope"] in {"CLUSTER", "CONTROL_PLANE"})
+        insights = []
+        if spec["scope"] in {"CLUSTER", "CONTROL_PLANE"}:
             sequential_path(cp["version"], step["targetVersion"], self.discovery._versions(eks))
             insights = self.discovery._insights(eks, cluster["cluster_name"], step["targetVersion"])
             if any(i.get("status") != "PASSING" for i in insights):
                 fail("UPGRADE_INSIGHTS_REQUIRED", "Resolve fresh EKS upgrade insights before executing this step.")
-        execution.update({"hopIndex": index, "operationIndex": 0, "phase": "STARTING", "startedAt": now.isoformat(), "results": execution.get("results", [])})
+        first_operation = step["operations"][0]
+        execution.update(
+            {
+                "hopIndex": index,
+                "operationIndex": 0,
+                "phase": "STARTING",
+                "startedAt": now.isoformat(),
+                "results": execution.get("results", []),
+                "startPreflight": {
+                    "status": "PASSED",
+                    "observedAt": now.isoformat(),
+                    "operatorId": self.access.user_id,
+                    "approvedBy": plan.get("approved_by"),
+                    "windowStartsAt": start.isoformat(),
+                    "windowEndsAt": (
+                        start + timedelta(minutes=step["window"]["durationMinutes"])
+                    ).isoformat(),
+                    "fromVersion": step["fromVersion"],
+                    "targetVersion": step["targetVersion"],
+                    "firstStage": self._operation_stage(first_operation),
+                    "controlPlaneVersion": cp["version"],
+                    "nodeGroupsHealthy": all(
+                        node.get("status") == "ACTIVE" and not node.get("healthIssues")
+                        for node in nodes
+                    ),
+                    "addonsHealthy": all(
+                        addon.get("status") == "ACTIVE" and not addon.get("healthIssues")
+                        for addon in addons
+                    ),
+                    "upgradeInsightsPassing": all(
+                        insight.get("status") == "PASSING" for insight in insights
+                    ),
+                    "applicationValidation": "OPERATOR_CONFIRMED_BEFORE_START",
+                },
+            }
+        )
         return self._start_operation(plan, execution, eks, cluster)
 
     def _start_operation(self, plan, execution, eks, cluster):
@@ -423,6 +1034,11 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             fail("UPGRADE_PLAN_REVISION_REQUIRED", "This legacy plan cannot use the component executor.")
         cluster, _, eks, _ = self._context(plan["cluster_id"])
         execution = deepcopy(plan["execution"])
+        if str(execution.get("phase", "")).startswith("AWAITING_") and execution.get("gate"):
+            fail(
+                "UPGRADE_HEALTH_GATE_REQUIRED",
+                "Validate the live stage health and explicitly continue before starting the next stage.",
+            )
         step = plan["plan_spec"]["steps"][execution["hopIndex"]]
         operation = step["operations"][execution["operationIndex"]]
         request = {"name": cluster["cluster_name"], "updateId": execution["updateId"]}
@@ -451,13 +1067,16 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             return self._transition(plan, "FAILED", "ScopedEksUpgradeValidationFailed", {"execution": execution})
         execution["results"].append({**operation, "hopIndex": execution["hopIndex"], "status": "SUCCEEDED", "completedAt": utcnow().isoformat()})
         execution["operationIndex"] += 1
-        if execution["operationIndex"] < len(step["operations"]):
+        scope = plan["plan_spec"]["scope"]
+        stage = self._operation_stage(operation)
+        next_operation = (
+            step["operations"][execution["operationIndex"]]
+            if execution["operationIndex"] < len(step["operations"])
+            else None
+        )
+        next_stage = self._operation_stage(next_operation) if next_operation else "POST_VALIDATION"
+        if scope == "CLUSTER" and stage in {"CONTROL_PLANE", "DATA_PLANE"} and stage != next_stage:
+            return self._pause_for_gate(plan, execution, stage, next_stage)
+        if next_operation:
             return self._start_operation(plan, execution, eks, cluster)
-        execution["completedHops"] = execution["hopIndex"] + 1
-        if execution["completedHops"] < len(plan["plan_spec"]["steps"]):
-            execution["hopIndex"] += 1
-            execution["phase"] = "AWAITING_NEXT_WINDOW"
-            next_window = plan["plan_spec"]["steps"][execution["hopIndex"]]["window"]
-            return self._transition(plan, "SCHEDULED", "ScopedEksUpgradeHopCompleted", {"execution": execution, "scheduled_for": timestamp(next_window["scheduledFor"])})
-        execution.update({"phase": "VALIDATION", "completedAt": utcnow().isoformat()})
-        return self._transition(plan, "SUCCEEDED", "ScopedEksUpgradeSucceeded", {"execution": execution})
+        return self._complete_step(plan, execution)

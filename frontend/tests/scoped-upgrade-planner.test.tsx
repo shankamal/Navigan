@@ -91,10 +91,51 @@ beforeEach(() => {
   mocks.privileges = ["cluster.upgrade.plan"];
 });
 describe("Scoped upgrade planner", () => {
+  it("creates a control-plane-only plan without node or add-on selections", async () => {
+    mount();
+    expect(
+      await screen.findByRole("radio", { name: "Full Upgrade" }),
+    ).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Targeted Upgrade" }));
+    const controlPlane = screen.getByRole("radio", {
+      name: "Control plane only",
+    });
+    expect(controlPlane).toBeChecked();
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "3. Change reason" }),
+      { target: { value: "Upgrade only the managed control plane" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save draft & review" }),
+    );
+    await waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledWith(
+        "CLU-one",
+        expect.objectContaining({
+          upgradeScope: "CONTROL_PLANE",
+          targetVersion: "1.35",
+        }),
+      ),
+    );
+    expect(mocks.create.mock.calls[0][1]).not.toHaveProperty("nodeGroups");
+    expect(mocks.create.mock.calls[0][1]).not.toHaveProperty("addons");
+  });
+
+  it("uses the existing cluster scope as the default Full Upgrade", async () => {
+    mount();
+    const full = await screen.findByRole("radio", {
+      name: "Full Upgrade",
+    });
+    expect(full).toBeChecked();
+    expect(screen.getByText("IaC Reconciliation")).toBeInTheDocument();
+  });
+
   it("permits node-only planning without a newer control-plane version", async () => {
     mocks.options.mockResolvedValue({ ...options, targetVersions: [] });
     mount();
-    fireEvent.click(await screen.findByRole("radio", { name: "Node groups" }));
+    await screen.findByRole("radio", { name: "Full Upgrade" });
+    fireEvent.click(screen.getByRole("radio", { name: "Targeted Upgrade" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Node Groups" }));
     expect(screen.getByLabelText(/aligned · 1.34/)).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/lagging · 1.33/));
     fireEvent.change(
@@ -116,9 +157,9 @@ describe("Scoped upgrade planner", () => {
   });
   it("sends only selected add-ons and compatible targets", async () => {
     mount();
-    fireEvent.click(
-      await screen.findByRole("radio", { name: "Managed add-ons" }),
-    );
+    await screen.findByRole("radio", { name: "Full Upgrade" });
+    fireEvent.click(screen.getByRole("radio", { name: "Targeted Upgrade" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Managed Add-ons" }));
     fireEvent.change(screen.getByRole("combobox", { name: /cni/ }), {
       target: { value: "v1.2.0" },
     });
@@ -145,9 +186,7 @@ describe("Scoped upgrade planner", () => {
       await screen.findByRole("combobox", { name: "Final Kubernetes target" }),
       { target: { value: "1.37" } },
     );
-    expect(
-      screen.getByText("Upgrade path: 1.34 → 1.35 → 1.36 → 1.37"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("1.34 → 1.35 → 1.36 → 1.37")).toBeInTheDocument();
     expect(
       screen.getByLabelText("Step 3 maintenance start"),
     ).toBeInTheDocument();
@@ -172,7 +211,7 @@ describe("Scoped upgrade planner", () => {
   it("keeps dynamic denial authoritative even with the Cloud Engineer role label", async () => {
     mocks.privileges = [];
     mount();
-    await screen.findByRole("radio", { name: "Cluster version" });
+    await screen.findByRole("radio", { name: "Full Upgrade" });
     fireEvent.change(
       screen.getByRole("textbox", { name: "3. Change reason" }),
       { target: { value: "Upgrade the cluster" } },
