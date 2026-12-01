@@ -1,29 +1,22 @@
 # Navigan engineering and session continuity
 
-Navigan is an existing API-based container management platform. Preserve approved cloud-agnostic and container-distribution-agnostic architecture, established engineering patterns, security boundaries and backward compatibility. The latest authorized user scope governs work. Repository and verified runtime evidence take precedence over assumptions or chat memory.
+Navigan is an existing API-based, cloud-agnostic and container-distribution-agnostic platform. Preserve approved architecture, API contracts, authorization, backward compatibility and existing delivery patterns. Follow applicable nested AGENTS.md files.
 
-## Mandatory recovery before development
+## Start from verified evidence
 
-1. Identify repository, selected branch, HEAD and working-tree status. If the agent lacks access to the actual checkout, state that limitation. Never infer the user's WSL branch from a cloud checkout or default branch.
-2. Read `docs/context-continuity/CURRENT_STATE.md` and `docs/context-continuity/ACTIVE_TASK.md` on the selected branch. Use `docs/context-continuity/README.md` as the historical index. If either stable file is missing, report it and use the newest relevant README override as provisional evidence only.
-3. Read relevant branch-specific handoffs, sections of `docs/context-continuity/docs/NAVIGAN_DAILY_CHECKPOINT.md` and `docs/context-continuity/docs/NAVIGAN_MASTER_CONTEXT.md`. Do not load all historical material indiscriminately. Follow applicable nested instructions, including `frontend/AGENTS.md`.
-4. Compare relevant remote branches and commits read-only when state is stale, missing or contradictory. A newer document is not proof its code is merged or deployed. Do not switch branches, merge code or change authorized scope to resolve drift.
-5. Before editing, report selected branch/commit, context files and checkpoint dates, verified task, scope/exclusions, missing evidence and next action. If an essential fact is unknown or conflicts, stop the affected implementation and reconcile or request missing evidence. Do not invent a task.
+- Read CURRENT_STATE.md and ACTIVE_TASK.md in docs/context-continuity. Check the relevant repository ref and, when needed for execution, the actual checkout, branch, HEAD and working tree. Read the specific handoff or code needed for the task. Older checkpoints are historical evidence.
+- State material discrepancies alongside the work. Continue through routine context recovery and inspection in the same turn. If the laptop checkout is inaccessible, do the independent repository review first and request only the missing local evidence needed for the next decision.
+- Use Git for source and commit evidence, CI for test evidence, and environment-specific receipts or checks for deployment evidence. Reuse verified results while their inputs and target remain applicable.
 
-## Scope, safety and delivery
+## Carry approved work through
 
-- Inspect existing code and contracts; reuse APIs, services, components, schemas and templates. No unapproved alternative architecture, unrelated refactoring, bypass scripts or infrastructure changes.
-- Preserve user files and uncommitted work. Do not reset, clean, delete files or create another worktree to resume this project. Follow established branching/review practices; obtain authorization for branch changes, destructive operations, publishing, merging and production deployment as applicable.
-- Define acceptance criteria and affected files; implement incrementally, run applicable tests, review diffs, and report failures, skipped tests and limitations. A generated or tested change or prepared release is not proof of deployment.
-- Verify DEV/PROD separately when relevant; do not assume sync. Historical release commands are evidence, not authorization to repeat cloud operations. Never deploy or modify production resources without explicit approval. Preserve rollback and post-deployment checks.
-- For source access tasks, consult `docs/context-continuity/docs/NAVIGAN_SOURCE_ACCESS_UI_STATUS.md` and later relevant evidence. Respect historical holds or exclusions until superseded by verified decisions and user authorization.
+- The latest user instruction defines the objective. Within approved scope, inspect, implement, handle recoverable failures, test, review the diff and prepare the result without intermediate approvals. Progress updates do not end work.
+- Obtain explicit approval for material scope, architecture, design or security changes. Publishing, merging and production deployment are separate approval gates. Reuse approval already granted for the same action and scope. Preserve user changes and obtain authorization for destructive operations.
+- If a step is blocked, continue independent work. When user action is needed, give one copyable command block with the working directory and environment, expected output, and the exact result to return. Include dependent commands in the same block when they can safely run in sequence. Never leave the user with only a status update.
+- Use ChatGPT for analysis and review and the user's regular WSL terminal for local execution. Use existing CI for checks it can cover once publication is approved. After a failed attempt, change the approach based on the failure or report the exact blocker. Avoid repeating a passing build or test unless its inputs changed.
+- For source-access work, also check docs/context-continuity/docs/NAVIGAN_SOURCE_ACCESS_UI_STATUS.md and relevant later evidence.
 
-## Continue work and give a clear handoff
+## Build, deploy and checkpoint
 
-- Once the user authorizes a scope, continue through implementation, fixes, testing, and verification. Carry out each known, available, authorized next step without waiting for another instruction. Reuse approval already given for the same action and scope. Ask only when a new decision, confirmation, or approval is required.
-- Any change to Navigan's architecture or design requires the user's explicit approval before implementation, even when the broader task is already authorized.
-- If blocked, continue independent work. State the exact blocker, who can clear it, and the next action. If the user must act, provide the exact command or decision, the expected result, and what resumes afterward.
-
-## Checkpoint maintenance
-
-After substantive work, update the stable state and active-task records with all changes since the previous verified checkpoint, source commits, evidence, acceptance, limitations, approvals and precise next action. Link to detailed dated handoffs and update existing daily checkpoint/start prompt as appropriate. Preserve historical records; treat superseded current-state labels as historical. Do not claim publication or rollout without evidence. Never record credentials, bearer tokens, presigned URLs or sensitive customer details in public documentation. Follow the agreed review and publication process for documentation updates.
+- BUILD ends with the agreed implementation, appropriate test evidence, reviewed diff and a recoverable candidate. DEPLOY follows the separate release approval and includes target verification, rollback readiness and post-deployment checks. Use the existing pipeline and release procedures.
+- Update CURRENT_STATE.md and ACTIVE_TASK.md when a verified milestone or active objective changes. Record the exact commit or recoverable diff, tests, rollout evidence, gaps and next executable action. Keep detailed history in linked handoffs. Never store credentials or signed URLs.
