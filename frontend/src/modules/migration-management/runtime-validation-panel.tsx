@@ -23,6 +23,14 @@ const targetPreviewSchema = z.discriminatedUnion("status", [
     report: z.object({
       renderedResourceCount: z.number(),
       controllerManagedClaimCount: z.number(),
+      controllerManagedClaims: z
+        .array(
+          z.object({
+            namespace: z.string(),
+            name: z.string(),
+          }),
+        )
+        .optional(),
       publicationRequestCount: z.number(),
       blockers: z.array(z.string()),
       executionReady: z.literal(false),
@@ -88,12 +96,14 @@ export function RuntimeValidationPanel({
   targetId,
   canEdit,
   actorKey,
+  sessionExport,
 }: {
   migrationId: string;
   version: number;
   targetId: string;
   canEdit: boolean;
   actorKey: string;
+  sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
   const base = `/migrations/${migrationId}`;
@@ -312,6 +322,20 @@ export function RuntimeValidationPanel({
                   aria-invalid={!exportValid}
                 />
               </label>
+              {sessionExport?.workspaceId === workspace &&
+                /^EXP-[a-f0-9]{32}$/.test(sessionExport.exportId) &&
+                sessionExport.exportId !== exportId && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setExportId(sessionExport.exportId);
+                      clearMappings();
+                    }}
+                  >
+                    Use export from this session
+                  </button>
+                )}
               <p>
                 Use the export ID from the selected workspace export to inspect
                 saved source definitions. No artifact recollection or target
@@ -568,6 +592,27 @@ export function RuntimeValidationPanel({
                               }{" "}
                               image publication requests.
                             </p>
+                            {(report.targetPreview.report
+                              .controllerManagedClaims?.length ?? 0) > 0 && (
+                              <>
+                                <p>
+                                  These claims are represented by StatefulSet
+                                  templates. Target storage still needs runtime
+                                  verification.
+                                </p>
+                                <ul>
+                                  {report.targetPreview.report.controllerManagedClaims?.map(
+                                    (claim) => (
+                                      <li
+                                        key={`${claim.namespace}/${claim.name}`}
+                                      >
+                                        {claim.namespace}/{claim.name}
+                                      </li>
+                                    ),
+                                  )}
+                                </ul>
+                              </>
+                            )}
                             <p>
                               Bound to the registered target at draft creation,
                               not a live authenticated cluster session.

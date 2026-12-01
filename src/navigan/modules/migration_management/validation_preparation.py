@@ -101,8 +101,14 @@ def verify_export(export, context, workspace_artifacts):
     """Compare export against current backend context and immutable pins."""
     require(export.get("schemaVersion") == 1 and export.get("kind") == "MIGRATION_WORKSPACE_EXPORT",
             "EXPORT_FORMAT_INVALID")
-    for key in ("migrationId", "customerId", "sourceClusterId", "workspaceId", "migrationVersion"):
+    for key in ("migrationId", "customerId", "sourceClusterId", "workspaceId"):
         require(key in context and export.get(key) == context[key], "EXPORT_CONTEXT_MISMATCH")
+    # A target reassessment can advance the migration revision without
+    # changing the source evidence. The current selection is resolved later.
+    exported_version = export.get("migrationVersion")
+    current_version = context.get("migrationVersion")
+    require(type(exported_version) is int and type(current_version) is int
+            and 0 < exported_version <= current_version, "EXPORT_CONTEXT_MISMATCH")
     require(export.get("inventoryDigest") == context.get("sourceInventoryDigest"), "EXPORT_INVENTORY_MISMATCH")
     pins = [{k: a.get(k) for k in ("artifactId", "kind", "status", "storage")} for a in workspace_artifacts]
     require(digest(sorted(pins, key=lambda a: str(a["artifactId"]))) == context.get("workspaceArtifactDigest"), "WORKSPACE_ARTIFACTS_CHANGED")

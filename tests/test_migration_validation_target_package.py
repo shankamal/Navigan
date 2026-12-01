@@ -48,6 +48,7 @@ def test_full_candidate_pipeline_and_private_payload_boundary():
     assert package['binding']['renderedManifestDigest'] == digest(package['documents'])
     assert package['binding']['exportManifestDigest'] == digest(args['export'])
     assert report['publicationRequestCount'] == 1
+    assert report['controllerManagedClaims'] == package['controllerManagedClaims'] == []
     assert report['targetResources']['counts'] == {'PENDING_EVIDENCE':1}
     assert 'TARGET_REGISTRY_DIGEST_EVIDENCE_REQUIRED' in report['blockers']
     assert not report['targetReady'] and not report['executionReady']

@@ -340,7 +340,8 @@
 }
 .deployment input,
 .deployment select,
-.field select {
+.field select,
+.compatibility .field input:not([type="checkbox"]) {
   width: 100%;
   min-width: 0;
   padding: 10px;

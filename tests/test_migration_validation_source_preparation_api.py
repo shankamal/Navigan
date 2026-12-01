@@ -87,6 +87,17 @@ def test_exact_export_and_bundle_pins_and_redacted_coverage(monkeypatch):
     assert 'sourcePreparation' not in context
 
 
+def test_current_source_export_survives_migration_version_advance(monkeypatch):
+    service, migration, context, _, _, _, _, _ = scenario(monkeypatch)
+    migration['version'] += 1
+    context['migrationVersion'] = migration['version']
+
+    report = vp.source_preparation(service, migration, context, EXP)
+
+    assert report['coverage']['admissionShapeVerified'] == 1
+    assert report['coverage']['targetReady'] is False
+
+
 def test_missing_dependency_visible_and_gate_preserved(monkeypatch):
     service,migration,context,_,_,_,_,_=scenario(monkeypatch)
     migration['planning_draft']['resources'].append(dict(apiVersion='v1',kind='ConfigMap',namespace='apps',name='missing',treatment='RECREATE'))
@@ -118,6 +129,26 @@ def test_export_binding_mismatch(monkeypatch,field,value,code):
     with pytest.raises(ApiError) as e: vp.source_preparation(service,migration,context,EXP)
     assert e.value.code==code
     assert client.get_object.call_count==1
+
+
+@pytest.mark.parametrize(('change', 'code'), [
+    ('inventory', 'VALIDATION_EXPORT_INVENTORY_MISMATCH'),
+    ('artifacts', 'VALIDATION_WORKSPACE_ARTIFACTS_CHANGED'),
+])
+def test_source_preparation_reports_stale_evidence_without_exposing_storage(monkeypatch, change, code):
+    service, migration, context, workspace, client, key, objects, export = scenario(monkeypatch)
+    if change == 'inventory':
+        export['inventoryDigest'] = 'different-inventory'
+        objects[key] = ('export-v1', canonical(export))
+    else:
+        workspace['artifacts'][0]['storage']['versionId'] = 'different-version'
+
+    with pytest.raises(ApiError) as error:
+        vp.source_preparation(service, migration, context, EXP)
+
+    assert error.value.code == code
+    assert key not in str(error.value)
+    assert client.get_object.call_count == 1
 
 
 def test_composite_or_bad_checksum_rejected(monkeypatch):

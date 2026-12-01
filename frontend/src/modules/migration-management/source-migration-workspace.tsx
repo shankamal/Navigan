@@ -67,6 +67,17 @@ export function SourceMigrationWorkspace({
   const { identity } = useAuth();
   const cache = useQueryClient();
   const [migration, setMigration] = useState(initial);
+  const [sessionExport, setSessionExport] = useState<{
+    scope: string;
+    workspaceId: string;
+    exportId: string;
+  } | null>(null);
+  const exportScope = JSON.stringify([
+    identity?.subject,
+    identity?.authorizationRevision,
+    migration.migrationId,
+    inventory.inventoryDigest,
+  ]);
   const saved = (
     migration.planningDraft?.schemaVersion === 1
       ? migration.planningDraft
@@ -768,6 +779,15 @@ export function SourceMigrationWorkspace({
                     active={filesStage === 2}
                     fixedScope
                     stage="collect"
+                    onExportCreated={(workspaceId, exportId) => {
+                      if (identity) {
+                        setSessionExport({
+                          scope: exportScope,
+                          workspaceId,
+                          exportId,
+                        });
+                      }
+                    }}
                     sourceAccessHref={`/migrations/${migration.migrationId}/source-access`}
                     navigation={{
                       back: (
@@ -1038,6 +1058,9 @@ export function SourceMigrationWorkspace({
               version={migration.version}
               targetId={targetId}
               canEdit={canEdit}
+              sessionExport={
+                sessionExport?.scope === exportScope ? sessionExport : undefined
+              }
             />
           )}
           <MigrationActions

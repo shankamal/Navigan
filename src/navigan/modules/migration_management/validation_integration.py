@@ -153,6 +153,7 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
               'targetResources':resource_report, 'registry':registry_report,
               'renderedResourceCount':len(candidate['documents']),
               'controllerManagedClaimCount':len(candidate['controllerManagedClaims']),
+              'controllerManagedClaims':candidate['controllerManagedClaims'],
               'publicationRequestCount':len(publication['requests']),
               'blockers':blockers, 'targetReady':False, 'executionReady':False}
     return {'package':package, 'report':report}

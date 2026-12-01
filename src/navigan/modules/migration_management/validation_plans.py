@@ -186,6 +186,12 @@ def source_preparation(service, migration, context, export_id, *, client=None, t
     except PreparationError as error:
         if str(error) == 'SOURCE_PREPARATION_BUDGET_EXCEEDED':
             fail('VALIDATION_PREPARATION_BUDGET_EXCEEDED', 'This export exceeds the synchronous source inspection budget; background preparation is required.')
+        if str(error) == 'EXPORT_INVENTORY_MISMATCH':
+            fail('VALIDATION_EXPORT_INVENTORY_MISMATCH',
+                 'The export belongs to a different source inventory revision. Select an export from the current workspace inventory.')
+        if str(error) == 'WORKSPACE_ARTIFACTS_CHANGED':
+            fail('VALIDATION_WORKSPACE_ARTIFACTS_CHANGED',
+                 'Workspace artifacts changed after the draft context was captured. Refresh the workspace and create a new validation draft.')
         # Do not return exception details from untrusted manifest content.
         fail('VALIDATION_SOURCE_PREPARATION_FAILED', 'The export or source definitions could not be verified for this saved scope. Review the current export and source mappings.')
     report = {'exportId':export_id, 'exportManifestDigest':digest(export),
