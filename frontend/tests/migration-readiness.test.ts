@@ -59,41 +59,29 @@ describe("migration scope readiness", () => {
     expect(initial.issues.map((issue) => issue.type)).toContain(
       "STORAGE_MAPPING_REQUIRED",
     );
-    const proposed = evaluateScopeReadiness(
-      inventory,
-      selected,
-      0,
-      claims,
-      [
-        {
-          namespace: "app",
-          sourceClaim: "data-api-0",
-          targetStorageClass: "gp3",
-          targetCapacity: "10Gi",
-          targetAccessMode: "ReadWriteOnce",
-          status: "PROPOSED",
-        },
-      ],
-    );
+    const proposed = evaluateScopeReadiness(inventory, selected, 0, claims, [
+      {
+        namespace: "app",
+        sourceClaim: "data-api-0",
+        targetStorageClass: "gp3",
+        targetCapacity: "10Gi",
+        targetAccessMode: "ReadWriteOnce",
+        status: "PROPOSED",
+      },
+    ]);
     expect(proposed.issues.map((issue) => issue.type)).toContain(
       "STORAGE_MAPPING_REVIEW",
     );
-    const reviewed = evaluateScopeReadiness(
-      inventory,
-      selected,
-      0,
-      claims,
-      [
-        {
-          namespace: "app",
-          sourceClaim: "data-api-0",
-          targetStorageClass: "gp3",
-          targetCapacity: "10Gi",
-          targetAccessMode: "ReadWriteOnce",
-          status: "REVIEWED",
-        },
-      ],
-    );
+    const reviewed = evaluateScopeReadiness(inventory, selected, 0, claims, [
+      {
+        namespace: "app",
+        sourceClaim: "data-api-0",
+        targetStorageClass: "gp3",
+        targetCapacity: "10Gi",
+        targetAccessMode: "ReadWriteOnce",
+        status: "REVIEWED",
+      },
+    ]);
     expect(
       reviewed.issues.some((issue) => issue.type.startsWith("STORAGE_MAPPING")),
     ).toBe(false);

@@ -3697,7 +3697,9 @@ export function PlanningEditor({
                     </div>
                     <div>
                       <strong>Persistent data</strong>
-                      <p>Persistent data migration is handled outside Navigan.</p>
+                      <p>
+                        Persistent data migration is handled outside Navigan.
+                      </p>
                     </div>
                   </div>
                   <details
@@ -5627,7 +5629,9 @@ export function PlanningEditor({
                             </p>
                           )}
                         </div>
-                        <p>Persistent data migration is handled outside Navigan.</p>
+                        <p>
+                          Persistent data migration is handled outside Navigan.
+                        </p>
                         <details className={styles.sourceStorageMappingDetails}>
                           <summary>
                             Advanced PVC target mappings ·{" "}
@@ -6370,8 +6374,8 @@ export function PlanningEditor({
                               <p>
                                 PVC metadata does not include volume data.
                                 Verify StorageClass, access mode, and capacity.
-                                Historical inventory may omit StatefulSet
-                                volume claim template references.
+                                Historical inventory may omit StatefulSet volume
+                                claim template references.
                               </p>
                             </div>
                           )}
@@ -6561,7 +6565,8 @@ export function PlanningEditor({
                               <strong>Review selected source scope</strong>
                               <small>
                                 Confirm the workloads, supporting resources and
-                                PVC definitions included in your migration draft.
+                                PVC definitions included in your migration
+                                draft.
                               </small>
                             </span>
                           </div>
@@ -6910,8 +6915,7 @@ export function PlanningEditor({
                 <div>
                   <strong>Source-to-target storage mappings</strong>
                   <p>
-                    Review selected PVCs and configure
-                    proposed target settings.
+                    Review selected PVCs and configure proposed target settings.
                   </p>
                 </div>
                 <span>

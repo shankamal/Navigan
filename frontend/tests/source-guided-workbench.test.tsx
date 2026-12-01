@@ -173,7 +173,7 @@ describe("guided Source planning", () => {
     expect(within(planning).getByText("orders-data")).toBeInTheDocument();
     expect(within(planning).getByText("payments-db")).toBeInTheDocument();
     expect(
-      within(planning).getByText(/External databases, storage transfer/),
+      within(planning).getByText(/Review external database dependencies/),
     ).toBeInTheDocument();
     fireEvent.click(
       within(planning).getByRole("button", { name: /Review source scope/ }),

@@ -86,15 +86,16 @@ const planSchema = z.object({
           reason: z.string().nullable(),
           placement: z
             .object({
-              scheduling: z.enum([
-                "CANDIDATE_NODES_OBSERVED",
-                "NO_CANDIDATE_NODES_OBSERVED",
-                "PENDING_EVIDENCE",
-              ]).optional(),
-              storage: z.enum([
-                "CLASS_AND_DRIVER_OBSERVED",
-                "PENDING_EVIDENCE",
-              ]).optional(),
+              scheduling: z
+                .enum([
+                  "CANDIDATE_NODES_OBSERVED",
+                  "NO_CANDIDATE_NODES_OBSERVED",
+                  "PENDING_EVIDENCE",
+                ])
+                .optional(),
+              storage: z
+                .enum(["CLASS_AND_DRIVER_OBSERVED", "PENDING_EVIDENCE"])
+                .optional(),
             })
             .optional(),
           namespacePolicy: z
@@ -139,7 +140,8 @@ const admissionNextActions: Record<string, string> = {
   EKS_VALIDATION_HTTP_403: "Review validator RBAC and target admission policy.",
   EKS_VALIDATION_HTTP_404: "Verify the target namespace and API resource.",
   EKS_VALIDATION_HTTP_409: "Review conflicts with existing target resources.",
-  EKS_VALIDATION_HTTP_422: "Review the rendered definition against the target schema and admission policy.",
+  EKS_VALIDATION_HTTP_422:
+    "Review the rendered definition against the target schema and admission policy.",
 };
 
 const admissionActionLabels = {
@@ -195,17 +197,23 @@ function AdmissionResults({
     <>
       <p>Admission dry-run results for the selected target</p>
       <ul>
-        {run.admissionFindings.map(({ taskId, resource, outcome, reason, placement }) => (
-          <li key={taskId}>
-            {resource.kind} {resource.namespace}/{resource.name} ·{" "}
-            {outcome === "PASSED"
-              ? "Admission passed"
-              : (admissionNextActions[reason ?? ""] ??
-                "Review the target admission result.")}
-            {placement?.scheduling && <p>{schedulingMessages[placement.scheduling]}</p>}
-            {placement?.storage && <p>{storageMessages[placement.storage]}</p>}
-          </li>
-        ))}
+        {run.admissionFindings.map(
+          ({ taskId, resource, outcome, reason, placement }) => (
+            <li key={taskId}>
+              {resource.kind} {resource.namespace}/{resource.name} ·{" "}
+              {outcome === "PASSED"
+                ? "Admission passed"
+                : (admissionNextActions[reason ?? ""] ??
+                  "Review the target admission result.")}
+              {placement?.scheduling && (
+                <p>{schedulingMessages[placement.scheduling]}</p>
+              )}
+              {placement?.storage && (
+                <p>{storageMessages[placement.storage]}</p>
+              )}
+            </li>
+          ),
+        )}
       </ul>
       {Array.from(namespaceFindings, ([namespace, policy]) => (
         <p key={namespace}>
@@ -312,7 +320,8 @@ export function RuntimeValidationPanel({
     queryFn: async () =>
       parseResponse(
         planSchema,
-        (await apiClient.get(`${base}/validation-plans/${reviewedPlanId}`)).data,
+        (await apiClient.get(`${base}/validation-plans/${reviewedPlanId}`))
+          .data,
       ),
   });
   const workspaces = useQuery({
@@ -380,7 +389,8 @@ export function RuntimeValidationPanel({
   }
   async function changePlan(
     plan: z.infer<typeof planSchema>,
-    action: NonNullable<z.infer<typeof planSchema>["admissionAction"]> | "cancel",
+    action:
+      NonNullable<z.infer<typeof planSchema>["admissionAction"]> | "cancel",
   ) {
     if (
       !enabled ||
