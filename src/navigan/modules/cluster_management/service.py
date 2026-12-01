@@ -271,6 +271,21 @@ class Service:
             "tags": body.get("tags", {}),
         }
         now = datetime.now(timezone.utc)
+        terraform_state_key = (
+            f"customers/{environment['customer_id']}/environments/"
+            f"{environment['environment_id']}/clusters/{body['clusterName']}/terraform.tfstate"
+        )
+        terraform_backend = {
+            "bucket": os.environ.get("TERRAFORM_ARTIFACT_BUCKET"),
+            "key": terraform_state_key,
+            "region": os.environ.get("AWS_REGION"),
+            "kmsKeyArn": os.environ.get("TERRAFORM_STATE_KMS_KEY_ARN"),
+        }
+        terraform_backend = (
+            terraform_backend
+            if all(terraform_backend.values())
+            else None
+        )
         row = {
             "cluster_id": "CLU-" + uuid.uuid4().hex,
             "customer_id": environment["customer_id"],
@@ -283,13 +298,15 @@ class Service:
             "provisioning_role_arn": body["provisioningRoleArn"],
             "external_id_secret_arn": body["externalIdSecretArn"],
             "terraform_module_version": "1.1.0" if ebs_csi is not None else "1.0.0",
-            "terraform_state_key": (
-                f"customers/{environment['customer_id']}/environments/"
-                f"{environment['environment_id']}/clusters/{body['clusterName']}/terraform.tfstate"
-            ),
+            "terraform_state_key": terraform_state_key,
             "status": "DRAFT", "version": 1, "plan_artifact_key": None,
             "plan_sha256": None, "provider_execution_id": None,
-            "execution_artifact_prefix": None, "outputs": {}, "workflow": {},
+            "execution_artifact_prefix": None, "outputs": {},
+            "workflow": (
+                {"terraformBackend": terraform_backend}
+                if terraform_backend
+                else {}
+            ),
             "created_by": self.principal.user_id, "created_at": now,
             "updated_by": self.principal.user_id, "updated_at": now,
         }
@@ -1006,12 +1023,29 @@ class Service:
                 {"PLATFORM_ARCHITECT", "PLATFORM_ADMINISTRATOR"}
             ):
                 raise ApiError(403, "FORBIDDEN", "This operation is not permitted for your role.")
-            if request["status"] != "FAILED":
+            workflow = request["workflow"]
+            certification_failed = (
+                request["status"] == "PLAN_READY"
+                and workflow.get("certification", {}).get("status") == "FAILED"
+            )
+            if request["status"] != "FAILED" and not certification_failed:
                 raise ApiError(
                     409,
                     "INVALID_STATUS_TRANSITION",
-                    "Only a failed node-group request can be retried.",
+                    "Only a failed node-group request or a plan that failed certification can be retried.",
                 )
+            if certification_failed:
+                approved_by = workflow.get("approved", {}).get("by")
+                if not approved_by or approved_by == request["created_by"]:
+                    raise ApiError(
+                        403, "INDEPENDENT_REVIEW_REQUIRED",
+                        "An independent approval must be recorded before regenerating this plan.",
+                    )
+                if cluster["status"] != "ACTIVE":
+                    raise ApiError(
+                        409, "CLUSTER_NOT_READY",
+                        "The cluster must be active before regenerating the plan.",
+                    )
             snapshot = self.provisioning_environment(cluster)
             execution_cluster = self.node_group_execution_cluster(cluster, request)
             build_id, prefix = (self.provisioner or Provisioner()).start(
@@ -1022,8 +1056,8 @@ class Service:
             request["execution_artifact_prefix"] = prefix
             request["plan_artifact_key"] = prefix + "/terraform.tfplan"
             request["plan_sha256"] = None
-            request["workflow"]["certification"] = {"status": "PENDING"}
-            request["workflow"]["currentExecution"] = {
+            workflow["certification"] = {"status": "PENDING"}
+            workflow["currentExecution"] = {
                 "mode": "plan",
                 "buildId": build_id,
                 "startedBy": self.principal.user_id,

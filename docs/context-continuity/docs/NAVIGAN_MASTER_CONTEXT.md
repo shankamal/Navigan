@@ -1,3 +1,60 @@
+## Current override — 16 November 2026 Dashboard theme pilot
+
+Read `NAVIGAN_SESSION_HANDOFF_2026-11-16_LATEST.md` first (under `docs/` from the kit README). Branch remains `feature/upgrade-patching-ui-approved`. Login intro bypass and scope-selector alignment are global; IBM Plex Sans/white-sidebar/neutral-panel theme and left-aligned title are Dashboard-only for review. No deployment, main merge, DEV sync or backend changes. Refresh frontend dependencies for the new bundled font. Preserve 15-Nov history and Upgrade governance.
+
+---
+
+## Current override — 15 November 2026 frontend shell / navigation / capability-header baseline
+
+Use `NAVIGAN_SESSION_HANDOFF_2026-11-15_LATEST.md` as the authoritative frontend/UI recovery point.
+
+Branch: `feature/upgrade-patching-ui-approved`.
+Latest product-code head before continuity-only documentation updates: `19ea59c57208b6ee0f81d65c6e635bb5abc9deba`.
+
+Accepted working frontend baseline:
+- single-line graphite Navigan global top bar with green circular first N;
+- Customer and Environment selectors in the same row with persisted workspace scope;
+- graphite sidebar remains role-specific;
+- route-aware sticky breadcrumb immediately below the global bar;
+- cloud-white sticky capability header below the breadcrumb;
+- no repeated graphite capability title bands;
+- compact neutral enterprise styling, green only as restrained primary/active/status accent;
+- Platform Dashboard title: **Platform Command Centre**;
+- shared header standard applied across major capabilities;
+- final frontend regression: **60/60 tests passed across 6 files**.
+
+Global Customer/Environment scope is centrally stored but not yet wired into every capability query/filter. Search and notification controls are not backed by complete product workflows yet. Effective-role switching is still conceptual, not implemented.
+
+Upgrade & Patching retains the governed backend/execution model from the 12 November checkpoint and adds the new frontend presentation: Full Upgrade vs Targeted Upgrade, compact plan creation hierarchy, and real-evidence Execution Progress. Do not fabricate progress/ETA and do not alter backend governance merely for UI alignment.
+
+Latest prepared frontend candidate is ECS task definition `:73`, immutable digest `sha256:7be364b70e460a3d5281fc2d091bbca65afc939ed2512d1a2e6102277e1f4bdb`, from source `19ea59c`. Prepare explicitly stated frontend service unchanged. The retained conversation does not include the execute/stabilization terminal output, so the exact running ECS revision must be verified before asserting `:73` as live. The user visually accepted the new direction as “much better” but wants a few refinements next morning.
+
+Resume by inspecting/refining the current UI, not by redesigning from scratch. Do not merge to main or sync DEV without explicit instruction.
+
+---
+
+## Current override — 12 November 2026 execution readiness accepted
+
+Approved/scheduled EKS execution readiness is now deployed and authenticated in PROD. Frontend task definition is `:58` (rollback `:57`) with immutable digest `sha256:060075593be292d33069e6d93f0b3675101fa0a9b16db93e9d3187c988932c9f`. Backend guarded deployment completed successfully and explicitly reported that no EKS upgrade was started.
+
+Current accepted plan state: `New-dbs-demo-cluster` full-platform 1.36→1.37, created/submitted by Suhas and approved by Ashok Rajendran, approved maintenance window 14-Nov-2026 16:00–18:00 Asia/Calcutta. Control plane and managed node group both remain Pending. Authenticated Cloud Engineer UI correctly states that execution cannot start before the approved window and exposes no start/confirm/continue action early.
+
+Execution contract now implemented: UPCOMING / READY / EXPIRED window model; manual Cloud Engineer two-step start only while READY; backend independent approval/window/drift/health/compatibility/EKS-insights preflight; persisted start evidence binds operator, approver and exact reviewed window; one provider operation at a time; refresh/poll provider update; explicit full-platform stage health gates and manual continue; provider post-validation; no automatic scheduler. Utility execution remains disabled and application/SLO validation is still operator-confirmed. No live EKS mutation has occurred yet.
+
+---
+
+## Current override — 12 November 2026 authenticated Phase 2 acceptance
+
+Phase 2 Upgrade & Patching is now **accepted in authenticated PROD**. User verified Control plane only, Full platform upgrade, Node groups and Managed add-ons. Full-platform plan details correctly show explicit Stage vs Execution, and Plans & Approvals shows the submitted Cloud Engineer plan awaiting Platform Architect review. No execution control was used during acceptance and no EKS upgrade was started. PROD frontend remains task `:57`, rollback `:56`; backend Phase 2 is deployed and verified. Treat Phase 2 as complete. Remaining known limits: utility execution disabled, no automatic scheduler, and application/SLO health evidence is still operator-confirmed rather than automatically collected.
+
+---
+
+## Current override — 12 November 2026 Phase 2 PROD rollout
+
+Use the 12 November 2026 entry at the top of `NAVIGAN_DAILY_CHECKPOINT.md` as the authoritative Upgrade & Patching state. Phase 2 backend is deployed and verified in PROD; frontend is task definition `:57` with rollback `:56` and image digest `sha256:f1de366debef76a9c8407c0f1ab4a447c41f03ebf31b390168fd882cd7a5815d`. No EKS upgrade was started. Full-platform execution now has explicit stages, manual health gates after control plane and data plane, fresh EKS revalidation before continuation, audit gate history and provider post-validation. Application health/SLO evidence remains operator-confirmed, not automated. Migrations 029–033 must not be rerun. Utility execution and automatic scheduling remain disabled. Authenticated PROD UI acceptance is the remaining Phase 2 validation.
+
+---
+
 ## Current override — 11 November 2026 end of session
 
 Use the final “consolidated end-of-session checkpoint” in docs/NAVIGAN_DAILY_CHECKPOINT.md and docs/NAVIGAN_SESSION_HANDOFF_2026-11-07_LATEST.md (relative to the continuity-kit root). It consolidates UI, roles, component scopes/paths, calendar, names, user-authorized PA self-approval and rollout evidence. Backend 1894355b is confirmed deployed; frontend :56 is prepared with execution output unconfirmed. User says acceptable for now, with remaining findings deferred to tomorrow. Collect those findings before more work; historical blockers and independent-review-only policy are superseded. Keep utility execution disabled and do not start upgrades.

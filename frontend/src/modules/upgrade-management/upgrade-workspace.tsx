@@ -1,23 +1,21 @@
 "use client";
+import { WorkspaceHeading } from "@/shared/components/workspace-heading";
+import { useRouter } from "next/navigation";
 
+import { useEffect, useState } from "react";
+import { CalendarDays, CircleArrowUp, RefreshCw } from "lucide-react";
+import type { EksUpgradeReadiness } from "@/modules/cluster-management/model";
+import { Button } from "@/shared/components/ui";
 import { ScopedUpgradePlanner } from "./scoped-upgrade-planner";
 import { useUpgradePlans } from "./upgrade-plan-data";
-import { containerIdentity, PlatformIdentity } from "./platform-identity";
-import { useState } from "react";
-import {
-  CalendarDays,
-  CircleArrowUp,
-  History,
-  ShieldAlert,
-  Wrench,
-} from "lucide-react";
-import type { EksUpgradeReadiness } from "@/modules/cluster-management/model";
-import { LiveUpgradeInventory } from "./live-upgrade-inventory";
+import { SystemUtilitiesWorkspace } from "./system-utilities-workspace";
 import { LiveUpgradeCentre } from "./live-upgrade-centre";
 import { UpgradePlansWorkspace } from "./upgrade-plans-workspace";
+import { PatchingWorkspace } from "./patching-workspace";
 import "./upgrade-workspace.css";
 
-type WorkspaceTab = "readiness" | "utilities" | "schedule" | "history";
+type WorkspaceTab = "readiness" | "utilities" | "patching" | "schedule";
+type CentreView = "plans" | "available";
 
 type Readiness = "READY" | "WARNING" | "BLOCKED";
 
@@ -25,6 +23,8 @@ export interface UpgradeCluster {
   id: string;
   name: string;
   environment: string;
+  customerId?: string;
+  customerName?: string;
   provider: "EKS" | "AKS" | "GKE" | "OPENSHIFT";
   providerLabel: string;
   currentVersion: string;
@@ -42,9 +42,7 @@ const tabs: ReadonlyArray<{
   label: string;
   icon: typeof CircleArrowUp;
 }> = [
-  { id: "readiness", label: "Upgrade Centre", icon: ShieldAlert },
-  { id: "utilities", label: "System Utilities", icon: Wrench },
-  { id: "history", label: "Plans & Approvals", icon: History },
+  { id: "readiness", label: "Upgrade Centre", icon: CircleArrowUp },
   { id: "schedule", label: "Maintenance Calendar", icon: CalendarDays },
 ];
 
@@ -99,8 +97,6 @@ function UpgradeTabs({
 function SupportingTab({
   tab,
   onPlan,
-  reviewPlanId,
-  rescheduleRequested,
   onReview,
   onCreate,
   requestedDate,
@@ -108,47 +104,70 @@ function SupportingTab({
   onCreate: (kind: "containers" | "utilities", date: string) => void;
   requestedDate?: string;
   tab: Exclude<WorkspaceTab, "readiness">;
-  reviewPlanId?: string;
-  rescheduleRequested?: boolean;
   onReview: (planId: string | null, reschedule?: boolean) => void;
   onPlan: (cluster: UpgradeCluster) => void;
 }) {
   if (tab === "utilities") {
     return (
-      <LiveUpgradeInventory
-        mode={tab}
-        onPlan={onPlan}
+      <SystemUtilitiesWorkspace
         onReview={onReview}
         requestedDate={requestedDate}
       />
     );
   }
+
+  if (tab === "patching") return <PatchingWorkspace />;
+
   return (
     <UpgradePlansWorkspace
-      key={(reviewPlanId ?? tab) + (rescheduleRequested ? "-reschedule" : "")}
-      mode={tab}
+      mode="schedule"
       onCreate={onCreate}
-      initialPlanId={reviewPlanId}
-      rescheduleRequested={rescheduleRequested}
+      rescheduleRequested={false}
     />
   );
 }
 
-export function UpgradeWorkspace() {
+export function UpgradeWorkspace({
+  initialTab = "readiness",
+}: {
+  initialTab?: WorkspaceTab;
+}) {
   const fleetData = useUpgradePlans();
-  const providers = [
-    ...new Set(fleetData.fleet.map((cluster) => cluster.platform)),
-  ];
+  const router = useRouter();
+  const dedicated = initialTab === "utilities" || initialTab === "patching";
   const [requestedDate, setRequestedDate] = useState<string>();
-  const [tab, setTab] = useState<WorkspaceTab>("readiness");
+  const [tab, setTab] = useState<WorkspaceTab>(initialTab);
+  const [centreView, setCentreView] = useState<CentreView>("plans");
   const [reviewPlanId, setReviewPlanId] = useState<string>();
   const [rescheduleRequested, setRescheduleRequested] = useState(false);
-  const [plannerOrigin, setPlannerOrigin] = useState<WorkspaceTab>("readiness");
+  const [plannerOrigin, setPlannerOrigin] = useState<WorkspaceTab>(initialTab);
   const [planning, setPlanning] = useState<UpgradeCluster | null>(null);
+
   const openPlan = (planId: string | null, reschedule = false) => {
     setReviewPlanId(planId ?? undefined);
     setRescheduleRequested(reschedule);
     setPlanning(null);
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedPlan = params.get("plan");
+    if (requestedPlan) setReviewPlanId(requestedPlan);
+    const requestedTab = params.get("tab");
+    if (!dedicated && ["readiness", "schedule"].includes(requestedTab ?? ""))
+      setTab(requestedTab as WorkspaceTab);
+    const date = params.get("date");
+    if (initialTab === "utilities" && date && /^\d{4}-\d{2}-\d{2}$/.test(date))
+      setRequestedDate(date);
+  }, [dedicated, initialTab]);
+
+  const changeTab = (value: WorkspaceTab) => {
+    setRequestedDate(undefined);
+    setPlanning(null);
+    setReviewPlanId(undefined);
+    setRescheduleRequested(false);
+    setCentreView("plans");
+    setTab(value);
   };
 
   return (
@@ -157,41 +176,58 @@ export function UpgradeWorkspace() {
         planning ? "upgrade-workspace is-planning" : "upgrade-workspace"
       }
     >
-      <header className="upgrade-page-heading">
-        <div className="upgrade-page-heading-copy">
-          <h1>Upgrades &amp; Patching</h1>
-          <p>
-            Review available upgrades, assess readiness and manage maintenance
-            plans.
-          </p>
-        </div>
-        <div
-          className="upgrade-provider-scope"
-          aria-label="Managed cloud providers"
-        >
-          {providers.map((provider) => (
-            <PlatformIdentity
-              key={provider}
-              identity={containerIdentity(provider)}
-              kind="cloud"
-            />
-          ))}
-        </div>
-      </header>
-      <UpgradeTabs
-        active={planning ? "readiness" : tab}
-        onChange={(value) => {
-          setRequestedDate(undefined);
-          setPlanning(null);
-          setReviewPlanId(undefined);
-          setRescheduleRequested(false);
-          setTab(value);
-        }}
-      />
+      {!planning && (
+        <>
+          <WorkspaceHeading>
+            <header className="upgrade-page-heading">
+              <div className="upgrade-page-heading-copy">
+                <h1>
+                  {tab === "readiness"
+                    ? "Upgrade Centre"
+                    : tab === "utilities"
+                      ? "System Utilities"
+                      : tab === "patching"
+                        ? "Patching"
+                        : "Maintenance Calendar"}
+                </h1>
+                <p>
+                  {tab === "readiness"
+                    ? "Plan, approve and execute governed Kubernetes upgrades with safety gates and IaC synchronization."
+                    : tab === "utilities"
+                      ? "Review installed services, plan upgrades and track utility changes."
+                      : tab === "patching"
+                        ? "Manage same-version node, AMI, security and runtime patching."
+                        : "Plan and review approved maintenance windows across upgrade activities."}
+                </p>
+              </div>
+              {tab === "readiness" && (
+                <div className="upgrade-heading-actions">
+                  <Button variant="secondary" onClick={fleetData.refresh}>
+                    <RefreshCw size={16} aria-hidden="true" />
+                    Refresh
+                  </Button>
+                </div>
+              )}
+            </header>
+          </WorkspaceHeading>
+
+          {!dedicated && <UpgradeTabs active={tab} onChange={changeTab} />}
+        </>
+      )}
+
       <div
-        role="tabpanel"
+        role={dedicated ? "region" : "tabpanel"}
+        aria-label={
+          dedicated
+            ? `${initialTab === "utilities" ? "System Utilities" : "Patching"} content`
+            : undefined
+        }
         id="upgrade-tabpanel"
-        aria-labelledby={"upgrade-tab-" + (planning ? "readiness" : tab)}
+        aria-labelledby={
+          dedicated
+            ? undefined
+            : "upgrade-tab-" + (planning ? "readiness" : tab)
+        }
       >
         {planning ? (
           <ScopedUpgradePlanner
@@ -206,26 +242,38 @@ export function UpgradeWorkspace() {
             }}
           />
         ) : tab === "readiness" ? (
-          <LiveUpgradeCentre onPlan={setPlanning} onReview={openPlan} />
+          <LiveUpgradeCentre
+            key={centreView + (requestedDate ?? "")}
+            initialView={centreView}
+            onPlan={setPlanning}
+            onReview={openPlan}
+          />
         ) : (
           <SupportingTab
+            key={`${tab}-${requestedDate ?? ""}`}
             tab={tab}
             requestedDate={requestedDate}
             onCreate={(kind, date) => {
+              if (kind === "utilities") {
+                router.push(
+                  `/upgrades/utilities?date=${encodeURIComponent(date)}`,
+                );
+                return;
+              }
               setPlanning(null);
               setPlannerOrigin("schedule");
               setRequestedDate(date);
               setReviewPlanId(undefined);
               setRescheduleRequested(false);
-              setTab(kind === "containers" ? "readiness" : "utilities");
+              setCentreView("available");
+              setTab("readiness");
             }}
             onPlan={setPlanning}
-            reviewPlanId={undefined}
-            rescheduleRequested={false}
             onReview={openPlan}
           />
         )}
       </div>
+
       {reviewPlanId && (
         <UpgradePlansWorkspace
           key={reviewPlanId}

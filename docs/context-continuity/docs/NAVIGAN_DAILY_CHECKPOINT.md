@@ -1,3 +1,336 @@
+
+## 27 November 2026 — Runtime validation local integration checkpoint
+
+### Verified implementation
+- Phase 2 static compatibility enhancements retained.
+- RV-01 through RV-10 local foundation and integration
+  candidate implemented.
+- Backend regression: 836 passed, 1 skipped.
+- Frontend regression: 622 passed across full run and
+  isolated timeout recovery.
+- TypeScript validation passed.
+- Frontend production build passed.
+- Static page generation: 29/29.
+- Missing IBM Plex Sans dependency restored at locked version.
+- Git diff validation passed.
+
+### Current limitations
+- Runtime execution remains disabled.
+- Trusted target rendering and registry publication incomplete.
+- Authorized target executor not registered.
+- Actual runtime job execution and durable evidence pending.
+- Database migration and API Gateway integration pending.
+- No production deployment performed for this candidate.
+
+### Mandatory architecture boundaries
+- Cloud and container distribution independent core.
+- EKS first target adapter.
+- Customer, cluster and application independent.
+- Separate authorized executor.
+- Existing discovery connectors remain read-only.
+- Workload migration only; persistent data handled separately.
+- No hardcoded RetailFlow or target-cluster configuration.
+- Preserve unrelated local changes.
+
+### Immediate next action
+Implement operational runtime validation as one consolidated
+milestone covering trusted deployment preparation, authorized
+target execution, evidence persistence, verified cleanup and
+Target Compatibility report integration.
+
+Review release blockers documented in:
+docs/migration/runtime-validation-integration.md
+
+No further full regression until substantive implementation
+changes are completed. No commit, merge or production deployment
+without the established review and authorization process.
+
+## 27 November 2026 — Migration Phase 2 static compatibility checkpoint
+### Verified baseline
+
+- Repository: shankamal/Navigan.
+- Branch: feature/restore-white-ui-ebs-csi.
+- HEAD: 2d6475f0b390c185d381243b584558300cac9c7d.
+- PR #29: Migration compatibility implementation merged.
+- PR #30: Migration API release branch safeguard merged.
+- PR #31: Reviewed collector compatibility safeguard merged.
+
+### Production deployment completed
+
+- Scoped Migration API production deployment succeeded.
+- Migration Lambda package and production configuration verified
+  by the deployment script.
+- Existing Workspace Layout v2 preserved.
+- Existing collector compatibility verified.
+- Repository and image collectors were not redeployed.
+- Source agents and frontend were not updated.
+- No database schema or EKS infrastructure changes.
+- RetailFlow functional assessment exercised the updated API.
+- Target compatibility remains PENDING_EVIDENCE.
+
+### Post-deployment functional findings
+
+- Seven selected workloads and fifteen supporting resources.
+- Twenty-two selected resources evaluated.
+- Target EBS StorageClass mappings are configured correctly.
+- Target StorageClass and CSI driver identity observed.
+- Supporting Services marked RECREATE were incorrectly treated
+  as excluded by the network dependency evaluator.
+- Persistent data strategy in the saved draft remains to be verified.
+- Actual provisioning, mounting, admission, scheduling,
+  authorization and connectivity remain unverified.
+
+### Phase 2 implementation — locally completed
+
+1. Network dependency scope:
+   Recognize MIGRATE and RECREATE treatments.
+   Preserve independent target connectivity safeguards.
+
+2. Storage mapping requirements:
+   Compare mapped capacity against source PVC requirements.
+   Identify access-mode mapping discrepancies.
+   Preserve legacy mappings and stale-evidence safeguards.
+
+3. Advanced scheduling:
+   Calculate observed regular and init-container request floor.
+   Evaluate combined capacity, selectors and tolerations.
+   Avoid false conclusions from missing toleration values.
+   Effective demand and actual placement remain unverified.
+
+4. Identity evidence:
+   Evaluate planned ServiceAccount and Secret dependencies.
+   Correlate named accounts with current target inventory.
+   Preserve effective RBAC and registry authorization gates.
+
+5. Target networking:
+   Correlate Services, Ingresses and NetworkPolicies.
+   Distinguish observed identities from missing observations.
+   Do not infer connectivity, ownership or policy enforcement.
+
+6. Consolidated readiness:
+   Prevent source-first DIRECT or ASSISTED recommendations
+   when required resource-level compatibility remains unresolved.
+   Preserve existing source blockers and legacy behavior.
+
+### Consolidated regression
+
+- 708 passed.
+- 1 skipped.
+- 0 failures.
+- Execution time: 41.11 seconds.
+- git diff --check passed.
+- Six modified files and six new files.
+- Tracked diff: 500 insertions and six deletions.
+- New untracked implementation and tests are additional.
+- Exact reason for the current skipped test not re-established.
+
+### Phase 2 files
+
+Modified:
+- src/navigan/modules/migration_management/network_evidence.py
+- src/navigan/modules/migration_management/resource_compatibility.py
+- src/navigan/modules/migration_management/scheduling_evidence.py
+- src/navigan/modules/migration_management/service.py
+- src/navigan/modules/migration_management/storage_evidence.py
+- tests/test_migration_network_scope_evidence.py
+
+New:
+- src/navigan/modules/migration_management/identity_evidence.py
+- tests/test_migration_combined_scheduling_evidence.py
+- tests/test_migration_identity_target_evidence.py
+- tests/test_migration_resource_readiness_gate.py
+- tests/test_migration_storage_mapping_requirements.py
+- tests/test_migration_target_network_evidence.py
+
+### Release status
+
+- Phase 2 changes are locally implemented and regression-tested.
+- Not committed, published, merged or deployed.
+- Preserve all local implementation and unrelated working-tree files.
+- Do not reset, clean, stash or switch branches.
+- Do not repeat completed regression or production deployment
+  without a meaningful implementation change.
+
+### Remaining scope
+
+Design governed runtime validation for:
+
+- Kubernetes schema, admission and authorization.
+- CSI provisioning, PVC binding and mounting.
+- Effective Pod demand and actual scheduling.
+- ServiceAccount, RBAC and workload identity.
+- Target container registry authorization.
+- Service routing, DNS, ingress and network policies.
+- Evidence-backed migration readiness and approval.
+
+### Architecture and scope boundaries
+
+- Existing API-based Navigan architecture.
+- Cloud and container distribution agnostic.
+- Workload migration only.
+- Persistent data migration handled separately.
+- Backup and restore excluded.
+- No manual per-cluster workaround.
+- No connector permission expansion or infrastructure changes
+  without approved design.
+- No intermediate production deployment.
+
+### Immediate next action
+
+Review the existing artifact workspace, target connector,
+GitOps execution and approval capabilities.
+
+Prepare a governed runtime validation design covering
+execution isolation, authorization, evidence binding,
+timeouts, cleanup and failure recovery.
+
+Obtain architecture approval before implementation.
+Preserve all locally tested Phase 2 changes.
+
+---
+
+## 24 November 2026 — AI governance and product checkpoint reconciliation (current recovery entry)
+
+- PR #21 merged into main at 26c54546; PR #22 merged into active branch at 689be50. User terminal confirmed documentation-only fast-forward, four changed documentation files, no tracked changes and nine preserved untracked entries.
+- Root agent rules and stable CURRENT_STATE.md / ACTIVE_TASK.md provide recovery entry points. Historical kit remains intact.
+- User terminal verified local review tips: migration EKS target API 2f308e9, migration EKS target UI 544ceda, PROD migration target discovery b4ac7cc, connector inventory PROD c35262e, existing EKS storage enrollment 74fa70e. First four not visible in connected remote listing. No product branch pushed or merged by audit. Three-dot comparisons include inherited differences.
+- Earlier production migration API checksum verification and connector inventory rollout are reported project history, not fresh runtime evidence. No AWS actions or live checks during governance work. Running artifacts and DEV/PROD parity remain unknown.
+- Pending product task: recover/rebuild shared EBS StorageClass GitOps for existing managed EKS clusters through existing API-based design and templates, with diff/tests before publication and authorized Argo/PVC validation afterward. See ACTIVE_TASK.md. Keep customer-specific details private.
+- Next immediate action: review/merge checkpoint, synchronize checkout safely, validate context recovery in a fresh session. Existing scope and release gates remain. No product implementation or deployment authorized by this documentation change.
+
+---
+
+## Follow-up — verified target versions, manual candidates and Falco evidence
+
+User approved publication of the pending buttons/navigation changes, then requested these fixes before publication. Publish the complete diff from origin/feature/upgrade-patching-ui-approved (b4efae4) through current HEAD, including all pending increments; do not publish just the newest commit.
+
+Version discovery now reads fixed official Helm chart indexes instead of the first 100 mixed GitHub releases. Transport is bounded to 12 MB/10-second socket timeout, with five-minute warm cache; parser materializes one chart entry at a time for the existing 256 MiB function. Live read-only checks succeeded for Headlamp (55 stable chart entries), monitoring (1190) and Falco (238); observed peak process memory 73.6 MiB in this environment, not an AWS memory measurement. Official chart source/network failure, missing installed version in catalogue, newer release and verified up-to-date are distinct. Empty/failed lookup never becomes Up to date. UI shows Up to date — no action needed for verified current charts and suppresses their upgrade action. Query keys include actor/revision/cluster/chart/installed version; failed or in-flight refresh cannot retain an Up to date claim.
+
+Manual target entry is an optional candidate input. Save is permitted only when the exact newer stable version is verified against the official catalogue; backend rechecks on create. Catalogue failure does not allow an unverified upgrade plan. Existing compatibility, approval and execution gates remain intact. This is not approval of arbitrary versions or user-supplied repository URLs.
+
+Falco Progressing originates in the connector's Argo CD application observation; no live cause or running-cluster configuration was verified here. UI now exposes Argo health plus fresh reported Falco DaemonSet readiness and matching warning events. Expired/stale/missing runtime evidence is explicit; 0 desired pods does not mean healthy. Source template uses modern_ebpf and platform-services node selection, which are investigation leads, not confirmed causes. No connector code/image, Falco values, node labels, driver or cluster setting was changed. Obtain the failing Argo resource/health message and live DaemonSet/pod evidence before remediation.
+
+Backend release packaging now includes utility_gitops.py (the earlier Headlamp preflight dependency) and excludes its stale bytecode. A guarded ClusterFunction backend release is required for the catalogue/status fix; a frontend-only release cannot deliver it. Existing deploy-eks-upgrade-plans-prod.py supports --profile navigan --source-branch feature/upgrade-patching-ui-approved --prepare, then its exact generated plan for execution after review. Do not bypass baseline guards or assume no backend drift. No AWS deployment, new routes/permissions, DB migration, utility execution, main merge or DEV sync occurred.
+
+Validation: 58 backend utility/preflight/plans/release-packaging tests passed with test AWS region configured and metadata lookup disabled; 78 tests across seven frontend suites passed; TypeScript passed during production build. Next production build --webpack completed successfully. git diff --check passed. Visual QA remains blocked by the previous local preview connection issue.
+
+---
+
+## Follow-up — separate Upgrades, Patching and System Utilities navigation
+
+User requested System Utilities removed from the combined Upgrades & Patching workspace, and separate Upgrades/Patching sidebar entries. Confirmed Upgrades has ONLY Upgrade Centre and Maintenance Calendar tabs. Sidebar now has Upgrades (/upgrades), Patching (/upgrades/patching), System Utilities (/upgrades/utilities), preserving existing permissions and longest-path active selection. Patching and Utilities use standalone shared capability headers with Platform Maintenance breadcrumbs and no upgrade tabs. Legacy /upgrades?tab=utilities|patching redirects preserve plan/date. Calendar utility creation navigates to the dedicated utility page with the date; cluster upgrade calendar entry remains in Upgrades. No backend or execution changes. Patching is still the existing UI foundation, not implemented patch execution. Utility label changed from Dedicated procedure to Upgrade not available yet, with explanatory copy.
+
+Includes the preceding locally committed Cancel/Save draft fix (0bbf481), which remains unpublished pending explicit approval of publication with continuity records after automatic approval review blocked it. Do not retry publication without that approval. New source checkpoint will include both increments. Visual QA remains blocked by the previously observed preview connection issue. No production deployment, main merge or DEV sync.
+
+Validation: 70 tests across six shell/upgrade/route/calendar/role/shortcut suites passed; TypeScript passed. Next production build --webpack passed, including standalone /upgrades/patching. git diff --check passed. Publication must include the complete diff from origin/feature/upgrade-patching-ui-approved (b4efae4) to local HEAD, including the preceding unpublished 0bbf481, not just this final navigation commit.
+
+---
+
+## Follow-up — utility Create Plan actions
+
+Added Cancel and Save draft to the utility upgrade form. Cancel returns to the previous utility view without calling the save API and discards unsaved form inputs. Save draft uses the existing validated DRAFT creation API and opens the saved plan for review; it does not submit, approve or execute. Both actions are disabled during the save request. Removed the redundant top Back button so it cannot leave the screen while saving. Regression checks cover cancel/no-write/reopen and the existing save/review path. No deployment performed by this change. Prior frontend :80 was prepared from b4efae4; execution/stability output remains absent.
+
+Validation: 31 upgrade workspace tests passed; TypeScript validation rerun after correcting test query types. Visual review remains pending from the previous preview connection blocker.
+
+---
+
+## Current follow-up — approved System Utilities workspace
+
+User accepted the first generated System Utilities Installed Utilities sample and asked to implement it. This is an existing-repository production UI task, not a separate Sites prototype.
+
+Implemented: dedicated /upgrades/utilities route uses the shared merged header, existing white sidebar and IBM Plex Sans, without unrelated Upgrade Centre/Patching tabs. Four utility views: Installed utilities, Catalogue, Change plans, Maintenance & history. Actor-keyed live inventory, complete authorized fleet list reused from upgrade-plan read model, global customer/environment filtering, cluster selection, search, real recorded metrics, grouped Grafana/Prometheus chart, fresh-evidence health (15 minutes), stale/future/missing evidence Unverified, explicit application-version Not reported. Existing installed-utility draft/review/approval forms and maintenance-date entry points are retained. Catalogue describes current adapters only, with category/search/detail and supported upgrade planning. Argo/connector/unknown utility maintenance is not advertised as a generic upgrade adapter. New registration/installation and execution remain explicitly unavailable; no fake Install/Register buttons or sample live metrics. Change plans show active utility plans; history includes terminal records. Actual plan maintenance starts populate upcoming changes.
+
+Strategy and target architecture: NAVIGAN_SYSTEM_UTILITIES_STRATEGY.md. Future catalogue persistence/registration, installation plans, compatibility/recovery checks and maintenance-gated GitOps execution need separate backend implementation; this source increment does not claim them complete. Prior Headlamp preflight source checkpoint is published as 2d487519410457b5201858fc4730c76a4ede2f71 (same tree as local 4665515), not deployed. Do not rebuild/deploy backend merely for this UI change.
+
+Validation: TypeScript passed; 72 tests across seven frontend suites passed (utility evidence, upgrade workspace/roles/calendar, shared headers, shell and shortcuts); Next production build --webpack passed; git diff --check passed. Fresh health requires READY, Synced, Healthy and a consistent reported chart version. Local fixture preview attempted with real UI components and intercepted services; cloud browser returned upstream connection termination, so visual QA is BLOCKED. Do not call the preview verified or this increment production-ready. No deployment, system-repository write, utility upgrade, main merge or DEV sync.
+
+---
+
+## Current override — 16 November 2026 System Utilities continuation
+
+User accepted the capability-wide UI from c4ce9fb (prepared frontend task :79, digest sha256:43c81e59cb3acca4a37eb5b337e54ac7583371a25b0094f20face8fb065d0beb; exact service revision remains unverified) and requested System Utilities upgrade continuation.
+
+First implementation increment: Headlamp draft creation now reads applications/30-headlamp.yaml from the selected cluster's registered active system repository/default branch using the existing repository-scoped GitHub App read token. It validates the supported Application identity, destination, official chart source and registered values repository/branch, and requires desired chart version to match fresh installed-version evidence. Invalid manifests, drift and GitHub failures block saving. Successful read-only evidence is persisted in utilityEvidence.gitOps and shown in the reviewer panel. Existing plans without this optional evidence remain readable. This snapshot does not establish chart compatibility or guarantee the repository has not changed afterward.
+
+No repository write, PR creation/merge, Argo sync, backend deployment or cluster mutation occurred. Utility execute/refresh remain explicitly blocked. Next implementation: compatibility evidence and an authorized, concurrency-safe GitOps PR workflow, then rollout/health observation; revalidate repository and live versions at those stages. Monitoring remains one shared Grafana/Prometheus chart. Do not treat approval as deployment or dispatch utility plans to the EKS executor.
+
+Checks: 42 backend utility/GitOps/upgrade-plan tests passed. TypeScript passed; 29 frontend upgrade/role tests passed, with the 27-test upgrade workspace suite rerun after adding the repository-evidence assertion. Ruff passed for the new adapter/tests; git diff --check passed. Branch remains feature/upgrade-patching-ui-approved; no main merge or DEV sync. This increment includes backend code and must not be presented as deployed by a frontend-only release.
+
+---
+
+## Current override — 16 November 2026 Dashboard theme pilot
+
+Read `NAVIGAN_SESSION_HANDOFF_2026-11-16_LATEST.md` first (under `docs/` from the kit README). Branch remains `feature/upgrade-patching-ui-approved`. Login intro bypass and scope-selector alignment are global; IBM Plex Sans/white-sidebar/neutral-panel theme and left-aligned title are Dashboard-only for review. No deployment, main merge, DEV sync or backend changes. Refresh frontend dependencies for the new bundled font. Preserve 15-Nov history and Upgrade governance.
+
+---
+
+## 15 November 2026 — global shell and platform-wide capability header standard accepted as working baseline
+
+Authoritative recovery file: `NAVIGAN_SESSION_HANDOFF_2026-11-15_LATEST.md`.
+
+Frontend work moved to branch `feature/upgrade-patching-ui-approved`. Latest product-code head before continuity-only documentation updates is `19ea59c57208b6ee0f81d65c6e635bb5abc9deba`.
+
+Implemented since the 12 November checkpoint:
+- refined Create Upgrade Plan UX with **Full Upgrade** vs **Targeted Upgrade**, compact context strip, neutral white selection cards and the 12-stage governed workflow preview;
+- added View Plan **Execution Progress** based on actual backend execution/IaC evidence, without fabricated percentages or ETA;
+- replaced the old workspace header with a single-line graphite **Navigan** top bar;
+- added persisted Customer/Environment global workspace scope with customer→environment cascading;
+- kept search/notification controls visual only for now; effective-role switching is not yet implemented;
+- replaced repeated graphite capability title bands with the user-approved **Option 3 cloud-white sticky capability header**;
+- added a sticky route-aware breadcrumb row between the global header and capability header;
+- standardized header behavior across Dashboard, Customers, Environments, Clusters, Migration, Application Modernization/capability landings and Upgrades & Patching;
+- Dashboard title is now **Platform Command Centre**.
+
+Navigation contract is now: Sidebar = capabilities, Breadcrumb = location, Page title = current task, Tabs/Stepper = workflow progression.
+
+Validation:
+- earlier Upgrade focused set: 38/38;
+- global top bar + Upgrade combined set: 52/52;
+- final platform-wide header/breadcrumb regression: **6 files / 60 tests passed**;
+- TypeScript `tsc --noEmit` completed without reported errors.
+
+Release evidence:
+- candidate `:72` prepared for the new global top bar, digest `sha256:d33cea1543871438969e90b725e09cabd27f82b0c389c14c48d54436875dea17`; user later showed the new bar in PROD and said “ok looks good”, but retained execute output is absent.
+- candidate `:73` prepared from `19ea59c`, digest `sha256:7be364b70e460a3d5281fc2d091bbca65afc939ed2512d1a2e6102277e1f4bdb`; prepare said frontend service unchanged. Retained execute/stabilization output is absent. User visually said “much better, but still we need few changes, will continue in the morning.”
+
+Next session should refine spacing/sticky offsets/breadcrumb wording/action alignment across representative capabilities without undoing the accepted shell or Upgrade governance behavior. Do not merge to main or sync DEV unless explicitly asked.
+
+---
+
+## 12 November 2026 — approved/scheduled execution readiness accepted in authenticated PROD
+
+Execution-readiness increment is deployed and authenticated in PROD. Backend guarded release completed successfully from the current feature branch and the release helper explicitly verified: `PROD governed EKS upgrade-plan API deployed and verified. No EKS upgrade was started.` Frontend is now ECS task definition `:58`, rollback `:57`, running immutable image `905418045935.dkr.ecr.ap-south-1.amazonaws.com/navigan/frontend@sha256:060075593be292d33069e6d93f0b3675101fa0a9b16db93e9d3187c988932c9f`; public health/login checks passed.
+
+Authenticated Cloud Engineer PROD screenshot confirms plan `UPG-31e4c01f...` for `New-dbs-demo-cluster` remains approved/scheduled for 14-Nov-2026 16:00–18:00 Asia/Calcutta. Approval is recorded (created/submitted by Suhas, approved by Ashok Rajendran). Full-platform operations remain Control plane 1.36→1.37 / Pending and managed node group 1.36→1.37 / Pending. The drawer explicitly states that the approved execution window opens 14-Nov-2026 16:00 and closes 18:00 and that no upgrade can start before that window. No Start approved upgrade / Confirm start upgrade / Validate health & continue action is exposed before the window; no EKS mutation has occurred.
+
+Implemented execution contract: approved plan is modeled as UPCOMING / READY / EXPIRED against the exact reviewed hop window; Cloud Engineer receives a manual two-step Start approved upgrade → Confirm start upgrade only while READY; backend independently revalidates approval, exact window, live EKS versions/component membership/health, active updates, compatibility and EKS upgrade insights before the first provider write; execution start evidence records operator, approver, approved window boundaries, first stage, target and provider-health snapshot. Expired windows cannot start a new operation and require re-scheduling/re-approval. Automatic scheduling and utility execution remain disabled. Application/SLO validation remains operator-confirmed until real workload evidence is integrated.
+
+Source head used for frontend release: `a58badfe1e9a866f65d8d41de401feab8dc36793`. Exact-head CI passed Python/PostgreSQL verification, Frontend verification, and Frontend container/Fargate templates. Release guard was updated to the confirmed deployed Phase 2 backend baseline `0166ca0a65a717c92fe56bab12ad34379dfbd6b1`. No migrations 029–033 were rerun.
+
+---
+
+## 12 November 2026 — Phase 2 authenticated PROD acceptance complete
+
+User authenticated to PROD task definition `:57` and verified the Phase 2 Upgrade & Patching experience. Verified scope choices: **Control plane only**, **Full platform upgrade**, **Node groups**, and **Managed add-ons**. Full-platform plan details show the explicit **Stage** and **Execution** columns; observed operations include Control plane → stage Control plane and Managed node group → stage Data plane, both pending before execution. Plan remains **Awaiting Platform Architect review**; creator Suhas is a Cloud Engineer, so **Awaiting my review (0)** is expected and confirms reviewer separation. Existing cancelled plans remain readable in Plans & Approvals. No Start approved upgrade / Confirm start upgrade / Validate health & continue action was used, and no EKS mutation was started during acceptance.
+
+Phase 2 is now accepted in authenticated PROD. Backend is deployed and verified; frontend is `:57`, rollback `:56`, immutable digest `sha256:f1de366debef76a9c8407c0f1ab4a447c41f03ebf31b390168fd882cd7a5815d`. Utility execution and automatic scheduling remain disabled. Application/SLO health evidence remains operator-confirmed rather than automated.
+
+---
+
+## 12 November 2026 — Phase 2 staged EKS upgrade execution deployed to PROD
+
+Phase 2 is deployed in PROD from `feature/eks-upgrade-readiness`. Governed backend deployment completed successfully through a fresh guarded `deploy-eks-upgrade-plans-prod.py` prepare/execute cycle; the release helper explicitly reported: `PROD governed EKS upgrade-plan API deployed and verified. No EKS upgrade was started.` Database migrations 029–033 were validated only and were not rerun. Release guard is pinned to the last confirmed deployed backend baseline `1894355b5c90dd1bcd10aa3624b91106360f3d6b`.
+
+Frontend was prepared from source revision `0166ca0a65a717c92fe56bab12ad34379dfbd6b1` and deployed to ECS task definition `:57`. Rollback task is `:56`. Running immutable image verified as `905418045935.dkr.ecr.ap-south-1.amazonaws.com/navigan/frontend@sha256:f1de366debef76a9c8407c0f1ab4a447c41f03ebf31b390168fd882cd7a5815d`. Release helper passed public `/healthz` and `/login` checks.
+
+Implemented Phase 2 behavior: explicit component scopes `CONTROL_PLANE`, legacy/full-platform `CLUSTER`, `NODES`, and `ADDONS`; new full-platform plans persist explicit operation stages `PREREQUISITE_COMPONENTS`, `CONTROL_PLANE`, `COMPATIBILITY_COMPONENTS`, and `DATA_PLANE`; full-platform execution pauses after control plane and data plane at explicit health gates; operator action `Validate health & continue` re-reads live EKS health before the next approved stage; gate history records operator/time; final success records provider post-validation. Application/SLO validation is still explicitly operator-verified and is not claimed automated. Component-only plans do not use full-platform gates. Existing legacy plans remain readable/backward-compatible.
+
+CI evidence: exact functional Phase 2 head `acb122f` passed Python/PostgreSQL, infrastructure/SAM, frontend verification and frontend container/Fargate workflows. Release-guard head `0166ca0` passed Python/PostgreSQL verification. No DEV rollout and no live EKS version/node/add-on mutation were performed as part of this deployment.
+
+Authenticated PROD acceptance is still pending. Safe next check: sign in to `navigan.click`, open Upgrades & Patching, verify scope labels Control plane only / Full platform upgrade / Node groups / Managed add-ons, inspect an existing plan’s explicit Stage vs Execution columns, and confirm no upgrade is started. Do not click Start approved upgrade or Validate health & continue merely for UI testing.
+
+---
+
 ## 11 November 2026 — PROD :52 findings and compact planner correction
 
 User confirmed PROD :52 deployed from359189c2; frontend image884ba3f250354c26261fd59b38c34a523ab626397746aea76fc4d68d3c3e1fdb. User screenshots: upgrade list only one saved plan; calendar plus seemed unresponsive; strategy dropdown disabled; planner metadata/version rows had huge blank areas. Explained counts are saved plans, not available clusters (one plan affects cluster and node scope). User explicitly requested Available upgrades always expanded, wording Create upgrade plan/Cluster upgrade, Platform Architect approval label, and compact consistent form.
@@ -669,3 +1002,53 @@ This checkpoint consolidates the upgrade work since the earlier checkpoint, not 
 - Preserve authorization checks, approved windows and scoped execution. No upgrade or actual approval was performed by the agent. Do not repeat Cognito name updates, migrations, compatibility deployment or backend release without a new reason.
 - Source is in public shankamal/Navigan, branch feature/eks-upgrade-readiness. Agent workspace /workspace/scratch/ab0983dc9e6c/Navigan; user's WSL /mnt/b/Langchain_Ai/Navigan-migration-test; deployment interpreter /mnt/b/Langchain_Ai/navigan-deploy-venv/bin/python. AWS profile navigan, region ap-south-1; PROD navigan.click. No AWS credentials in agent workspace.
 - Preserve unrelated dirty ZIP/design-qa and historical continuity work. Source-only GitHub publication previously excluded private continuity/fixtures. This checkpoint is saved locally; do not claim it was published to GitHub. No reset/clean or additional worktree to resume.
+
+
+## 27 November 2026 — TC-01 source preparation candidate applied and focused tests passed
+
+See [TC-01 source preparation](NAVIGAN_TC01_PREPARATION_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 dependency artifact enrollment candidate applied and focused tests passed
+
+See [TC-01 dependency artifact enrollment](NAVIGAN_TC01_DEPENDENCY_ARTIFACTS_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 target rendering candidate applied and focused tests passed
+
+See [TC-01 target rendering](NAVIGAN_TC01_TARGET_RENDERING_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 StatefulSet storage candidate applied and focused tests passed
+
+See [TC-01 StatefulSet storage](NAVIGAN_TC01_STATEFUL_STORAGE_2026-11-27.md). Full checkout focused tests passed; no commit, publication or production deployment. Target readiness remains unverified.
+
+
+## 27 November 2026 — TC-01 dependency namespace confirmation candidate applied
+
+Focused full-checkout backend tests passed. Frontend TypeScript validation passed. See [TC-01 namespace confirmation](NAVIGAN_TC01_DEPENDENCY_NAMESPACE_2026-11-27.md). No commit, push or AWS changes. Runtime readiness remains blocked.
+
+
+## 27 November 2026 — TC-01 target resource classification candidate applied
+
+Focused WSL backend tests passed. See [TC-01 target resources](NAVIGAN_TC01_TARGET_RESOURCES_2026-11-27.md). No Git commit, push or AWS changes; live target observation and review integration remain pending.
+
+
+## 27 November 2026 — TC-01 registry publication preparation candidate applied
+
+Focused WSL backend tests passed. See [TC-01 registry publication preparation](NAVIGAN_TC01_REGISTRY_PUBLICATION_2026-11-27.md). No Git commit, push or AWS changes; live registry writer, review and runtime integration remain pending.
+
+
+## 27 November 2026 — TC-01 integrated target package candidate applied
+
+Focused WSL backend tests passed. See [TC-01 integrated target package](NAVIGAN_TC01_TARGET_PACKAGE_2026-11-27.md). No Git commit, push or AWS changes; persisted preparation, API/UI integration and live executors remain pending.
+
+
+## 27 November 2026 — TC-01 source preparation API candidate applied
+
+Focused WSL backend tests and frontend TypeScript check passed. See [TC-01 source preparation API](NAVIGAN_TC01_SOURCE_PREPARATION_API_2026-11-27.md). No Git commit, push or AWS changes; full target mapping integration and live executors remain pending.
+
+
+## 27 November 2026 — TC-01 target package draft preview candidate applied
+
+Focused WSL backend tests and frontend TypeScript check passed. See [TC-01 target package draft preview](NAVIGAN_TC01_TARGET_PREVIEW_2026-11-27.md). No Git commit, push or AWS changes; deployment-owned destination policy, trusted execution preparation and live executors remain pending.

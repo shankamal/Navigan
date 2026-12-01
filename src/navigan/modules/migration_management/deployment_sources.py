@@ -63,7 +63,7 @@ class RepositorySource(StrictModel):
 
 class DeploymentMapping(StrictModel):
     apiVersion: str = Field(min_length=1, max_length=100)
-    kind: str = Field(pattern=r"^(Deployment|StatefulSet|DaemonSet|Job|CronJob)$")
+    kind: str = Field(pattern=r"^(Deployment|StatefulSet|DaemonSet|Job|CronJob|ConfigMap|Service|ServiceAccount|PersistentVolumeClaim)$")
     namespace: str = Field(min_length=1, max_length=63)
     name: str = Field(min_length=1, max_length=253)
     repository: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200)
@@ -347,6 +347,20 @@ def analyze_repository(source, token=None, *, fetch=get_json, deadline=None):
         except yaml.YAMLError:
             gaps.append("A deployment file could not be parsed; manual review is required.")
             continue
+        # A new dependency-only collection target needs complete file-level
+        # evidence, not a match from a truncated manifest index. Existing
+        # workload candidates remain backward compatible.
+        from .dependency_artifact_planning import complete_dependency_file, dependency_yaml_keys_safe
+        raw = content.encode('utf-8')
+        verified_dependency_blob = (
+            entry.get('mode') in {'100644', '100755'}
+            and entry.get('size') == len(raw)
+            and hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() == entry.get('sha')
+        )
+        dependency_file_reviewable = (verified_dependency_blob and complete_dependency_file(docs, allow_namespace_review=True)
+                                      and dependency_yaml_keys_safe(content))
+        dependency_file_complete = dependency_file_reviewable and complete_dependency_file(docs)
+        dependency_file_namespace_reviewable = dependency_file_reviewable and not dependency_file_complete
         for doc in docs[:100]:
             if not isinstance(doc, dict):
                 continue
@@ -370,6 +384,8 @@ def analyze_repository(source, token=None, *, fetch=get_json, deadline=None):
                             **common,
                             "format": "MANIFESTS",
                             "resource": identity,
+                            **({"dependencyFileComplete": True} if dependency_file_complete else {}),
+                            **({"dependencyFileNamespaceReviewable": True} if dependency_file_namespace_reviewable else {}),
                             "images": workload_images(doc)[:100] if doc["kind"] in WORKLOADS else [],
                         }
                     )
@@ -486,7 +502,8 @@ def dependency_evidence(resource, resource_index, artifact_index):
                 identity = artifact.get("resource") or {}
                 if identity.get("namespace") in {None, namespace}:
                     candidates.append({**{k: artifact.get(k) for k in ("repository", "commit", "filePath", "format")},
-                                       "match": "RESOURCE_IDENTITY" if identity.get("namespace") == namespace else "NAMESPACE_UNSPECIFIED"})
+                                       "match": "RESOURCE_IDENTITY" if identity.get("namespace") == namespace else "NAMESPACE_UNSPECIFIED",
+                                       "namespaceConfirmationEligible": identity.get("namespace") is None and artifact.get("dependencyFileNamespaceReviewable") is True})
         result.append({"kind": kind, "name": name, "namespace": namespace,
                        "status": "CAPTURED" if target else "NOT_OBSERVED",
                        "sourceCandidates": candidates,

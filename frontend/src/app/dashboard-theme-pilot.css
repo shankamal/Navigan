@@ -1,0 +1,58 @@
+/* Prototype-inspired trial, deliberately limited to /dashboard by dashboard-shell.
+   Keep other capabilities on their accepted theme until the pilot is reviewed. */
+.app-shell.dashboard-shell[class] {
+  --navigan-font-family: "IBM Plex Sans", Arial, sans-serif;
+  --navigan-canvas: #f4f5f7;
+  --navigan-text: #1b1e23;
+  --navigan-secondary-text: #69717d;
+  --navigan-panel-border: #e2e5e9;
+  --navigan-font-body: 13px;
+  --navigan-font-section-title: 14px;
+  --navigan-font-label: 12px;
+  --navigan-font-caption: 11px;
+  --navigan-font-table: 13px;
+  --navigan-font-control: 13px;
+  font-family: var(--navigan-font-family);
+  font-size: 14px;
+}
+
+/* This header owns both breadcrumb and the Dashboard title portal. */
+.app-shell.dashboard-shell[class] .workspace-capability-header {
+  position: sticky;
+  top: var(--workspace-topbar-height, 60px);
+  z-index: 26;
+  background: #fff;
+  border-bottom: 1px solid #e2e5e9;
+  font-family: "IBM Plex Sans", Arial, sans-serif;
+}
+.app-shell.dashboard-shell[class] .workspace-capability-header .breadcrumb {
+  position: static;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 20px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  font-size: 12px;
+}
+.app-shell.dashboard-shell[class] .workspace-capability-header .breadcrumb a {
+  min-height: 22px;
+  padding-block: 0;
+  font-weight: 400;
+  text-decoration: none;
+}
+.app-shell.dashboard-shell[class] .content-column main#main-content {
+  padding: 14px 20px 24px !important;
+}
+.app-shell.dashboard-shell[class] :is(.shell-body, .content-column) {
+  background: #f4f5f7 !important;
+}
+@media (max-width: 760px) {
+  .app-shell.dashboard-shell[class] .workspace-capability-header {
+    position: static;
+  }
+  .app-shell.dashboard-shell[class] .content-column main#main-content {
+    padding-inline: 12px !important;
+  }
+}

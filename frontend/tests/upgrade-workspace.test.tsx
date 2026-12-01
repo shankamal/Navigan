@@ -8,7 +8,11 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { UpgradeWorkspace } from "../src/modules/upgrade-management/upgrade-workspace";
+import { hasClusterUpgradeOpportunity } from "../src/modules/upgrade-management/live-upgrade-centre";
 import { clusters } from "@/modules/cluster-management/service";
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 const { authIdentity } = vi.hoisted(() => ({
   authIdentity: {
@@ -187,7 +191,7 @@ vi.mock("@/modules/cluster-management/service", () => ({
   },
 }));
 
-function mount() {
+function mount(initialTab?: "utilities" | "patching") {
   return render(
     <QueryClientProvider
       client={
@@ -196,50 +200,185 @@ function mount() {
         })
       }
     >
-      <UpgradeWorkspace />
+      <UpgradeWorkspace initialTab={initialTab} />
     </QueryClientProvider>,
   );
 }
 
+describe("Upgrade opportunity filtering", () => {
+  const baseEvidence = {
+    clusterId: "CLU-live",
+    customerId: "CUS-live",
+    provider: "EKS",
+    region: "ap-south-1",
+    source: "AWS_EKS_API",
+    observedAt: "2026-11-12T10:00:00Z",
+    controlPlane: {
+      name: "demo",
+      version: "1.37",
+      status: "ACTIVE",
+    },
+    recommendedTarget: null,
+    nodeGroups: [
+      {
+        name: "system",
+        version: "1.37",
+        status: "ACTIVE",
+        healthIssues: [],
+      },
+    ],
+    addons: [
+      {
+        name: "coredns",
+        version: "v1.12.3-eksbuild.1",
+        status: "ACTIVE",
+        healthIssues: [],
+        targetVersion: "v1.12.3-eksbuild.1",
+      },
+    ],
+    insights: [],
+    updates: [],
+    readiness: {
+      status: "READY",
+      blockers: [],
+      warnings: [],
+      checks: {
+        controlPlaneActive: true,
+        nodeGroupsAligned: true,
+        addonsHealthy: true,
+        upgradeInsightsPassing: true,
+        noUpdateInProgress: true,
+      },
+    },
+  } as Awaited<ReturnType<typeof clusters.upgradeReadiness>>;
+
+  it("hides a fully current cluster with no component upgrade", () => {
+    expect(hasClusterUpgradeOpportunity(baseEvidence)).toBe(false);
+  });
+
+  it("keeps a cluster when a node group needs catch-up", () => {
+    expect(
+      hasClusterUpgradeOpportunity({
+        ...baseEvidence,
+        nodeGroups: [{ ...baseEvidence.nodeGroups[0], version: "1.36" }],
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps a cluster when a managed add-on has an upgrade", () => {
+    expect(
+      hasClusterUpgradeOpportunity({
+        ...baseEvidence,
+        addons: [
+          {
+            ...baseEvidence.addons[0],
+            targetVersion: "v1.13.0-eksbuild.1",
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+});
+
 describe("Upgrade workspace", () => {
-  it("shows four distinct tabs and component metrics without cluster accordions", async () => {
+  it("opens the existing System Utilities workspace from its sidebar route", async () => {
+    mount("utilities");
+    expect(
+      screen.getByRole("heading", { name: "System Utilities" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("tablist", { name: "Upgrade workspace" }),
+    ).not.toBeInTheDocument();
+    await screen.findByText("New-dbs-demo-cluster");
+  });
+  it("shows only upgrade and maintenance tabs with row-level planning", async () => {
     mount();
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+    const workspaceTabs = screen.getByRole("tablist", {
+      name: "Upgrade workspace",
+    });
+    const workspaceTabLabels = within(workspaceTabs)
+      .getAllByRole("tab")
+      .map((tab) => tab.textContent);
+    expect(workspaceTabLabels).toEqual([
       "Upgrade Centre",
-      "System Utilities",
-      "Plans & Approvals",
       "Maintenance Calendar",
     ]);
+    expect(screen.getByRole("tab", { name: "Active" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Create Upgrade Plan" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("tab", { name: "Container Upgrades" }),
     ).not.toBeInTheDocument();
     expect(
-      await screen.findByRole("region", { name: "Upgrade plans by component" }),
+      await screen.findByRole("region", { name: "Upgrade overview" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /Expand .*cluster/ }),
     ).not.toBeInTheDocument();
+    const create = await screen.findByRole("button", { name: "Create Plan" });
+    expect(create).toBeEnabled();
+  });
+
+  it("opens Patching as a standalone capability", () => {
+    mount("patching");
     expect(
-      screen.queryByRole("button", { name: "Explore opportunities" }),
+      screen.getByRole("heading", { name: "Patching" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("tablist", { name: "Upgrade workspace" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Hide opportunities" }),
+      screen.queryByRole("heading", { name: "System Utilities" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("preserves a maintenance date on the dedicated utility route", async () => {
+    const future = new Date();
+    future.setDate(future.getDate() + 1);
+    const day = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, "0")}-${String(future.getDate()).padStart(2, "0")}`;
+    window.history.replaceState(null, "", `/upgrades/utilities?date=${day}`);
+    try {
+      mount("utilities");
+      expect(
+        await screen.findByLabelText("Utility maintenance start"),
+      ).toHaveValue(day + "T09:00");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows only verified candidate upgrades in Active", async () => {
+    mount();
+
     expect(
       await screen.findByRole("table", {
-        name: "Registered active clusters and upgrade readiness",
+        name: "Candidate clusters requiring upgrade",
       }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Create plan" }),
-    ).not.toBeInTheDocument();
-    const create = await screen.findByRole("button", {
-      name: "Create upgrade plan",
+      await screen.findByRole("heading", {
+        name: "Verified Upgrade Opportunities",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Active" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const candidates = screen.getByRole("table", {
+      name: "Candidate clusters requiring upgrade",
     });
-    await waitFor(() => expect(create).toBeEnabled());
+    await waitFor(() =>
+      expect(
+        within(candidates).getByText("New-dbs-demo-cluster"),
+      ).toBeInTheDocument(),
+    );
   });
 
-  it("retains the permission guard on the container planning entry point", async () => {
+  it("retains the permission guard on the row-level planning entry point", async () => {
     const previous = authIdentity.privileges;
     authIdentity.privileges = [];
     try {
@@ -250,43 +389,54 @@ describe("Upgrade workspace", () => {
         ),
       ).toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Create upgrade plan" }),
+        screen.getByRole("button", { name: "Create Plan" }),
       ).toBeDisabled();
     } finally {
       authIdentity.privileges = previous;
     }
   });
 
-  it("supports keyboard navigation between the four tabs", async () => {
+  it("supports keyboard navigation between Upgrade Centre and Maintenance Calendar", async () => {
     mount();
     fireEvent.keyDown(screen.getByRole("tab", { name: "Upgrade Centre" }), {
       key: "ArrowRight",
     });
     expect(
-      screen.getByRole("tab", { name: "System Utilities" }),
+      screen.getByRole("tab", { name: "Maintenance Calendar" }),
     ).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(
+      screen.getByRole("tab", { name: "Maintenance Calendar" }),
+      { key: "ArrowLeft" },
+    );
+    expect(screen.getByRole("tab", { name: "Upgrade Centre" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(
-      await screen.findByRole("heading", { name: "System utility upgrades" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("tab", { name: "System Utilities" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("tab", { name: "Patching" }),
+    ).not.toBeInTheDocument();
   });
 
   it("saves a scoped draft for operation review before submission", async () => {
     mount();
-    expect(
-      screen.queryByRole("button", { name: "Create plan" }),
-    ).not.toBeInTheDocument();
-    const create = await screen.findByRole("button", {
-      name: "Create upgrade plan",
-    });
-    await waitFor(() => expect(create).toBeEnabled());
+    const create = await screen.findByRole("button", { name: "Create Plan" });
     fireEvent.click(create);
-    const scope = await screen.findByRole("radio", { name: "Cluster version" });
+    expect(
+      await screen.findByRole("radio", { name: "Full Upgrade" }),
+    ).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Targeted Upgrade" }));
+    const scope = screen.getByRole("radio", {
+      name: "Control plane only",
+    });
     expect(scope).toBeChecked();
     expect(
-      screen.getByRole("radio", { name: "Node groups" }),
+      screen.getByRole("radio", { name: "Node Groups" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("radio", { name: "Managed add-ons" }),
+      screen.getByRole("radio", { name: "Managed Add-ons" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Save draft & review" }),
@@ -354,7 +504,7 @@ describe("Upgrade workspace", () => {
     expect(clusters.createScopedUpgradePlan).toHaveBeenCalledWith(
       "CLU-live",
       expect.objectContaining({
-        upgradeScope: "CLUSTER",
+        upgradeScope: "CONTROL_PLANE",
         targetVersion: "1.35",
         hopWindows: [
           {
@@ -378,6 +528,381 @@ describe("Upgrade workspace", () => {
     expect(
       await screen.findByText("Submitted for Platform Architect approval."),
     ).toBeInTheDocument();
+  });
+
+  it("requires an explicit health-gate continuation before the next full-platform stage", async () => {
+    const previousPrivileges = authIdentity.privileges;
+    const originalPlans = vi
+      .mocked(clusters.upgradePlans)
+      .getMockImplementation()!;
+    authIdentity.privileges = [
+      "cluster.upgrade.plan",
+      "cluster.approve",
+      "cluster.upgrade.execute",
+    ];
+    const gatedPlan = {
+      planId: "UPG-gate",
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      provider: "EKS",
+      kind: "CONTAINER",
+      currentVersion: "1.34",
+      targetVersion: "1.35",
+      strategy: "PROVIDER_MANAGED_ROLLING",
+      status: "EXECUTING",
+      scheduledFor: "2027-01-01T12:00:00Z",
+      changeReason: "Upgrade the full platform",
+      version: 3,
+      createdBy: "engineer-maker",
+      createdAt: "2026-11-11T10:00:00Z",
+      updatedBy: "engineer-maker",
+      updatedAt: "2026-11-11T11:00:00Z",
+      execution: {
+        phase: "AWAITING_CONTROL_PLANE_HEALTH",
+        providerStatus: "Successful",
+        hopIndex: 0,
+        operationIndex: 1,
+        results: [
+          {
+            kind: "CONTROL_PLANE",
+            name: "New-dbs-demo-cluster",
+            from: "1.34",
+            to: "1.35",
+            hopIndex: 0,
+            status: "SUCCEEDED",
+          },
+        ],
+        gate: {
+          afterStage: "CONTROL_PLANE",
+          nextStage: "DATA_PLANE",
+          status: "PENDING",
+          requiredAt: "2026-11-11T11:00:00Z",
+        },
+      },
+      planSpec: {
+        format: 1,
+        scope: "CLUSTER",
+        sourceVersion: "1.34",
+        finalVersion: "1.35",
+        nodeGroups: ["system"],
+        addonNames: [],
+        validation: "Validate platform health.",
+        steps: [
+          {
+            fromVersion: "1.34",
+            targetVersion: "1.35",
+            window: {
+              scheduledFor: "2027-01-01T12:00:00Z",
+              durationMinutes: 120,
+            },
+            operations: [
+              {
+                kind: "CONTROL_PLANE",
+                name: "New-dbs-demo-cluster",
+                from: "1.34",
+                to: "1.35",
+              },
+              {
+                kind: "NODEGROUP",
+                name: "system",
+                from: "1.34",
+                to: "1.35",
+              },
+            ],
+          },
+        ],
+      },
+    } as Awaited<ReturnType<typeof clusters.upgradePlan>>;
+    vi.mocked(clusters.upgradePlans).mockResolvedValue({
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      items: [gatedPlan],
+    });
+    vi.mocked(clusters.changeUpgradePlan).mockResolvedValueOnce(gatedPlan);
+    try {
+      mount();
+      fireEvent.click(screen.getByRole("tab", { name: "In Progress" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
+      const drawer = screen.getByRole("dialog", {
+        name: "Upgrade plan details",
+      });
+      const progress = within(drawer).getByRole("region", {
+        name: "Upgrade execution progress",
+      });
+      expect(
+        within(progress).getByRole("heading", { name: "Execution Progress" }),
+      ).toBeInTheDocument();
+      expect(within(progress).getByText("Control Plane")).toBeInTheDocument();
+      expect(
+        within(progress).getByText("Operator validation required"),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByText("Stage health gate required"),
+      ).toBeInTheDocument();
+      const pathTable = within(drawer).getByRole("table");
+      const nodeRow = within(pathTable)
+        .getByText("Managed node group")
+        .closest("tr");
+      expect(nodeRow).not.toBeNull();
+      expect(within(nodeRow!).getByText("Pending")).toBeInTheDocument();
+      expect(
+        within(nodeRow!).queryByText("Successful"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(drawer).queryByRole("button", { name: "Refresh execution" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        within(drawer).getByRole("button", {
+          name: "Validate health & continue",
+        }),
+      );
+      await waitFor(() =>
+        expect(clusters.changeUpgradePlan).toHaveBeenCalledWith(
+          "CLU-live",
+          "UPG-gate",
+          "continue",
+          3,
+          undefined,
+        ),
+      );
+    } finally {
+      authIdentity.privileges = previousPrivileges;
+      vi.mocked(clusters.upgradePlans).mockImplementation(originalPlans);
+    }
+  });
+
+  it("offers governed IaC reconciliation after successful provider validation", async () => {
+    const previousPrivileges = authIdentity.privileges;
+    const originalPlans = vi
+      .mocked(clusters.upgradePlans)
+      .getMockImplementation()!;
+    authIdentity.privileges = [
+      "cluster.upgrade.plan",
+      "cluster.upgrade.execute",
+    ];
+    const succeeded = {
+      planId: "UPG-success",
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      provider: "EKS",
+      kind: "CONTAINER",
+      currentVersion: "1.34",
+      targetVersion: "1.35",
+      strategy: "PROVIDER_MANAGED_ROLLING",
+      status: "SUCCEEDED",
+      scheduledFor: "2027-01-01T12:00:00Z",
+      changeReason: "Upgrade and reconcile IaC",
+      version: 6,
+      createdBy: "engineer-maker",
+      submittedBy: "engineer-maker",
+      approvedBy: "architect-reviewer",
+      createdAt: "2026-12-30T10:00:00Z",
+      updatedBy: "engineer-maker",
+      updatedAt: "2027-01-01T13:00:00Z",
+      execution: {
+        phase: "POST_VALIDATION",
+        providerStatus: "Successful",
+        postValidation: { status: "PASSED" },
+      },
+      planSpec: {
+        format: 1,
+        scope: "CLUSTER",
+        sourceVersion: "1.34",
+        finalVersion: "1.35",
+        nodeGroups: ["system"],
+        addonNames: [],
+        validation: "Validate platform health.",
+        steps: [
+          {
+            fromVersion: "1.34",
+            targetVersion: "1.35",
+            window: {
+              scheduledFor: "2027-01-01T12:00:00Z",
+              durationMinutes: 120,
+            },
+            operations: [
+              {
+                kind: "CONTROL_PLANE",
+                stage: "CONTROL_PLANE",
+                name: "demo",
+                from: "1.34",
+                to: "1.35",
+              },
+              {
+                kind: "NODEGROUP",
+                stage: "DATA_PLANE",
+                name: "system",
+                from: "1.34",
+                to: "1.35",
+              },
+            ],
+          },
+        ],
+      },
+    } as Awaited<ReturnType<typeof clusters.upgradePlan>>;
+    vi.mocked(clusters.upgradePlans).mockResolvedValue({
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      items: [succeeded],
+    });
+    vi.mocked(clusters.changeUpgradePlan).mockResolvedValueOnce({
+      ...succeeded,
+      version: 7,
+      execution: {
+        ...succeeded.execution,
+        iacReconciliation: {
+          status: "PLAN_RUNNING",
+          desiredVersionBefore: "1.34",
+          targetVersion: "1.35",
+        },
+      },
+    });
+    try {
+      mount();
+      fireEvent.click(screen.getByRole("tab", { name: "In Progress" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
+      const drawer = screen.getByRole("dialog", {
+        name: "Upgrade plan details",
+      });
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: "Reconcile IaC" }),
+      );
+      await waitFor(() =>
+        expect(clusters.changeUpgradePlan).toHaveBeenCalledWith(
+          "CLU-live",
+          "UPG-success",
+          "reconcile",
+          6,
+          undefined,
+        ),
+      );
+    } finally {
+      authIdentity.privileges = previousPrivileges;
+      vi.mocked(clusters.upgradePlans).mockImplementation(originalPlans);
+    }
+  });
+
+  it("requires two-step confirmation to start an approved plan inside its window", async () => {
+    const previousPrivileges = authIdentity.privileges;
+    const originalPlans = vi
+      .mocked(clusters.upgradePlans)
+      .getMockImplementation()!;
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2027-01-01T12:30:00Z"));
+    authIdentity.privileges = [
+      "cluster.upgrade.plan",
+      "cluster.upgrade.execute",
+    ];
+    const scheduled = {
+      planId: "UPG-ready",
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      provider: "EKS",
+      kind: "CONTAINER",
+      currentVersion: "1.34",
+      targetVersion: "1.35",
+      strategy: "PROVIDER_MANAGED_ROLLING",
+      status: "SCHEDULED",
+      scheduledFor: "2027-01-01T12:00:00Z",
+      changeReason: "Upgrade during the approved window",
+      version: 4,
+      createdBy: "engineer-maker",
+      submittedBy: "engineer-maker",
+      approvedBy: "architect-reviewer",
+      approvedAt: "2026-12-31T10:00:00Z",
+      createdAt: "2026-12-30T10:00:00Z",
+      updatedBy: "architect-reviewer",
+      updatedAt: "2026-12-31T10:00:00Z",
+      execution: {},
+      planSpec: {
+        format: 1,
+        scope: "CLUSTER",
+        sourceVersion: "1.34",
+        finalVersion: "1.35",
+        nodeGroups: ["system"],
+        addonNames: [],
+        validation: "Validate platform health.",
+        steps: [
+          {
+            fromVersion: "1.34",
+            targetVersion: "1.35",
+            window: {
+              scheduledFor: "2027-01-01T12:00:00Z",
+              durationMinutes: 120,
+            },
+            operations: [
+              {
+                kind: "CONTROL_PLANE",
+                stage: "CONTROL_PLANE",
+                name: "New-dbs-demo-cluster",
+                from: "1.34",
+                to: "1.35",
+              },
+              {
+                kind: "NODEGROUP",
+                stage: "DATA_PLANE",
+                name: "system",
+                from: "1.34",
+                to: "1.35",
+              },
+            ],
+          },
+        ],
+      },
+    } as Awaited<ReturnType<typeof clusters.upgradePlan>>;
+    vi.mocked(clusters.upgradePlans).mockResolvedValue({
+      clusterId: "CLU-live",
+      customerId: "CUS-live",
+      items: [scheduled],
+    });
+    vi.mocked(clusters.changeUpgradePlan).mockResolvedValueOnce({
+      ...scheduled,
+      status: "EXECUTING",
+      version: 5,
+      execution: {
+        phase: "CONTROL_PLANE:New-dbs-demo-cluster",
+        providerStatus: "InProgress",
+      },
+    });
+    try {
+      mount();
+      fireEvent.click(screen.getByRole("tab", { name: "Scheduled" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
+      const drawer = screen.getByRole("dialog", {
+        name: "Upgrade plan details",
+      });
+      expect(
+        within(drawer).getByText(/Approved execution window is open/),
+      ).toBeInTheDocument();
+      fireEvent.click(
+        within(drawer).getByRole("button", {
+          name: "Start approved upgrade",
+        }),
+      );
+      expect(clusters.changeUpgradePlan).not.toHaveBeenCalled();
+      expect(
+        within(drawer).getByText(/first approved stage: control plane/i),
+      ).toBeInTheDocument();
+      fireEvent.click(
+        within(drawer).getByRole("button", {
+          name: "Confirm start upgrade",
+        }),
+      );
+      await waitFor(() =>
+        expect(clusters.changeUpgradePlan).toHaveBeenCalledWith(
+          "CLU-live",
+          "UPG-ready",
+          "execute",
+          4,
+          undefined,
+        ),
+      );
+    } finally {
+      now.mockRestore();
+      authIdentity.privileges = previousPrivileges;
+      vi.mocked(clusters.upgradePlans).mockImplementation(originalPlans);
+    }
   });
 
   it.each(["cluster.approve", "cluster.upgrade.approve"])(
@@ -419,12 +944,9 @@ describe("Upgrade workspace", () => {
           (await screen.findAllByText(/Awaiting approval/)).length,
         ).toBeGreaterThan(0);
         expect(screen.queryByText("Not scheduled")).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole("tab", { name: /Plans & Approvals/ }));
+        fireEvent.click(screen.getByRole("tab", { name: "Awaiting Approval" }));
         fireEvent.click(
-          await screen.findByRole("button", { name: "Awaiting my review (1)" }),
-        );
-        fireEvent.click(
-          await screen.findByRole("button", { name: "Review plan" }),
+          await screen.findByRole("button", { name: "View Plan" }),
         );
         const drawer = screen.getByRole("dialog", {
           name: "Review upgrade plan",
@@ -523,7 +1045,7 @@ describe("Upgrade workspace", () => {
           target: { value: "UPG-submitted-handoff" },
         });
         fireEvent.click(
-          await screen.findByRole("button", { name: "View plan" }),
+          await screen.findByRole("button", { name: "View Plan" }),
         );
         const drawer = screen.getByRole("dialog", {
           name: "Upgrade plan details",
@@ -607,12 +1129,7 @@ describe("Upgrade workspace", () => {
       expect(
         await screen.findByText("1 maintenance request needs a new time"),
       ).toBeInTheDocument();
-      const fleet = screen.getByRole("table", {
-        name: "Upgrade plans across component types",
-      });
-      fireEvent.click(
-        within(fleet).getByRole("button", { name: "Review & reschedule" }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
       const drawer = screen.getByRole("dialog", {
         name: "Upgrade plan details",
       });
@@ -692,14 +1209,7 @@ describe("Upgrade workspace", () => {
     });
     try {
       mount();
-      const fleet = await screen.findByRole("table", {
-        name: "Upgrade plans across component types",
-      });
-      fireEvent.click(
-        await within(fleet).findByRole("button", {
-          name: "Review & reschedule",
-        }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
       const drawer = screen.getByRole("dialog", {
         name: "Upgrade plan details",
       });
@@ -739,14 +1249,7 @@ describe("Upgrade workspace", () => {
         }),
       );
       if (kind === "utilities") {
-        await screen.findByRole("heading", { name: "System utility upgrades" });
-        expect(
-          (
-            screen.getByLabelText(
-              "Utility maintenance start",
-            ) as HTMLInputElement
-          ).value,
-        ).toBe(key + "T09:00");
+        expect(push).toHaveBeenCalledWith(`/upgrades/utilities?date=${key}`);
       } else {
         const button = await screen.findByRole("button", {
           name: "Create upgrade plan",
@@ -793,6 +1296,14 @@ describe("Upgrade workspace", () => {
         currentVersion: "0.45.0",
         versions: ["0.46.0"],
         observedAt: "2026-11-07T10:00:00Z",
+        gitOps: {
+          status: "VERIFIED",
+          path: "applications/30-headlamp.yaml",
+          repositoryUrl: "https://github.com/customer-org/cluster-system.git",
+          branch: "main",
+          currentVersion: "0.45.0",
+          application: "navigan-dashboard",
+        },
       },
     } as Awaited<ReturnType<typeof clusters.createUtilityUpgradePlan>>;
     vi.mocked(clusters.createUtilityUpgradePlan).mockImplementationOnce(
@@ -805,8 +1316,10 @@ describe("Upgrade workspace", () => {
         return utilityPlan;
       },
     );
-    mount();
-    fireEvent.click(screen.getByRole("tab", { name: "System Utilities" }));
+    mount("utilities");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Plan upgrade" }),
+    );
     const targets = await screen.findByRole("combobox", {
       name: "Requested target version",
     });
@@ -818,9 +1331,7 @@ describe("Upgrade workspace", () => {
     fireEvent.change(screen.getByLabelText("Utility change reason"), {
       target: { value: "Upgrade dashboard chart" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create utility upgrade plan" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     await waitFor(() =>
       expect(clusters.createUtilityUpgradePlan).toHaveBeenCalledWith(
         "CLU-live",
@@ -834,13 +1345,173 @@ describe("Upgrade workspace", () => {
     expect(
       await screen.findByRole("dialog", { name: "Upgrade plan details" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Repository checked when drafted/),
+    ).toHaveTextContent("applications/30-headlamp.yaml");
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
     );
     expect(
-      screen.getByRole("tab", { name: "System Utilities" }),
-    ).toHaveAttribute("aria-selected", "true");
+      screen.getByRole("button", { name: "Installed utilities" }),
+    ).toHaveAttribute("aria-current", "page");
     vi.mocked(clusters.upgradePlans).mockImplementation(originalPlans);
+  });
+
+  it("shows up to date instead of an empty target selector after a verified release check", async () => {
+    const original = vi
+      .mocked(clusters.utilityUpgradeOptions)
+      .getMockImplementation()!;
+    try {
+      mount("utilities");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Plan upgrade" }),
+      );
+      await screen.findByRole("combobox", { name: "Requested target version" });
+      vi.mocked(clusters.utilityUpgradeOptions).mockResolvedValue({
+        utilityCode: "headlamp",
+        label: "Headlamp",
+        chart: "headlamp",
+        currentVersion: "0.45.0",
+        versions: [],
+        observedAt: new Date().toISOString(),
+        blockReason: "Up to date — no action needed.",
+        releaseStatus: "UP_TO_DATE",
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Refresh utilities" }),
+      );
+      expect(
+        await screen.findByRole("option", {
+          name: "Up to date — no action needed",
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+      expect(
+        screen.queryByLabelText("Enter target version manually"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(
+        await screen.findByText("Up to date — no action needed"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Plan upgrade" }),
+      ).not.toBeInTheDocument();
+      expect(clusters.createUtilityUpgradePlan).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(clusters.utilityUpgradeOptions).mockImplementation(original);
+    }
+  });
+
+  it("requires manual chart versions to be verified in the official catalogue", async () => {
+    mount("utilities");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Plan upgrade" }),
+    );
+    await screen.findByRole("combobox", { name: "Requested target version" });
+    fireEvent.click(screen.getByLabelText("Enter target version manually"));
+    const input = screen.getByRole("textbox", {
+      name: "Requested target version",
+    });
+    fireEvent.change(input, { target: { value: "99.99.99" } });
+    fireEvent.change(screen.getByLabelText("Utility change reason"), {
+      target: { value: "Reviewed chart upgrade" },
+    });
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    expect(
+      screen.getByText(/This target version has not been verified/),
+    ).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "0.46.0" } });
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+    expect(clusters.createUtilityUpgradePlan).not.toHaveBeenCalled();
+  });
+
+  it("cancels a utility draft without saving and clears unsaved inputs", async () => {
+    mount("utilities");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Plan upgrade" }),
+    );
+    const reason = await screen.findByLabelText("Utility change reason");
+    fireEvent.change(reason, { target: { value: "Unsaved utility change" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      await screen.findByRole("heading", { name: "Installed utilities" }),
+    ).toBeInTheDocument();
+    expect(clusters.createUtilityUpgradePlan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Plan upgrade" }));
+    expect(await screen.findByLabelText("Utility change reason")).toHaveValue(
+      "",
+    );
+  });
+
+  it("opens the dedicated utility inventory and searchable catalogue without advertising installation", async () => {
+    mount("utilities");
+    expect(
+      await screen.findByRole("heading", { name: "Installed utilities" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Unverified")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("tab", { name: "Upgrade Centre" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Browse catalogue" }));
+    expect(
+      screen.getByRole("heading", { name: "Utility catalogue" }),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Search utility catalogue"), {
+      target: { value: "Falco" },
+    });
+    fireEvent.click(screen.getByText("Falco").closest("button")!);
+    expect(
+      within(
+        screen.getByRole("complementary", { name: "Utility details" }),
+      ).getByRole("heading", { name: "Falco" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /New utility registration and installation are not enabled/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Plan upgrade" })).toBeDisabled();
+    expect(clusters.createUtilityUpgradePlan).not.toHaveBeenCalled();
+  });
+
+  it("keeps utility planning unavailable without its dedicated permission", async () => {
+    const previous = authIdentity.privileges;
+    authIdentity.privileges = ["cluster.approve"];
+    try {
+      mount("utilities");
+      expect(
+        await screen.findByRole("button", { name: "Plan upgrade" }),
+      ).toBeDisabled();
+      expect(
+        screen.getByText(/Upgrade planning permission is required/),
+      ).toBeInTheDocument();
+      expect(clusters.createUtilityUpgradePlan).not.toHaveBeenCalled();
+    } finally {
+      authIdentity.privileges = previous;
+    }
+  });
+
+  it("shows failed inventory as unavailable rather than a zero utility total", async () => {
+    const original = vi
+      .mocked(clusters.platformComponents)
+      .getMockImplementation()!;
+    vi.mocked(clusters.platformComponents).mockRejectedValue(
+      new Error("Inventory unavailable"),
+    );
+    try {
+      mount("utilities");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Utility inventory could not be loaded",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Plan upgrade" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText("Utilities tracked").parentElement,
+      ).toHaveTextContent("—");
+    } finally {
+      vi.mocked(clusters.platformComponents).mockImplementation(original);
+    }
   });
 
   it("keeps maintenance separate from plans and exposes both calendar views", async () => {
@@ -901,7 +1572,7 @@ it.each([
     });
     try {
       mount();
-      fireEvent.click(await screen.findByRole("button", { name: "View plan" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
       const drawer = screen.getByRole("dialog", {
         name:
           status === "SUBMITTED"
@@ -979,11 +1650,8 @@ it("allows an authorized Platform Architect to approve their own submitted plan"
   });
   try {
     mount();
-    fireEvent.click(screen.getByRole("tab", { name: "Plans & Approvals" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Awaiting my review (1)" }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Review plan" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Awaiting Approval" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View Plan" }));
     const drawer = screen.getByRole("dialog", { name: "Review upgrade plan" });
     expect(
       within(drawer).getByText(

@@ -18,6 +18,12 @@ Navigan is an existing API-based container management platform. Preserve approve
 - Verify DEV/PROD separately when relevant; do not assume sync. Historical release commands are evidence, not authorization to repeat cloud operations. Never deploy or modify production resources without explicit approval. Preserve rollback and post-deployment checks.
 - For source access tasks, consult `docs/context-continuity/docs/NAVIGAN_SOURCE_ACCESS_UI_STATUS.md` and later relevant evidence. Respect historical holds or exclusions until superseded by verified decisions and user authorization.
 
+## Continue work and give a clear handoff
+
+- Once the user authorizes a scope, continue through implementation, fixes, testing, and verification. Carry out each known, available, authorized next step without waiting for another instruction. Reuse approval already given for the same action and scope. Ask only when a new decision, confirmation, or approval is required.
+- Any change to Navigan's architecture or design requires the user's explicit approval before implementation, even when the broader task is already authorized.
+- If blocked, continue independent work. State the exact blocker, who can clear it, and the next action. If the user must act, provide the exact command or decision, the expected result, and what resumes afterward.
+
 ## Checkpoint maintenance
 
 After substantive work, update the stable state and active-task records with all changes since the previous verified checkpoint, source commits, evidence, acceptance, limitations, approvals and precise next action. Link to detailed dated handoffs and update existing daily checkpoint/start prompt as appropriate. Preserve historical records; treat superseded current-state labels as historical. Do not claim publication or rollout without evidence. Never record credentials, bearer tokens, presigned URLs or sensitive customer details in public documentation. Follow the agreed review and publication process for documentation updates.

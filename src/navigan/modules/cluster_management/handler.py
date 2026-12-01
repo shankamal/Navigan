@@ -80,9 +80,11 @@ def body_of(event):
     return value
 
 
-def query_of(event):
+def query_of(event, *, allow_utility=False):
     raw = dict(event.get("queryStringParameters") or {})
     allowed = {"page", "pageSize", "status", "environmentId", "customerId", "platform", "search"}
+    if allow_utility:
+        allowed.add("utility")
     if set(raw) - allowed:
         raise ApiError(400, "INVALID_QUERY", "Unknown query parameter.")
     try:
@@ -362,7 +364,7 @@ def execute(event, principal, correlation):
         and len(parts) == 4
         and parts[1] == "upgrade-plans"
         and re.fullmatch(r"UPG-[a-f0-9]{32}", parts[2] or "")
-        and parts[3] in {"submit", "approve", "reject", "cancel", "execute", "refresh", "reschedule"}
+        and parts[3] in {"submit", "approve", "reject", "cancel", "execute", "refresh", "continue", "reschedule", "reconcile", "refresh-reconciliation", "apply-reconciliation"}
     )
     create_upgrade_plan = method == "POST" and upgrade_plans
     read_actions = {
@@ -514,7 +516,7 @@ def execute(event, principal, correlation):
                 elif action == "upgrade-options":
                     value = ScopedEksUpgradePlans(repo, access, correlation).options(identifier)
                 elif action == "utility-upgrade-options":
-                    value = UtilityUpgradePlans(repo, access, correlation).options(identifier, query_of(event).get("utility", "").lower())
+                    value = UtilityUpgradePlans(repo, access, correlation).options(identifier, query_of(event, allow_utility=True).get("utility", "").lower())
                 elif upgrade_plans:
                     value = ScopedEksUpgradePlans(repo, access, correlation).list(identifier)
                     value["items"].extend(UtilityUpgradePlans(repo, access, correlation).list(identifier)["items"])
@@ -670,7 +672,7 @@ def execute(event, principal, correlation):
             status = 201
         elif upgrade_plan_action:
             value = plan_service(repo, access, correlation, identifier, parts[2]).change(identifier, parts[2], parts[3], body)
-            status = 202 if parts[3] in {"execute", "refresh"} else 200
+            status = 202 if parts[3] in {"execute", "refresh", "continue", "retry", "reconcile", "refresh-reconciliation", "apply-reconciliation"} else 200
         else:
             if body.get("storageAction") or body.get("storagePlanSha256"):
                 access.require("cluster.apply")

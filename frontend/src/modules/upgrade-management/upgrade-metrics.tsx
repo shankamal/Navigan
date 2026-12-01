@@ -1,3 +1,4 @@
+import { chartColors } from "@/shared/components/chart-palette";
 import type { EksUpgradePlan } from "@/modules/cluster-management/model";
 import { scheduleOverdue, useScheduleClock } from "./schedule-state";
 type Slice = { label: string; count: number; color: string };
@@ -5,14 +6,24 @@ export function Doughnut({
   slices,
   total,
   label,
+  centerValue,
+  showLegend = true,
 }: {
   slices: Slice[];
   total: number;
   label: string;
+  centerValue?: string;
+  showLegend?: boolean;
 }) {
   let offset = 0;
   return (
-    <div className="upgrade-doughnut-layout">
+    <div
+      className={
+        showLegend
+          ? "upgrade-doughnut-layout"
+          : "upgrade-doughnut-layout upgrade-doughnut-no-legend"
+      }
+    >
       <div className="upgrade-doughnut">
         <svg
           viewBox="0 0 120 120"
@@ -24,7 +35,7 @@ export function Doughnut({
             cy="60"
             r="46"
             fill="none"
-            stroke="#e6ebf0"
+            stroke={chartColors.track}
             strokeWidth="13"
           />
           {slices
@@ -51,19 +62,21 @@ export function Doughnut({
             })}
         </svg>
         <div className="upgrade-doughnut-total">
-          <strong>{total}</strong>
+          <strong>{centerValue ?? total}</strong>
           <span>{label}</span>
         </div>
       </div>
-      <ul className="upgrade-doughnut-legend">
-        {slices.map((s) => (
-          <li key={s.label}>
-            <i style={{ background: s.color }} />
-            <span>{s.label}</span>
-            <strong>{s.count}</strong>
-          </li>
-        ))}
-      </ul>
+      {showLegend && (
+        <ul className="upgrade-doughnut-legend">
+          {slices.map((s) => (
+            <li key={s.label}>
+              <i style={{ background: s.color }} />
+              <span>{s.label}</span>
+              <strong>{s.count}</strong>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -92,34 +105,38 @@ export function UpgradeMetrics({
     valid = active.filter((p) => !scheduleOverdue(p, now)),
     overdue = active.length - valid.length;
   const readiness = [
-    { label: "Ready", count: ready, color: "#347535" },
-    { label: "Blocked", count: blocked, color: "#b14c45" },
-    { label: "Review required", count: review, color: "#c58b22" },
-    { label: "Evidence unavailable", count: unknown, color: "#8795a5" },
+    { label: "Ready", count: ready, color: chartColors.ready },
+    { label: "Blocked", count: blocked, color: chartColors.blocked },
+    { label: "Review required", count: review, color: chartColors.pending },
+    {
+      label: "Evidence unavailable",
+      count: unknown,
+      color: chartColors.unknown,
+    },
   ];
   const stages = [
     {
       label: "Draft",
       count: valid.filter((p) => p.status === "DRAFT").length,
-      color: "#73889b",
+      color: chartColors.draft,
     },
     {
       label: "Awaiting approval",
       count: valid.filter((p) => p.status === "SUBMITTED").length,
-      color: "#c58b22",
+      color: chartColors.pending,
     },
     {
       label: "Approved / scheduled",
       count: valid.filter((p) => ["APPROVED", "SCHEDULED"].includes(p.status))
         .length,
-      color: "#347535",
+      color: chartColors.ready,
     },
     {
       label: "Executing",
       count: valid.filter((p) => p.status === "EXECUTING").length,
-      color: "#426fa1",
+      color: chartColors.running,
     },
-    { label: "Overdue / inactive", count: overdue, color: "#b14c45" },
+    { label: "Overdue / inactive", count: overdue, color: chartColors.blocked },
   ];
   return (
     <div

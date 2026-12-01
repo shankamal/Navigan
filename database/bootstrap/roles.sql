@@ -101,3 +101,7 @@ GRANT SELECT,INSERT ON migration_management.artifact_workspaces,
 GRANT SELECT,INSERT,UPDATE ON migration_management.workspace_collection_jobs TO navigan_api;
 GRANT UPDATE ON migration_management.artifact_workspaces,
  migration_management.workspace_artifacts TO navigan_api;
+
+-- Runtime validation foundation. No target Kubernetes permissions granted.
+GRANT SELECT,INSERT,UPDATE ON migration_management.validation_plans,
+ migration_management.validation_jobs TO navigan_api;
