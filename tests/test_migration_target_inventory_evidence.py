@@ -92,7 +92,12 @@ def test_target_assessment_saves_discovered_kinds_with_partial_coverage(monkeypa
         "target_configuration": {"clusterId": "CLU-fixture", "clusterName": "target"},
     }
     repo.get_assessment.return_value = {"assessment": {"assessmentVersion": 1}}
-    cluster.get.return_value = {"customer_id": "CUS-fixture", "cluster_name": "target", "status": "ACTIVE"}
+    cluster.get.return_value = {
+        "customer_id": "CUS-fixture",
+        "cluster_name": "target",
+        "platform": "EKS",
+        "status": "ACTIVE",
+    }
     cluster.runtime_inventory.return_value = {
         "status": "READY", "resources": [],
         "metrics": {"apiVersion:batch/v1": 1, "apiKind:batch/v1:CronJob": 1},
@@ -132,7 +137,12 @@ def test_target_assessment_evaluates_shared_ebs_storage_from_connector_inventory
     }
     repo.get_assessment.return_value = {"assessment": {"assessmentVersion": 1, "findings": []}}
     repo.get_source_inventory.return_value = {"inventory": {"resources": [claim]}}
-    cluster.get.return_value = {"customer_id": "CUS-fixture", "cluster_name": "target", "status": "ACTIVE"}
+    cluster.get.return_value = {
+        "customer_id": "CUS-fixture",
+        "cluster_name": "target",
+        "platform": "EKS",
+        "status": "ACTIVE",
+    }
     inventory = [{"kind": "StorageClass", "name": "gp2"}, {"kind": "CSIDriver", "name": manifest["provisioner"]}]
     if class_present:
         inventory.append({
