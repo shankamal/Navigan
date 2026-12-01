@@ -292,6 +292,12 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   fireEvent.click(
     screen.getByRole("checkbox", { name: "Migrate payments/payment-api" }),
   );
+  expect(
+    screen.queryByLabelText("Persistent data strategy"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByText(/Persistent data migration is handled outside Navigan/),
+  ).toBeVisible();
   fireEvent.click(
     screen.getByRole("button", { name: "Save & continue to files" }),
   );
@@ -327,6 +333,7 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
     expect.objectContaining({
       version: 8,
       planningDraft: expect.objectContaining({
+        dataStrategy: "DATA_MIGRATION_HANDLED_SEPARATELY",
         storageMappings: [
           {
             namespace: "payments",

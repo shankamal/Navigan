@@ -98,9 +98,6 @@ export function SourceMigrationWorkspace({
   const [deploymentSources] = useState<MigrationDeploymentSource[]>(
     saved?.deploymentSources ?? [],
   );
-  const [dataStrategy, setDataStrategy] = useState<
-    MigrationPlanningDraft["dataStrategy"]
-  >(saved?.dataStrategy ?? "UNDECIDED");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -274,7 +271,7 @@ export function SourceMigrationWorkspace({
               (p) => p.namespace === m.namespace && p.name === m.sourceClaim,
             ),
           ) ?? [],
-        dataStrategy: pvcs.length ? dataStrategy : "NO_PERSISTENT_DATA",
+        dataStrategy: "DATA_MIGRATION_HANDLED_SEPARATELY",
         notes: saved?.notes ?? "",
       };
       const result = await migrations.update(migration.migrationId, {
@@ -715,33 +712,10 @@ export function SourceMigrationWorkspace({
               )}
 
               {pvcs.length > 0 && (
-                <div className={styles.field}>
-                  <span>
-                    <label htmlFor="migration-data-strategy">
-                      Persistent data strategy
-                    </label>
-                    <HelpTip label="Persistent data strategy">
-                      PVC selection records storage requirements; it does not
-                      transfer persistent data.
-                    </HelpTip>
-                  </span>
-                  <select
-                    id="migration-data-strategy"
-                    value={dataStrategy}
-                    disabled={busy || !canEdit}
-                    onChange={(e) => {
-                      setDataStrategy(e.target.value as typeof dataStrategy);
-                      markDirty();
-                    }}
-                  >
-                    <option value="UNDECIDED">Choose during planning</option>
-                    <option value="DATA_MIGRATION_HANDLED_SEPARATELY">
-                      Data migration handled separately
-                    </option>
-                    <option value="BACKUP_RESTORE">Backup and restore</option>
-                    <option value="REPLICATION">Replication</option>
-                  </select>
-                </div>
+                <p>
+                  Persistent data migration is handled outside Navigan. Review
+                  PVC mappings for target storage compatibility.
+                </p>
               )}
             </section>
           </div>
@@ -1125,12 +1099,7 @@ export function SourceMigrationWorkspace({
             </li>
             <li>Rendered deployment package validation: pending</li>
             <li>Adapted deployment package and validation: pending</li>
-            <li>
-              Persistent data strategy:{" "}
-              {pvcs.length
-                ? dataStrategy.replaceAll("_", " ").toLowerCase()
-                : "no selected PVCs"}
-            </li>
+            <li>Persistent data migration is handled outside Navigan.</li>
           </ul>
           <p className={styles.warning}>
             Review is available. Migration approval requires analyzed artifacts,

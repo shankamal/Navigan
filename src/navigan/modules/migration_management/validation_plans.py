@@ -12,10 +12,9 @@ from pydantic import Field, ValidationError
 from navigan.shared.errors import ApiError
 from .artifact_workspace import canonical, read, storage_configuration, storage_prefix, s3_client
 from .discovery_coverage import _freshness
-from .models import Model
+from .models import EXTERNAL_DATA_STRATEGY, Model
 from .repository import json_text
 from .validation_contracts import ValidationPlan, Digest
-from .validation_scope import data_strategy_conflict
 from .validation_preparation import PreparationError, read_pinned_json, MAX_JSON
 from .validation_integration import build_admission_plan, inspect_plain_export
 from .validation_results import read_job_evidence
@@ -108,10 +107,6 @@ def current_context(service, migration, workspace_id):
     blockers = ['TRUSTED_EXPORT_AND_RENDER_REQUIRED', 'AUTHORIZED_TARGET_EXECUTOR_REQUIRED']
     if not artifacts or any(a.get('status') not in {'COLLECTED','EXCLUDED_FROM_REPLAY'} or not a.get('storage') for a in artifacts):
         blockers.append('ARTIFACT_COLLECTION_INCOMPLETE')
-    if draft.get('dataStrategy') not in {'DATA_MIGRATION_HANDLED_SEPARATELY','NO_PERSISTENT_DATA'}:
-        blockers.append('WORKLOAD_ONLY_DATA_STRATEGY_REQUIRED')
-    if data_strategy_conflict(resources, draft.get('dataStrategy')):
-        blockers.append('PERSISTENT_DATA_STRATEGY_CONFLICT')
     if any(r.get('treatment') not in {'MIGRATE','RECREATE'} for r in resources):
         blockers.append('RESOURCE_TREATMENT_REVIEW_REQUIRED')
     return dict(
@@ -122,7 +117,7 @@ def current_context(service, migration, workspace_id):
         targetConfigurationDigest=digest(migration['target_configuration']),
         scopeDigest=digest(draft), workspaceId=workspace_id,
         workspaceArtifactDigest=digest(sorted(pins,key=lambda a: str(a['artifactId']))),
-        dataStrategy=draft.get('dataStrategy','UNDECIDED'),
+        dataStrategy=EXTERNAL_DATA_STRATEGY,
         resourceCount=len(resources), preparationBlockers=blockers,
     )
 
@@ -297,8 +292,7 @@ def create(service, identifier, body):
     plan_id = 'VAL-' + uuid.uuid4().hex
     plan = None
     if (admission_target(context) and package
-            and not {'PERSISTENT_DATA_STRATEGY_CONFLICT', 'WORKLOAD_ONLY_DATA_STRATEGY_REQUIRED',
-                     'RESOURCE_TREATMENT_REVIEW_REQUIRED'} & set(context['preparationBlockers'])):
+            and 'RESOURCE_TREATMENT_REVIEW_REQUIRED' not in context['preparationBlockers']):
         now = datetime.now(timezone.utc)
         try:
             plan, task_inputs = build_admission_plan(

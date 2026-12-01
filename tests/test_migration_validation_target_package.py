@@ -60,6 +60,21 @@ def test_full_candidate_pipeline_and_private_payload_boundary():
     assert 'documents' not in report and 'publicationPlan' not in report
 
 
+def test_prepare_target_package_accepts_digest_bound_legacy_data_strategy():
+    args = inputs()
+    args['planning_draft']['dataStrategy'] = 'NO_PERSISTENT_DATA'
+    args['context']['scopeDigest'] = digest(args['planning_draft'])
+
+    result = prepare_target_package(**args)
+
+    assert result['package']['binding']['scopeDigest'] == args['context']['scopeDigest']
+    assert result['package']['binding']['dataStrategy'] == 'DATA_MIGRATION_HANDLED_SEPARATELY'
+
+    args['planning_draft']['dataStrategy'] = 'REPLICATION'
+    with pytest.raises(PreparationError, match='PREPARATION_SCOPE_BINDING_MISMATCH'):
+        prepare_target_package(**args)
+
+
 def test_exact_target_and_registry_observation_do_not_authorize_execution():
     args=inputs(); before=prepare_target_package(**args); package=before['package']; report=before['report']
     doc=package['documents'][0]; key=dict(apiVersion=doc['apiVersion'],kind=doc['kind'],namespace='apps',name='app')

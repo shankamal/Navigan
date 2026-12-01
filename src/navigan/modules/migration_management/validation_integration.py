@@ -1,4 +1,5 @@
 """Connect verified artifact inputs and core checks without enabling live execution."""
+from .models import EXTERNAL_DATA_STRATEGY
 from .validation_preparation import verify_export,load_bundle,prepare_admission_documents,require,digest
 from .validation_core import KubernetesCoreChecks
 from .validation_preparation import validate_admission_document
@@ -99,10 +100,11 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
     Only `report` is intended for future public serialization. `package`
     contains private manifests and storage pins and must remain server-side.
     """
+    # The scope digest still binds the exact saved draft, including legacy strategies.
     require(isinstance(planning_draft, dict) and digest(planning_draft) == context.get('scopeDigest')
             and planning_draft.get('inventoryDigest') == context.get('sourceInventoryDigest')
             and planning_draft.get('assessmentVersion') == context.get('assessmentVersion')
-            and planning_draft.get('dataStrategy') == context.get('dataStrategy')
+            and context.get('dataStrategy') in {EXTERNAL_DATA_STRATEGY, planning_draft.get('dataStrategy')}
             and planning_draft.get('workflow') == 'SOURCE_FIRST'
             and planning_draft.get('mode') == 'SELECTED_WORKLOADS', 'PREPARATION_SCOPE_BINDING_MISMATCH')
     planned = planning_draft.get('resources')

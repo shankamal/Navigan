@@ -11,7 +11,6 @@ export type ReadinessIssueType =
   | "MISSING_INVENTORY"
   | "NOT_SELECTED"
   | "COVERAGE_UNKNOWN"
-  | "DATA_STRATEGY_REQUIRED"
   | "PVC_OWNERSHIP_UNVERIFIED"
   | "STORAGE_MAPPING_REQUIRED"
   | "STORAGE_MAPPING_REVIEW"
@@ -31,8 +30,6 @@ export interface ScopeReadiness {
 export function evaluateScopeReadiness(
   graph: MigrationGraph,
   selection: ReadinessSelection[],
-  dataStrategy: string,
-  persistentDataPresent: boolean,
   unverifiedPvcOwnership = 0,
   storageClaims: { namespace: string | null; name: string }[] = [],
   storageMappings: {
@@ -107,24 +104,10 @@ export function evaluateScopeReadiness(
   for (const finding of compatibilityFindings) {
     issues.push({ type: "STORAGE_COMPATIBILITY", detail: finding.detail });
   }
-  if (storageClaims.length && dataStrategy === "NO_PERSISTENT_DATA") {
-    issues.push({
-      type: "DATA_STRATEGY_REQUIRED",
-      detail:
-        "No persistent data was selected, but persistent volume claims are inventoried in migration scope.",
-    });
-  }
   if (unverifiedPvcOwnership > 0) {
     issues.push({
       type: "PVC_OWNERSHIP_UNVERIFIED",
       detail: `${unverifiedPvcOwnership} PVC ownership relationship(s) need explicit source evidence before storage readiness can be established.`,
-    });
-  }
-  if (persistentDataPresent && dataStrategy === "UNDECIDED") {
-    issues.push({
-      type: "DATA_STRATEGY_REQUIRED",
-      detail:
-        "Persistent storage is inventoried; select and validate a data migration strategy.",
     });
   }
   return {
