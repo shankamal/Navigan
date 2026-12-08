@@ -36,7 +36,7 @@ def collector_source_sha():
     return hashlib.sha256(b''.join(str(p.relative_to(ROOT)).encode()+b'\0'+p.read_bytes()+b'\0' for p in files)).hexdigest()
 
 
-def verify_layout_ready(session,parent,*,expected_collector_sha=None):
+def verify_layout_ready(session,parent,*,expected_collector_sha=None,expected_lambda_packages=None):
     """Read-only gate: never enable new workspace paths before their writers."""
     def require(condition,message):
         if not condition:raise RuntimeError(message)
@@ -51,13 +51,21 @@ def verify_layout_ready(session,parent,*,expected_collector_sha=None):
                 {v['ParameterKey']:v['ParameterValue'] for v in stack.get('Parameters',[])})
     output,_=companion('-workspace-repositories');worker=output['WorkerName']
     require(worker==parent+'-workspace-repositories','Unexpected repository collector')
+    if expected_lambda_packages is not None:
+        require(parent=='navigan-custmanagement-cfnstk' and set(expected_lambda_packages)=={api,worker},
+                'Unexpected PROD Lambda baseline targets')
     configs=[]
     for name in (api,worker):
         response=lam.get_function(FunctionName=name);config=response['Configuration']
         require(config['FunctionArn'].startswith(f'arn:aws:lambda:{REGION}:{ACCOUNT}:function:{parent}-'),'Unexpected Lambda identity')
         with urllib.request.urlopen(response['Code']['Location'],timeout=60) as stream:raw=stream.read()
         require(base64.b64encode(hashlib.sha256(raw).digest()).decode()==config['CodeSha256'],'Lambda checksum mismatch')
-        verify_package(raw);configs.append(config)
+        if expected_lambda_packages is None:
+            verify_package(raw)
+        else:
+            require((config['RevisionId'],config['CodeSha256'])==expected_lambda_packages[name]
+                    and config.get('LastUpdateStatus')=='Successful', 'PROD Lambda changed since transition preparation')
+        configs.append(config)
     env=configs[0]['Environment']['Variables']
     require(all(configs[1]['Environment']['Variables'].get(k)==env.get(k) for k in ('DB_NAME','DB_PROXY_HOST','DB_SECRET_ARN','MIGRATION_WORKSPACE_BUCKET')),'Repository bindings differ from API')
     require(all(sorted(configs[1].get('VpcConfig',{}).get(k,[]))==sorted(configs[0].get('VpcConfig',{}).get(k,[]))
@@ -123,13 +131,17 @@ def runtime_settings(config):
     return {key: env[key] for key in ["DB_NAME", *required, *optional] if env.get(key)}
 
 
-def verify_package(content):
-    """Use the deployed API ZIP only when its collector implementation is current."""
+def verify_package(content, *, baseline=None):
+    """Check the collector modules against the checkout or a verified live API ZIP."""
     with zipfile.ZipFile(io.BytesIO(content)) as package:
         for name in ["workspace_worker.py", "workspace_collection.py", "repository_collector.py",
                      "artifact_workspace.py", "source_authentication.py", "deployment_sources.py",
                      "artifact_recovery.py", "workspace_export.py", "workspace_reuse.py", "image_worker.py"]:
             member = "navigan/modules/migration_management/" + name
+            if baseline is not None:
+                if member not in baseline.namelist() or member not in package.namelist() or package.read(member) != baseline.read(member):
+                    raise SystemExit("Live repository collector code differs from the live Migration API baseline")
+                continue
             source = ROOT / "src" / member
             if member not in package.namelist() or not source.is_file() or package.read(member) != source.read_bytes():
                 raise SystemExit("Migration API collector code differs from checkout; redeploy its migration-only package first")

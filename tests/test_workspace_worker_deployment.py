@@ -79,6 +79,24 @@ def test_stale_deployed_worker_package_is_rejected():
         module.verify_package(content.getvalue())
 
 
+def test_repository_baseline_checks_the_live_api_modules(monkeypatch, tmp_path):
+    names = [path.name for path in (ROOT / "src/navigan/modules/migration_management").glob("*.py")]
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+
+    def build(changed=False):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as package:
+            for name in names:
+                package.writestr("navigan/modules/migration_management/" + name,
+                                 "changed" if changed and name == "repository_collector.py" else "baseline")
+        return buffer.getvalue()
+
+    with zipfile.ZipFile(io.BytesIO(build())) as baseline:
+        module.verify_package(build(), baseline=baseline)
+        with pytest.raises(SystemExit, match="differs from the live Migration API baseline"):
+            module.verify_package(build(changed=True), baseline=baseline)
+
+
 def layout_gate_fixture(monkeypatch,change=None):
     import base64
     import hashlib
@@ -130,6 +148,29 @@ def test_layout_gate_reads_only_and_accepts_consistent_upgraded_collectors(monke
     sdk,parent,clients=layout_gate_fixture(monkeypatch)
     module.verify_layout_ready(sdk,parent)
     assert all(call[0].startswith(('get_','describe_')) for client in clients.values() for call in client.method_calls)
+
+
+@pytest.mark.parametrize("change", [None, "checksum", "revision", "image"])
+def test_layout_gate_requires_reviewed_live_baseline_and_new_image(monkeypatch, change):
+    sdk, parent, clients = layout_gate_fixture(monkeypatch, "old-image" if change == "image" else None)
+    client = clients["lambda"]
+    configs = {}
+    for name in (parent + "-MigrationFunction-demo", parent + "-workspace-repositories"):
+        config = client.get_function(FunctionName=name)["Configuration"]
+        config["RevisionId"] = name + "-revision"
+        configs[name] = (config["RevisionId"], config["CodeSha256"])
+    worker = parent + "-workspace-repositories"
+    if change == "checksum":
+        configs[worker] = (configs[worker][0], "different-package")
+    if change == "revision":
+        configs[worker] = ("different-revision", configs[worker][1])
+    monkeypatch.setattr(module, "verify_package", lambda _: pytest.fail("Compared baseline with candidate checkout"))
+    options = {"expected_collector_sha": module.collector_source_sha(), "expected_lambda_packages": configs}
+    if change:
+        with pytest.raises(RuntimeError, match="Rebuild/deploy" if change == "image" else "changed since transition preparation"):
+            module.verify_layout_ready(sdk, parent, **options)
+    else:
+        module.verify_layout_ready(sdk, parent, **options)
 
 
 def test_layout_gate_accepts_additive_api_policy_without_modifying_existing_policy(monkeypatch):

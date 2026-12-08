@@ -72,12 +72,17 @@ def require(condition, message):
     storage.require(condition, message)
 
 
-def verify_layout_ready(session, *, expected_collector_sha=None):
-    spec=importlib.util.spec_from_file_location('workspace_layout_gate',ROOT/'scripts/deploy-workspace-workers-dev.py')
-    workers=importlib.util.module_from_spec(spec);spec.loader.exec_module(workers)
-    workers.verify_layout_ready(
-        session, PARENT,
-        expected_collector_sha=expected_collector_sha
+def workspace_workers():
+    spec = importlib.util.spec_from_file_location("workspace_layout_gate", ROOT / "scripts/deploy-workspace-workers-dev.py")
+    workers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(workers)
+    return workers
+
+
+def verify_layout_ready(session, *, expected_collector_sha=None, expected_lambda_packages=None):
+    workspace_workers().verify_layout_ready(
+        session, PARENT, expected_collector_sha=expected_collector_sha,
+        expected_lambda_packages=expected_lambda_packages,
     )
 
 
@@ -356,6 +361,65 @@ def stamp(stack):
     return str(stack.get("LastUpdatedTime") or stack["CreationTime"])
 
 
+def repository_schedule(session):
+    stack = PARENT + "-workspace-repositories"
+    detail = session.client("cloudformation").describe_stack_resource(
+        StackName=stack, LogicalResourceId="Poll",
+    )["StackResourceDetail"]
+    state = session.client("events").describe_rule(Name=detail["PhysicalResourceId"])["State"]
+    require(state in {"ENABLED", "DISABLED"}, "Unexpected PROD repository collector schedule state")
+    return state
+
+
+def checkout_revision():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def prepare_collector_transition(session, original, package):
+    workers = workspace_workers()
+    workers.verify_package(package.read_bytes())
+    name = PARENT + "-workspace-repositories"
+    response = session.client("lambda").get_function(FunctionName=name)
+    config = response["Configuration"]
+    require(config["FunctionArn"] == f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"
+            and config.get("LastUpdateStatus") == "Successful", "Unexpected or unstable PROD repository collector")
+    with urllib.request.urlopen(response["Code"]["Location"], timeout=60) as stream:
+        raw = stream.read()
+    require(base64.b64encode(hashlib.sha256(raw).digest()).decode() == config["CodeSha256"],
+            "Live repository collector package checksum mismatch")
+    with zipfile.ZipFile(original) as baseline:
+        workers.verify_package(raw, baseline=baseline)
+    return {"sourceRevision": checkout_revision(), "imageSourceSha": workers.collector_source_sha(),
+            "repositoryRevision": config["RevisionId"], "repositoryCodeSha256": config["CodeSha256"],
+            "repositorySchedule": repository_schedule(session)}
+
+
+def verify_transition_checkout(transition):
+    check_checkout()
+    require(checkout_revision() == transition["sourceRevision"], "Checkout differs from reviewed transition")
+    require(workspace_workers().collector_source_sha() == transition["imageSourceSha"],
+            "Collector source differs from reviewed transition")
+
+
+def verify_collector_transition(session, path):
+    plan = json.loads(path.read_text())
+    require(plan.get("format") == 1 and plan.get("account") == ACCOUNT and plan.get("region") == REGION
+            and plan.get("workspaceLayoutVersion") == "2" and plan.get("collectorTransition"),
+            "Expected reviewed PROD layout v2 collector transition plan")
+    transition = plan["collectorTransition"]
+    verify_transition_checkout(transition)
+    verify_layout_ready(session)
+    client = session.client("lambda")
+    for name in (plan["function"], PARENT + "-workspace-repositories"):
+        config = client.get_function_configuration(FunctionName=name)
+        require(config["CodeSha256"] == plan["newCodeSha256"] and config.get("LastUpdateStatus") == "Successful",
+                "Migration API and repository collector must both run the reviewed package")
+        require(config["Environment"]["Variables"].get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2",
+                "Migration API and repository collector must both use layout v2")
+    require(repository_schedule(session) == transition["repositorySchedule"], "PROD repository schedule differs from review")
+    print("PROD collector transition verified. Authenticated workflow smoke tests remain required.")
+
+
 
 # Reviewed API-only package pair; existing Layout v2 writers are unchanged.
 REVIEWED_LAYOUT2_PACKAGES = {
@@ -414,7 +478,20 @@ def execute(session, path):
     require(current["FunctionArn"].startswith(f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{PARENT}-"), "Unexpected Lambda target")
     require(current["RevisionId"] == plan["revision"] and current["CodeSha256"] == plan["originalCodeSha256"], "Production API changed since preparation")
     root_changes, _ = inspect_plan(cfn, plan["changeSet"])
-    if plan.get('workspaceLayoutVersion') == '2':
+    transition = plan.get("collectorTransition")
+    if transition is not None:
+        require(plan.get("workspaceLayoutVersion") == "2" and
+                current.get("Environment", {}).get("Variables", {}).get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2",
+                "Collector transition requires existing layout v2")
+        verify_transition_checkout(transition)
+        require(repository_schedule(session) == transition["repositorySchedule"],
+                "PROD repository schedule changed since transition preparation")
+        verify_reviewed_artifact(session, cfn, plan, root_changes)
+        verify_layout_ready(session, expected_collector_sha=transition["imageSourceSha"], expected_lambda_packages={
+            plan["function"]: (plan["revision"], plan["originalCodeSha256"]),
+            PARENT + "-workspace-repositories": (transition["repositoryRevision"], transition["repositoryCodeSha256"]),
+        })
+    elif plan.get('workspaceLayoutVersion') == '2':
         reviewed_sha = reviewed_collector_sha(plan, current)
         if reviewed_sha:
             check_checkout()
@@ -445,20 +522,29 @@ def main():
     parser.add_argument("--profile", default="navigan")
     parser.add_argument("--workspace-layout-version",choices=("1","2"),help="Stage code with 1; activate 2 only after both collectors and storage permissions are upgraded")
     parser.add_argument("--admission-target-id", help="Registered CLU ID covered by the reviewed PROD validator release")
+    parser.add_argument("--collector-transition", action="store_true", help="Pin live collector baselines during layout v2 preparation")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--execute", type=Path, metavar="PLAN")
+    mode.add_argument("--verify-collector-transition", type=Path, metavar="PLAN")
     args = parser.parse_args()
-    if args.admission_target_id and (args.execute or not re.fullmatch(r"CLU-[a-f0-9]{32}", args.admission_target_id)):
+    if args.admission_target_id and (args.execute or args.verify_collector_transition or not re.fullmatch(r"CLU-[a-f0-9]{32}", args.admission_target_id)):
         parser.error("--admission-target-id requires a registered CLU ID during release preparation")
+    if args.collector_transition and (not args.prepare or args.workspace_layout_version is not None or args.admission_target_id):
+        parser.error("--collector-transition requires --prepare with the existing layout and admission settings")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
     if args.execute:
         execute(session, args.execute)
+        return 0
+    if args.verify_collector_transition:
+        verify_collector_transition(session, args.verify_collector_transition)
         return 0
     check_checkout()
     settings = storage.preflight(session)
     workspace = storage.verify_storage(session, "artifact-workspace")
     parent, config, api, reference, routes, env, root, child = runtime(session, settings)
+    if args.collector_transition:
+        require(env.get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2", "Collector transition requires existing layout v2")
     if args.workspace_layout_version is not None:
         if args.workspace_layout_version == "2":
             verify_layout_ready(session)
@@ -492,6 +578,7 @@ def main():
         shutil.copyfileobj(response, stream)
     require(base64.b64encode(hashlib.sha256(original.read_bytes()).digest()).decode() == config["CodeSha256"], "Downloaded original package checksum mismatch")
     package = package_api(original, directory)
+    transition = prepare_collector_transition(session, original, package) if args.collector_transition else None
     code, _ = upload(session, workspace, directory, "migration-api.zip", package.read_bytes())
     updated_child = child_template(child, config, api, reference, routes, env, workspace, code, policy)
     _, child_url = upload(session, workspace, directory, "migration-template.json", json.dumps(updated_child).encode())
@@ -516,6 +603,8 @@ def main():
             "workspaceLayoutVersion":env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')}
     if args.admission_target_id:
         plan["admissionTargetId"] = args.admission_target_id
+    if transition is not None:
+        plan["collectorTransition"] = transition
     path = directory / "release-plan.json"
     path.write_text(json.dumps(plan, indent=2))
     print("Scoped API change set validated; not executed. Release plan: " + str(path))
