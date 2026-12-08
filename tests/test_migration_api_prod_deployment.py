@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 import zipfile
 
 import pytest
@@ -402,3 +403,79 @@ def test_reviewed_existing_layout_release(
     assert release.reviewed_collector_sha(plan, current) == (
         expected if allowed else None
     )
+
+
+def collector_transition_plan(tmp_path):
+    plan = {
+        "format": 1, "account": release.ACCOUNT, "region": release.REGION,
+        "changeSet": f"arn:aws:cloudformation:{release.REGION}:{release.ACCOUNT}:changeSet/prod/id",
+        "parentStamp": "before", "function": release.PARENT + "-api", "revision": "old-api",
+        "originalCodeSha256": "baseline-api", "newCodeSha256": "new-package",
+        "workspaceLayoutVersion": "2", "workspaceBucket": "workspace",
+        "collectorTransition": {
+            "sourceRevision": "commit", "imageSourceSha": "a" * 64,
+            "repositoryRevision": "old-worker", "repositoryCodeSha256": "baseline-worker",
+            "repositorySchedule": "ENABLED",
+        },
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    return path, plan
+
+
+@pytest.mark.parametrize("failure", [None, "checkout", "schedule", "artifact", "gate"])
+def test_collector_transition_checks_run_before_api_execution(monkeypatch, tmp_path, failure):
+    path, plan = collector_transition_plan(tmp_path)
+    layout = {"MIGRATION_WORKSPACE_LAYOUT_VERSION": "2", "DB_NAME": "navigan",
+              "MIGRATION_SOURCE_FIRST_ENABLED": "true", "MIGRATION_WORKSPACE_BUCKET": "workspace"}
+    current = {"FunctionArn": f"arn:aws:lambda:{release.REGION}:{release.ACCOUNT}:function:{plan['function']}",
+               "RevisionId": "old-api", "CodeSha256": "baseline-api", "Environment": {"Variables": layout}}
+    updated = {**current, "CodeSha256": "new-package", "LastUpdateStatus": "Successful"}
+    cfn = Mock()
+    cfn.describe_stacks.return_value = {"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "LastUpdatedTime": "before"}]}
+    clients = {"sts": SimpleNamespace(get_caller_identity=lambda: {"Account": release.ACCOUNT}),
+               "cloudformation": cfn, "lambda": SimpleNamespace(get_function_configuration=Mock(side_effect=[current, updated]))}
+    session = SimpleNamespace(client=clients.__getitem__)
+    monkeypatch.setattr(release, "inspect_plan", lambda *args: (["root"], []))
+    monkeypatch.setattr(release, "repository_schedule", lambda s: "DISABLED" if failure == "schedule" else "ENABLED")
+    checks = {}
+    for key, name in (("checkout", "verify_transition_checkout"), ("artifact", "verify_reviewed_artifact"), ("gate", "verify_layout_ready")):
+        checks[key] = Mock(side_effect=RuntimeError(key) if failure == key else None)
+        monkeypatch.setattr(release, name, checks[key])
+
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            release.execute(session, path)
+        cfn.execute_change_set.assert_not_called()
+    else:
+        release.execute(session, path)
+        checks["artifact"].assert_called_once_with(session, cfn, plan, ["root"])
+        checks["gate"].assert_called_once_with(session, expected_collector_sha="a" * 64, expected_lambda_packages={
+            plan["function"]: ("old-api", "baseline-api"),
+            release.PARENT + "-workspace-repositories": ("old-worker", "baseline-worker"),
+        })
+        cfn.execute_change_set.assert_called_once_with(ChangeSetName=plan["changeSet"])
+
+
+@pytest.mark.parametrize("worker_sha,schedule,expected_error", [
+    ("new-package", "ENABLED", None),
+    ("baseline-worker", "ENABLED", "reviewed package"),
+    ("new-package", "DISABLED", "schedule differs"),
+])
+def test_collector_transition_postcheck_requires_both_packages_and_preserved_schedule(
+        monkeypatch, tmp_path, worker_sha, schedule, expected_error):
+    path, plan = collector_transition_plan(tmp_path)
+    monkeypatch.setattr(release, "verify_transition_checkout", Mock())
+    monkeypatch.setattr(release, "verify_layout_ready", Mock())
+    monkeypatch.setattr(release, "repository_schedule", lambda s: schedule)
+
+    def configuration(FunctionName):
+        return {"CodeSha256": "new-package" if FunctionName == plan["function"] else worker_sha,
+                "LastUpdateStatus": "Successful", "Environment": {"Variables": {"MIGRATION_WORKSPACE_LAYOUT_VERSION": "2"}}}
+
+    session = SimpleNamespace(client=lambda name: SimpleNamespace(get_function_configuration=configuration))
+    if expected_error:
+        with pytest.raises(RuntimeError, match=expected_error):
+            release.verify_collector_transition(session, path)
+    else:
+        release.verify_collector_transition(session, path)
