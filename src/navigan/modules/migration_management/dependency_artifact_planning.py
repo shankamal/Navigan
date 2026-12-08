@@ -93,7 +93,8 @@ def namespace_review_candidate(artifact, mapping):
             and mapping['namespace'] not in {'kube-system','kube-public','kube-node-lease'}
             and raw.get('namespace') is None
             and all(raw.get(f) == mapping.get(f) for f in ('apiVersion','kind','name'))
-            and artifact.get('dependencyFileNamespaceReviewable') is True
+            and (artifact.get('dependencyFileNamespaceReviewable') is True
+                 or re.fullmatch(r'[a-f0-9]{40}', artifact.get('dependencyDocumentBlob') or ''))
             and _source_key(artifact) is not None
             and all(artifact.get(f) == mapping.get(f) for f in SOURCE_FIELDS[:3]))
 
@@ -211,3 +212,92 @@ def dependency_definitions(report, namespaces):
         links = sorted({w for identity in identities for w in references[identity]})
         result.append((dict(zip(SOURCE_FIELDS, source)), [dict(zip(FIELDS, w)) for w in links]))
     return result
+
+
+def document_identity(doc):
+    metadata = doc.get('metadata') if isinstance(doc, dict) else None
+    if not isinstance(metadata, dict):
+        return None
+    key = (doc.get('apiVersion'), doc.get('kind'), metadata.get('namespace'), metadata.get('name'))
+    if not all(isinstance(key[i], str) and key[i] for i in (0, 1, 3)):
+        return None
+    if key[2] is not None and not (isinstance(key[2], str) and key[2]):
+        return None
+    return key
+
+
+def selectable_dependency_documents(docs):
+    """Find unambiguous supported document identities in a fully inspected file."""
+    if not 0 < len(docs) <= 100:
+        return set()
+    keys = [document_identity(doc) for doc in docs if doc is not None]
+    if None in keys or len(set(keys)) != len(keys):
+        return set()
+    return {key for key in keys if key[0] == 'v1' and key[1] in DEPENDENCIES}
+
+
+def selected_document_key(source):
+    selector = source.get('selectedDocument')
+    if not isinstance(selector, dict) or set(selector) != set(FIELDS):
+        return None
+    key = document_identity({'apiVersion': selector['apiVersion'], 'kind': selector['kind'],
+                             'metadata': selector})
+    blob = source.get('gitBlob')
+    if (key is None or key[0] != 'v1' or key[1] not in DEPENDENCIES
+            or not isinstance(blob, str) or not re.fullmatch(r'[a-f0-9]{40}', blob)):
+        return None
+    return key
+
+
+def selected_dependency_definitions(report, namespaces, planned_resources):
+    """Enroll individually pinned dependencies referenced by selected workloads."""
+    if report.get('analysisCurrent') is not True:
+        return []
+    selected = {tuple(row.get(k) for k in FIELDS) for row in planned_resources
+                if row.get('treatment') in {'MIGRATE', 'RECREATE'}}
+    files = defaultdict(list)
+    for repo in report.get('repositories', []):
+        if repo.get('status') != 'ANALYZED':
+            continue
+        for artifact in repo.get('artifacts', []):
+            pin = _source_key(artifact)
+            if pin and pin[:2] == (repo.get('repository'), repo.get('commit')):
+                files[pin].append(artifact)
+
+    confirmations = (report.get('configuration') or {}).get('confirmations', [])
+    result = {}
+    for row in report.get('workloads', []):
+        workload = _identity(row.get('workload') or {})
+        if not workload or workload not in selected or workload[2] not in namespaces:
+            continue
+        for dep in row.get('dependencies', []):
+            key = ('v1', dep.get('kind'), dep.get('namespace'), dep.get('name'))
+            candidates = dep.get('sourceCandidates', [])
+            if (dep.get('status') != 'CAPTURED' or key not in selected or key[2] != workload[2]
+                    or key[1] not in DEPENDENCIES or len(candidates) != 1):
+                continue
+            pin = _source_key(candidates[0])
+            if pin is None:
+                continue
+            matching = [a for a in files.get(pin, [])
+                        if all((a.get('resource') or {}).get(FIELDS[i]) == key[i] for i in (0, 1, 3))
+                        and (a.get('resource') or {}).get('namespace') in {None, key[2]}]
+            if len(matching) != 1 or not matching[0].get('dependencyDocumentBlob'):
+                continue
+            artifact = matching[0]
+            raw_namespace = artifact['resource'].get('namespace')
+            if raw_namespace is None:
+                decisions = [c for c in confirmations if all(c.get(f) == v for f,v in zip(SOURCE_FIELDS[:3], pin[:3]))
+                             and all(c.get(FIELDS[i]) == key[i] for i in (0, 1, 3))]
+                if (len(decisions) != 1 or decisions[0].get('namespace') != key[2]
+                        or not namespace_review_candidate(artifact, decisions[0])):
+                    continue
+            raw_key = (key[0], key[1], raw_namespace, key[3])
+            source = {**dict(zip(SOURCE_FIELDS, pin)), 'gitBlob': artifact['dependencyDocumentBlob'],
+                      'selectedDocument': dict(zip(FIELDS, raw_key))}
+            if selected_document_key(source) is None:
+                continue
+            identity = (*pin, source['gitBlob'], raw_key)
+            result.setdefault(identity, (source, set()))[1].add(workload)
+    return [(source, [dict(zip(FIELDS, w)) for w in sorted(workloads)])
+            for source, workloads in result.values()]

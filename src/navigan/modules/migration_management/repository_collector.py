@@ -35,6 +35,12 @@ def collect(source, token=None, fetch=get_json):
     chosen=[e for p,e in entries.items() if e.get('type')!='tree' and (p==path or (bundle_directory and (parent=='.' or p.startswith(parent+'/'))))]
     if len(chosen)>50 or sum(e.get('size',0) for e in chosen)>5_000_000:
         raise CollectionError('REPOSITORY_BUNDLE_LIMIT')
+    selected = 'selectedDocument' in source
+    if selected:
+        from .dependency_artifact_planning import selected_document_key
+        key = selected_document_key(source)
+        if key is None or source.get('format') != 'MANIFESTS' or bundle_directory:
+            raise CollectionError('INVALID_DOCUMENT_SELECTION')
     files=[];total=0
     for entry in sorted(chosen,key=lambda e:e['path']):
         if time.monotonic()>deadline:
@@ -53,6 +59,21 @@ def collect(source, token=None, fetch=get_json):
             raise CollectionError('REPOSITORY_BUNDLE_LIMIT')
         if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=sha or len(raw)!=entry.get('size'):
             raise CollectionError('REPOSITORY_INTEGRITY_FAILED')
+        if selected:
+            from .dependency_artifact_planning import document_identity
+            from .validation_preparation import parse_manifest_bytes, PreparationError
+            if sha != source['gitBlob']:
+                raise CollectionError('DOCUMENT_BLOB_CHANGED')
+            try:
+                matches = [doc for doc in parse_manifest_bytes(raw) if document_identity(doc) == key]
+            except PreparationError as error:
+                raise CollectionError('MANIFEST_PARSE_FAILED') from error
+            if len(matches) != 1:
+                raise CollectionError('DOCUMENT_SELECTION_MISMATCH')
+            return dict(schemaVersion=2, format='REPOSITORY_FILE_BUNDLE', repository=repo, commit=commit,
+                        entrypoint=path, gitBlob=sha, selectedDocument=source['selectedDocument'], document=matches[0],
+                        validation=dict(integrity='VERIFIED', deploymentRevision='NOT_VERIFIED',
+                                        dependencies='REVIEW_REQUIRED', targetReady=False))
         files.append(dict(path=entry['path'],gitBlob=sha,sha256=hashlib.sha256(raw).hexdigest(),contentBase64=base64.b64encode(raw).decode()))
     return dict(schemaVersion=1,format='REPOSITORY_FILE_BUNDLE',repository=repo,commit=commit,entrypoint=path,files=files,
                 validation=dict(integrity='VERIFIED',deploymentRevision='NOT_VERIFIED',dependencies='REVIEW_REQUIRED',targetReady=False))
