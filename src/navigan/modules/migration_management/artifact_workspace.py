@@ -86,7 +86,7 @@ def artifact_folder(manifest, kind):
             'RECOVERY':'definitions/recovered/', 'REVIEW':'reviews/'}[kind]
 
 
-def plan_artifacts(report, namespaces):
+def plan_artifacts(report, namespaces, *, planned_resources=()):
     artifacts = {}
     def add(kind, source, status, workload, **extra):
         key = 'ART-' + hashlib.sha256(canonical({'kind':kind, 'source':source})).hexdigest()
@@ -131,6 +131,13 @@ def plan_artifacts(report, namespaces):
             continue
         for workload in workloads:
             add('REPOSITORY_DEFINITION', source, 'PENDING_COLLECTION', workload)
+    from .dependency_artifact_planning import SOURCE_FIELDS, selected_dependency_definitions
+    whole_files = {tuple(a['source'].get(k) for k in SOURCE_FIELDS)
+                   for a in artifacts.values() if a['kind'] == 'REPOSITORY_DEFINITION'}
+    for source, workloads in selected_dependency_definitions(report, namespaces, planned_resources):
+        if tuple(source[k] for k in SOURCE_FIELDS) not in whole_files:
+            for workload in workloads:
+                add('REPOSITORY_DEFINITION', source, 'PENDING_COLLECTION', workload)
     return list(artifacts.values())
 
 
@@ -189,7 +196,8 @@ def create(service, identifier, body, client=None):
     report = build_report(migration,inventory,source)
     if not report.get('analysisCurrent'):
         raise ApiError(409, 'SOURCE_CHECK_REQUIRED', 'Run Recheck sources against the current inventory before updating the workspace index.')
-    planned = plan_artifacts(report, body['namespaces'])
+    planned = plan_artifacts(report, body['namespaces'],
+                             planned_resources=(migration.get('planning_draft') or {}).get('resources', []))
     fingerprint = hashlib.sha256(canonical(planned)).hexdigest()
     previous = service.repo.list_artifact_workspaces(identifier, migration['customer_id'])
     configured_layout = os.getenv('MIGRATION_WORKSPACE_LAYOUT_VERSION', '1')

@@ -155,15 +155,41 @@ class StrictYaml(yaml.SafeLoader):
         return result
 
 
+def parse_manifest_bytes(raw):
+    try:
+        docs = [d for d in yaml.load_all(raw.decode("utf-8"), Loader=StrictYaml) if d is not None]
+        require(0 < len(docs) <= 100 and all(isinstance(d, dict) for d in docs), "MANIFEST_DOCUMENT_INVALID")
+        # Reject YAML-native date, bytes, sets and nonfinite numbers.
+        json.dumps(docs, allow_nan=False)
+        return docs
+    except PreparationError:
+        raise
+    except Exception:
+        raise PreparationError("MANIFEST_PARSE_FAILED") from None
+
+
 def load_bundle(bundle, artifact):
     """Parse one exact plain-manifest entry point from a collected Git bundle."""
     source = artifact.get("source") or {}
     require(artifact.get("kind") == "REPOSITORY_DEFINITION" and artifact.get("status") == "COLLECTED"
             and artifact.get("contentFormat") == "REPOSITORY_FILE_BUNDLE"
             and source.get("format") == "MANIFESTS", "RENDERING_REQUIRED")
-    require(bundle.get("schemaVersion") == 1 and bundle.get("format") == "REPOSITORY_FILE_BUNDLE"
+    require(bundle.get("format") == "REPOSITORY_FILE_BUNDLE"
             and bundle.get("repository") == source.get("repository") and bundle.get("commit") == source.get("commit")
             and bundle.get("entrypoint") == source.get("filePath"), "BUNDLE_PROVENANCE_MISMATCH")
+    if "selectedDocument" in source:
+        from .dependency_artifact_planning import document_identity, selected_document_key
+        key = selected_document_key(source)
+        document = bundle.get("document")
+        # The collector verifies the original Git blob before projecting it.
+        # The reader authenticates the persisted bundle via the workspace S3 pin.
+        require(bundle.get("schemaVersion") == 2 and key is not None
+                and bundle.get("gitBlob") == source.get("gitBlob")
+                and bundle.get("selectedDocument") == source["selectedDocument"]
+                and document_identity(document) == key and "files" not in bundle,
+                "BUNDLE_DOCUMENT_SELECTION_MISMATCH")
+        return [document]
+    require(bundle.get("schemaVersion") == 1, "BUNDLE_PROVENANCE_MISMATCH")
     files = bundle.get("files")
     require(isinstance(files, list) and len(files) == 1 and files[0].get("path") == source.get("filePath"), "BUNDLE_ENTRYPOINT_MISMATCH")
     file = files[0]
@@ -174,12 +200,7 @@ def load_bundle(bundle, artifact):
         require(0 < len(raw) <= MAX_YAML and hashlib.sha256(raw).hexdigest() == file.get("sha256")
                 and hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() == file.get("gitBlob"),
                 "BUNDLE_FILE_INTEGRITY_FAILED")
-        docs = [d for d in yaml.load_all(raw.decode("utf-8"), Loader=StrictYaml) if d is not None]
-        require(0 < len(docs) <= 100 and all(isinstance(d, dict) for d in docs), "MANIFEST_DOCUMENT_INVALID")
-        # Reject YAML-native date, bytes, sets and nonfinite numbers rather than
-        # silently changing the Kubernetes JSON representation.
-        json.dumps(docs, allow_nan=False)
-        return docs
+        return parse_manifest_bytes(raw)
     except PreparationError:
         raise
     except Exception:

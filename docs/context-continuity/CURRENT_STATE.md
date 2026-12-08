@@ -1,6 +1,13 @@
 # Navigan current state
 
-## Batch 2 local checkpoint
+## 8 December 2026 migration checkpoint
+
+- Batch 2 merged to main in PR #37 at `7dea5621`. PROD rollout evidence shows the refreshed image collector passed workspace layout v2 checks, the Migration API deployed, and frontend task revision 94 passed health and login checks.
+- RetailFlow reached 13 of 22 verified source definitions on draft `VAL-6a8a5b00e3064ebe8ad23e979d63fb2a` with export `EXP-dba8cf944aba44d898cb2527ae46dfd4`. A confirmed `retailflow-settings` ConfigMap was collected in a fresh workspace. Open items are three ConfigMaps, the API ServiceAccount, two PVCs, four out-of-scope documents, and three target prerequisites.
+- Mixed-manifest dependency collection was approved for development. The candidate adds a scope-bound selection pinned to a Git file and blob. The repository collector verifies the blob and persists only the selected document. Validation reads that document using the existing workspace object pin. Legacy whole-file bundles remain supported.
+- The isolated candidate checks cover a ServiceAccount alongside RBAC, a ConfigMap alongside a Secret, selection scope, and pin or identity mismatch. Full WSL regression testing and release review are pending. Update the repository collector and Migration API together before using the new path. Live private EKS validation remains separate.
+
+## Earlier Batch 2 local checkpoint
 
 - WSL worktree `~/Navigan-batch02-main`, branch `feature/migration-batch02`, based on `2f531e8`.
 - Recovered export revision handling and namespace ambiguity reporting. Added stale-evidence guidance, export handoff and input styling, and offline reporting for verified controller-managed claim bindings.

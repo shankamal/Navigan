@@ -2,9 +2,9 @@
 
 ## Current action
 
-Continue Batch 2 from the verified local source-preparation checkpoint. Use the saved per-resource findings to distinguish missing definitions, namespace confirmation, and controller-managed PVC binding work. Keep the approved execution gates in place.
+Validate the mixed-manifest dependency collection candidate against the full repository in WSL. Keep the current RetailFlow 13/22 draft as the baseline. Use the existing release approval process for both the repository collector and Migration API. After rollout, rerun source checks, confirm the API ServiceAccount from `rbac.yaml`, refresh the workspace index, collect the selected definition, and create a new source validation draft.
 
-Verify the quota observation increment in WSL and finish the remaining quota, scheduling, and CSI/PVC evidence. The admission database migration, grants, and original validator image smoke passed. Prepare the established PROD release steps for the private ECS worker, migration API and frontend. Verify worker network access, scoped EKS identity, the target's dry-run policy and database grants before enabling admission. Check persisted results against all 22 selected resources in the UI.
+The missing ConfigMaps still need source provenance. The two PVCs need controller-binding verification. The four out-of-scope definitions and three target prerequisites still need review. Keep the approved target execution gates in place.
 
 ## Migration sequence
 
