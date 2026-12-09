@@ -2,7 +2,7 @@
 
 ## Current action
 
-Obtain approval to publish `fix/migration-review-target-storage` and open its PR for the reviewed storage-mapping flow. PR #43's earlier API-only rollout is complete. The new candidate changes the Migration API and frontend. Review CI, then obtain separate merge and release approvals using the existing release procedures.
+Obtain approval to publish `fix/migration-storage-review-api-only-release` and open the release-helper PR for the exact reviewed PR #44 API ZIP pair and existing live collector fingerprint. PR #44 is merged and its API-only plan is staged at `/var/tmp/navigan-prod-migration-api-6p_l0n6l/release-plan.json`. After the checksum entry merges, verify the checkout and use that saved plan only after explicit API execution approval. Prepare the frontend from the verified release source after API rollout verification, then obtain its separate execution approval.
 
 After rollout verification, select `dbs-sims-clus2`, propose the observed destination StorageClass for each of the two RetailFlow PVCs, assess target compatibility, and confirm each supported mapping. Reuse `EXP-4ab270c55a9e4c2e8ca91246aa0adf73` in a fresh offline validation draft with the six reviewed image destinations and both `data` claim bindings at ordinal 0. Verify the offline snapshot and its two controller-managed claims. Retain `VAL-4a74033f7fc147cba2042d1c4fcba4ee` as the storage-review blocker checkpoint. Review the four split documents' scope disposition and the remaining target prerequisites separately from preview creation.
 
