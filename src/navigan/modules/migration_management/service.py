@@ -78,15 +78,26 @@ class Service:
         self.access.require_customer(source["customer_id"], source["created_by"])
         if source["version"] != body["version"]:
             raise ApiError(409, "CONCURRENT_UPDATE", "Reload deployment sources before saving.")
-        artifacts = [a for r in (source.get("delivery_configuration") or {}).get("deploymentAnalysis", {}).get("repositories", []) for a in r.get("artifacts", [])]
         from .dependency_artifact_planning import DEPENDENCIES, validate_dependency_confirmations
         from .deployment_sources import config_digest
         delivery = source.get("delivery_configuration") or {}
-        validate_dependency_confirmations(body["configuration"], delivery.get("deploymentDiscovery") or {},
-                                          delivery.get("deploymentAnalysis") or {},
-                                          configuration_digest=config_digest(body["configuration"]))
-        for mapping in body["configuration"].get("confirmations", []):
-            if mapping.get("kind") not in DEPENDENCIES and not any(all(mapping[k] == a.get(k) for k in ("repository", "commit", "filePath")) for a in artifacts):
+        previous_configuration = delivery.get("deploymentDiscovery") or {}
+        analysis = delivery.get("deploymentAnalysis") or {}
+        configuration = body["configuration"]
+        validate_dependency_confirmations(
+            configuration, previous_configuration, analysis, configuration_digest=config_digest(configuration)
+        )
+        artifacts = {
+            (artifact.get("repository"), artifact.get("commit"), artifact.get("filePath"))
+            for repository in analysis.get("repositories", [])
+            for artifact in repository.get("artifacts", [])
+        }
+        previous_confirmations = previous_configuration.get("confirmations", [])
+        for mapping in configuration.get("confirmations", []):
+            # The report and collection still require the exact analyzed Git pin.
+            if mapping.get("kind") in DEPENDENCIES or mapping in previous_confirmations:
+                continue
+            if (mapping["repository"], mapping["commit"], mapping["filePath"]) not in artifacts:
                 raise ApiError(400, "DEPLOYMENT_SOURCE_NOT_ANALYZED", "Confirm a deployment artifact returned by source analysis.")
         from .source_authentication import configure
         previous = (source.get("delivery_configuration") or {}).get("deploymentAuthentication", {})

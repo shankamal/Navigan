@@ -1,5 +1,12 @@
 # Navigan current state
 
+## 9 December 2026 RetailFlow source checkpoint
+
+- PR #40 merged at `29eef5ac0f2b9105d88ee059af872b5eb8f733de`. The PROD release transcript shows a completed image collector rollout at 1/1, the Migration API update, the repository collector update with its schedule enabled, and successful workspace layout v2 verification.
+- Authenticated draft `VAL-182b838d5f71499abed04c11e150d81a` reached the package completeness check. Export `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` showed 14/22 verified definitions, with three ConfigMaps and two PVCs missing. Target namespace preparation and two Secrets appeared as separate prerequisites.
+- RetailFlow PR #1 merged at `6656190e0814c733339ae0035c2e4499a71313e9`. The three recovered ConfigMaps in `kubernetes/migration-source/` were reviewed after their last-applied definitions matched the live source identity and content. The new files use the explicit `retailflow` namespace. Navigan source analysis displayed the new revision and marked the workload mappings as candidates.
+- The shared confirmation save rejected old workload mappings that the UI retained when saving a new mapping. Both button paths reproduced `DEPLOYMENT_SOURCE_NOT_ANALYZED` in regression tests. The candidate accepts unchanged saved mappings while requiring new or edited workload mappings to reference analyzed artifacts. Matching a current workload still requires the exact Git pin, and new dependency confirmations still pass the existing dependency checks. Regression review passed 1,216 tests with one integration test deselected. WSL review and release approvals remain pending.
+
 ## 8 December 2026 migration checkpoint
 
 - Batch 2 merged to main in PR #37 at `7dea5621`. PROD rollout evidence shows the refreshed image collector passed workspace layout v2 checks, the Migration API deployed, and frontend task revision 94 passed health and login checks.
@@ -12,7 +19,7 @@
 
 - PR #39 merged at `05f76dfc9411b0d73ee2ef9c34437b47bab9e4cd`. PROD verified the image collector rollout at 1/1, the Migration API and repository collector packages, and the enabled repository schedule. The authenticated RetailFlow smoke test collected the API ServiceAccount from `kubernetes/base/rbac.yaml` and advanced source coverage to 14/22.
 - Draft `VAL-aea0934255e0493890d0c2177a81c739` retained 14/22 using export `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` but reported `TARGET_REGISTERED_INVENTORY_CHANGED`. PROD diagnosis confirmed the same active connector and a newer current revision observed after draft creation. The original revision available to the preview could not be reconstructed from the latest-only runtime inventory.
-- The approved targeted candidate reuses the captured inventory during offline draft creation if a newer, fresh report from the same connector advances an incomplete target assessment. It pins the rendered and stored contexts to that captured snapshot. Submit, approve, and execute retain their strict checks. Local verification passed 1,213 migration and release tests with one integration test deselected. Publishing, PROD rollout, and verification of both StatefulSet PVC bindings remain pending.
+- The approved targeted candidate reuses the captured inventory during offline draft creation if a newer, fresh report from the same connector advances an incomplete target assessment. It pins the rendered and stored contexts to that captured snapshot. Submit, approve, and execute retain their strict checks. Local verification passed 1,213 migration and release tests with one integration test deselected. The 9 December checkpoint records the subsequent merge and rollout. Verification of both StatefulSet PVC bindings remains pending.
 
 ## Earlier Batch 2 local checkpoint
 

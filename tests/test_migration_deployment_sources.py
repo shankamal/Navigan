@@ -374,6 +374,58 @@ def test_confirmations_must_reference_inspected_artifacts(monkeypatch):
     repo.save_deployment_configuration.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["workload", "dependency", "edited_old_mapping"])
+def test_confirmation_after_repository_revision_changes(monkeypatch, mode):
+    service, repo, migration, source = service_context(monkeypatch)
+    first_resource = {**IDENTITY, "name": "worker"}
+    artifact_pin = {"repository": "customer/shop", "commit": COMMIT, "filePath": "deploy.yaml"}
+    old_mapping = {**first_resource, **artifact_pin, "commit": "d" * 40}
+    new_mapping = {**IDENTITY, **artifact_pin}
+    previous = {"repositories": [], "registries": [], "confirmations": [old_mapping]}
+    artifacts = [
+        {**artifact_pin, "format": "MANIFESTS", "resource": identity}
+        for identity in (first_resource, IDENTITY)
+    ]
+    if mode == "dependency":
+        identity = {"apiVersion": "v1", "kind": "ConfigMap", "namespace": "shop", "name": "settings"}
+        new_mapping = {**artifact_pin, **identity, "filePath": "settings.yaml"}
+        artifacts.append({
+            **artifact_pin, "filePath": "settings.yaml", "format": "MANIFESTS",
+            "resource": {**identity, "namespace": None}, "dependencyFileNamespaceReviewable": True,
+        })
+    analysis = {
+        "configurationDigest": config_digest(previous),
+        "analyzedAt": "2026-12-09T10:00:00Z",
+        "repositories": [{
+            "repository": artifact_pin["repository"], "commit": COMMIT,
+            "status": "ANALYZED", "artifacts": artifacts,
+        }],
+    }
+    delivery = source["delivery_configuration"]
+    delivery.update(deploymentDiscovery=previous, deploymentAnalysis=analysis)
+    retained = {**old_mapping, "name": "changed"} if mode == "edited_old_mapping" else old_mapping
+    configuration = {**previous, "confirmations": [retained, new_mapping]}
+    body = {"version": 2, "configuration": configuration}
+
+    if mode == "edited_old_mapping":
+        with pytest.raises(ApiError) as error:
+            service.save_deployment_sources("SRC-db", body)
+        assert error.value.code == "DEPLOYMENT_SOURCE_NOT_ANALYZED"
+        repo.save_deployment_configuration.assert_not_called()
+        return
+
+    service.save_deployment_sources("SRC-db", body)
+    repo.save_deployment_configuration.assert_any_call(source, "deploymentDiscovery", configuration, "corr")
+    delivery["deploymentDiscovery"] = configuration
+    resources = [sanitize_resource(deployment()), sanitize_resource(deployment())]
+    resources[1]["name"] = first_resource["name"]
+    rows = build_report(migration, {"resources": resources}, source)["workloads"]
+    assert {row["workload"]["name"]: row["mappingStatus"] for row in rows} == {
+        "api": "CONFIRMED" if mode == "workload" else "CANDIDATE",
+        "worker": "CANDIDATE",
+    }
+
+
 @pytest.mark.parametrize(
     "method,path,expected",
     [
