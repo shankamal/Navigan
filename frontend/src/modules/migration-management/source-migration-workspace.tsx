@@ -360,6 +360,43 @@ export function SourceMigrationWorkspace({
       setBusy(false);
     }
   }
+  async function reviewStorageMapping(mapping: MigrationStorageMapping) {
+    if (
+      !saved ||
+      !savedScope ||
+      !canEdit ||
+      busy ||
+      dirty ||
+      mappingEdits ||
+      !currentCompatibility
+    )
+      return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await migrations.update(migration.migrationId, {
+        version: migration.version,
+        changeReason: `Review target storage mapping for ${mapping.namespace}/${mapping.sourceClaim}`,
+        planningDraft: {
+          ...saved,
+          storageMappings: savedMappings.map((item) =>
+            item === mapping ? { ...item, status: "REVIEWED" } : item,
+          ),
+        },
+      });
+      setMigration(result);
+      setCompatibility(null);
+      setNotice(
+        `Storage mapping reviewed for ${mapping.namespace}/${mapping.sourceClaim}.`,
+      );
+    } catch (e) {
+      setError(normalizeApiError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className={styles.workspace}>
       <PageHeading
@@ -907,48 +944,75 @@ export function SourceMigrationWorkspace({
                   const mapping =
                     mappingEdits?.find(matchesClaim) ??
                     savedMappings.find(matchesClaim);
+                  const evidence =
+                    currentCompatibility?.storageEvidence?.claims.find(
+                      (item) =>
+                        item.namespace === claim.namespace &&
+                        item.name === claim.name,
+                    );
                   return (
-                    <label className={styles.field} key={scopeKey(claim)}>
-                      <span>
-                        {claim.namespace}/{claim.name}
-                      </span>
-                      <small>Source class · {sourceStorageClass}</small>
-                      <input
-                        aria-label={`Target StorageClass for ${claim.namespace}/${claim.name}`}
-                        list="migration-target-storage-classes"
-                        maxLength={253}
-                        placeholder="Target StorageClass"
-                        value={mapping?.targetStorageClass ?? ""}
-                        onChange={(event) => {
-                          const updated: MigrationStorageMapping = {
-                            namespace: claim.namespace,
-                            sourceClaim: claim.name,
-                            targetCapacity:
-                              typeof claim.requestedStorage === "string"
-                                ? claim.requestedStorage
-                                : "",
-                            targetAccessMode:
-                              Array.isArray(claim.accessModes) &&
-                              typeof claim.accessModes[0] === "string"
-                                ? claim.accessModes[0]
-                                : "",
-                            ...mapping,
-                            targetStorageClass: event.target.value.trim(),
-                            status: "PROPOSED",
-                          };
-                          setMappingEditsByTarget((current) => ({
-                            ...current,
-                            [targetId]: [
-                              ...(current[targetId] ?? []).filter(
-                                (item) => !matchesClaim(item),
-                              ),
-                              updated,
-                            ],
-                          }));
-                          setNotice("");
-                        }}
-                      />
-                    </label>
+                    <div key={scopeKey(claim)}>
+                      <label className={styles.field}>
+                        <span>
+                          {claim.namespace}/{claim.name}
+                        </span>
+                        <small>Source class · {sourceStorageClass}</small>
+                        <input
+                          aria-label={`Target StorageClass for ${claim.namespace}/${claim.name}`}
+                          list="migration-target-storage-classes"
+                          maxLength={253}
+                          placeholder="Target StorageClass"
+                          value={mapping?.targetStorageClass ?? ""}
+                          onChange={(event) => {
+                            const updated: MigrationStorageMapping = {
+                              namespace: claim.namespace,
+                              sourceClaim: claim.name,
+                              targetCapacity:
+                                typeof claim.requestedStorage === "string"
+                                  ? claim.requestedStorage
+                                  : "",
+                              targetAccessMode:
+                                Array.isArray(claim.accessModes) &&
+                                typeof claim.accessModes[0] === "string"
+                                  ? claim.accessModes[0]
+                                  : "",
+                              ...mapping,
+                              targetStorageClass: event.target.value.trim(),
+                              status: "PROPOSED",
+                            };
+                            setMappingEditsByTarget((current) => ({
+                              ...current,
+                              [targetId]: [
+                                ...(current[targetId] ?? []).filter(
+                                  (item) => !matchesClaim(item),
+                                ),
+                                updated,
+                              ],
+                            }));
+                            setNotice("");
+                          }}
+                        />
+                      </label>
+                      {evidence && <p>{evidence.reason}</p>}
+                      {mapping?.status === "REVIEWED" && (
+                        <p>Storage mapping reviewed</p>
+                      )}
+                      {mapping?.status === "PROPOSED" && (
+                        <button
+                          type="button"
+                          aria-label={`Confirm storage mapping for ${claim.namespace}/${claim.name}`}
+                          disabled={
+                            evidence?.status !== "PARTIAL" ||
+                            !mapping.targetStorageClass ||
+                            evidence.targetStorageClass !==
+                              mapping.targetStorageClass
+                          }
+                          onClick={() => void reviewStorageMapping(mapping)}
+                        >
+                          Confirm storage mapping
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
                 <datalist id="migration-target-storage-classes">
@@ -957,7 +1021,11 @@ export function SourceMigrationWorkspace({
                   ))}
                 </datalist>
               </fieldset>
-              <p>Assess target compatibility saves the draft mappings.</p>
+              <p>
+                Assess target compatibility saves proposed mappings. Confirm
+                each mapping after reviewing its evidence, then prepare the
+                target preview.
+              </p>
             </>
           )}
           {storedCompatibility.isError && !compatibility && (

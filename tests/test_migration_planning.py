@@ -1,6 +1,7 @@
 """Planning must never grant execution authority or resolve assessment findings."""
 
 import copy
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -136,6 +137,65 @@ def test_planning_still_requires_edit_permission_and_customer_access():
     with pytest.raises(ApiError) as error:
         Service(repo, Access("creator", {"migration.edit"}), "corr").update(identifier, body)
     assert error.value.status == 403
+
+
+@pytest.mark.parametrize('change,code', [
+    ('none', None),
+    ('expired', 'STORAGE_MAPPING_EVIDENCE_STALE'),
+    ('wrong-target', 'STORAGE_MAPPING_EVIDENCE_STALE'),
+    ('wrong-assessment', 'STORAGE_MAPPING_EVIDENCE_STALE'),
+    ('unknown-class', 'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT'),
+    ('no-driver', 'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT'),
+    ('small-capacity', 'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT'),
+    ('retired-claim', 'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT'),
+])
+def test_storage_review_requires_current_target_and_supported_claim(monkeypatch, change, code):
+    monkeypatch.setenv('MIGRATION_SOURCE_FIRST_ENABLED', 'true')
+    repo, service, identifier, body = setup_planning()
+    target = 'CLU-test'
+    repo.rows[identifier]['target_configuration'] = {'clusterId': target}
+    now = datetime.now(timezone.utc)
+    snapshot = dict(naviganClusterId=target, source='CLUSTER_MANAGEMENT_CONNECTOR',
+                    observedAt=(now - timedelta(minutes=2)).isoformat(),
+                    expiresAt=(now + timedelta(minutes=1)).isoformat(),
+                    storageClasses=['target-storage'], csiDrivers=['ebs.csi.aws.com'],
+                    storageClassDetails=[dict(name='target-storage', provisioner='ebs.csi.aws.com',
+                                              volumeBindingMode='WaitForFirstConsumer')])
+    assessment = dict(targetClusterId=target, assessmentVersion=2, snapshot=snapshot)
+    repo.get_target_assessment = MagicMock(return_value={'assessment': assessment})
+    claim = dict(apiVersion='v1', kind='PersistentVolumeClaim', namespace='retailflow', name='data-postgres-0')
+    repo.get_source_inventory.return_value['inventory']['resources'].append({
+        **claim, 'requestedStorage': '8Gi', 'accessModes': ['ReadWriteOnce'],
+    })
+    draft = body['planningDraft']
+    planned_claim = {**claim, 'dependency': True, 'treatment': 'RECREATE'}
+    mapping = dict(namespace='retailflow', sourceClaim=claim['name'], targetStorageClass='target-storage',
+                   targetCapacity='8Gi', targetAccessMode='ReadWriteOnce', status='REVIEWED')
+    draft.update(workflow='SOURCE_FIRST', resources=[*draft['resources'], planned_claim], storageMappings=[mapping])
+    if change == 'expired':
+        snapshot['expiresAt'] = (now - timedelta(minutes=1)).isoformat()
+    elif change == 'wrong-target':
+        snapshot['naviganClusterId'] = 'CLU-other'
+    elif change == 'wrong-assessment':
+        assessment['assessmentVersion'] = 1
+    elif change == 'unknown-class':
+        mapping['targetStorageClass'] = 'unobserved'
+    elif change == 'no-driver':
+        snapshot['csiDrivers'] = []
+    elif change == 'small-capacity':
+        mapping['targetCapacity'] = '4Gi'
+    elif change == 'retired-claim':
+        planned_claim['treatment'] = 'RETIRE'
+
+    if code:
+        with pytest.raises(ApiError) as error:
+            service.update(identifier, body)
+        assert error.value.code == code
+        assert repo.rows[identifier]['version'] == 1
+    else:
+        result = service.update(identifier, body)
+        assert result['planningDraft']['storageMappings'] == [mapping]
+        assert result['executionMode'] == 'ASSESSMENT_ONLY'
 
 
 @pytest.mark.parametrize(

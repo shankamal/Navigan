@@ -143,13 +143,14 @@ export interface TargetCompatibilityResponse {
       namespace?: string | null;
       name: string;
       sourceStorageClass?: string | null;
+      targetStorageClass?: string | null;
       sourceAccessModes?: string[];
       requestedStorage?: string | null;
       volumeMode?: string | null;
       targetProvisioner?: string | null;
       targetVolumeBindingMode?: string | null;
       csiDriverObserved?: boolean;
-      status: "PARTIAL" | "PENDING_EVIDENCE";
+      status: "PARTIAL" | "PENDING_EVIDENCE" | "REMEDIATION_REQUIRED";
       reason: string;
     }[];
   };

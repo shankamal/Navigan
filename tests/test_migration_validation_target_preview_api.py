@@ -97,6 +97,29 @@ def test_preview_renders_git_image_using_linked_collected_reference(monkeypatch)
     assert package['publicationPlan']['requests'][0]['digest'] == SHA
 
 
+def test_preview_rejects_reviewed_storage_when_target_class_is_absent(monkeypatch):
+    service, migration, context, _, _, selection, _ = setup(monkeypatch)
+    claim = dict(apiVersion='v1', kind='PersistentVolumeClaim', namespace='apps', name='data')
+    draft = migration['planning_draft']
+    draft['resources'].append({**claim, 'treatment': 'RECREATE'})
+    draft['storageMappings'] = [dict(namespace='apps', sourceClaim='data', targetStorageClass='missing-class',
+                                     targetCapacity='8Gi', targetAccessMode='ReadWriteOnce', status='REVIEWED')]
+    context['scopeDigest'] = tp.digest(draft)
+    service.repo.get_source_inventory.return_value['inventory']['resources'] = [
+        {**claim, 'requestedStorage': '8Gi', 'accessModes': ['ReadWriteOnce']},
+    ]
+    snapshot = {'storageClasses': ['different-class']}
+    context['targetInventoryDigest'] = tp.digest(snapshot)
+    service.repo.get_target_assessment.return_value = {'assessment': {'snapshot': snapshot}}
+
+    result, package = vp.prepare_draft_context(service, migration, context, EXP, selection)
+
+    assert package is None
+    assert result['sourcePreparation']['targetPreview'] == {
+        'status': 'OFFLINE_TARGET_PACKAGE_BLOCKED', 'reason': 'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT',
+    }
+
+
 def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(monkeypatch):
     service, migration, context, _, _, selection, _ = setup(monkeypatch, mock_registration=False)
     target, live, repository = target_inventory_fixture(monkeypatch, service, migration, context)

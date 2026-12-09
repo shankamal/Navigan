@@ -61,6 +61,22 @@ def evaluate_mapping_requirements(requested, modes, mapping):
     return None
 
 
+def storage_mappings_supported(source_resources, selected, snapshot, mappings):
+    """Require one supported observation per reviewed, selected source claim."""
+    claims = {(m['namespace'], m['sourceClaim']) for m in mappings}
+    observations = compare_storage_claims(
+        source_resources, selected, snapshot.get('storageClasses'), fresh=True,
+        class_details=snapshot.get('storageClassDetails'), csi_drivers=snapshot.get('csiDrivers'),
+        mappings=mappings,
+    )
+    covered = [o for o in observations if (o['namespace'], o['name']) in claims]
+    return (len(covered) == len(claims) == len(mappings)
+            and {(o['namespace'], o['name']) for o in covered} == claims
+            and all(o['status'] == 'PARTIAL' for o in covered)
+            and all(storage_bytes(m.get('targetCapacity')) is not None
+                    and m.get('targetAccessMode') in ACCESS_MODES for m in mappings))
+
+
 def compare_storage_claims(source_resources, selected, storage_classes, *, fresh=False,
                            class_details=None, csi_drivers=None, mappings=None,
                            data_strategy=None):
