@@ -1,5 +1,13 @@
 # Navigan current state
 
+## PR #46 Migration API release preparation
+
+- PR #46 merged at `89c20455ad6a286431af4b22763d6282bbe97b5e` after the Python/PostgreSQL and DEV selective release plan workflows passed.
+- WSL verified the running layout-v2 collector baseline and prepared change set `navigan-prod-migration-api-676cf3fd5d124d96` from that merge. The unexecuted plan is `/var/tmp/navigan-pr46-release.KtPoHt/navigan-prod-migration-api-q69rhy0o/release-plan.json`. The read-only ZIP comparison matched both plan checksums and the candidate's two changed modules against the reviewed checkout. The two changes were `validation_preparation.py` and `validation_registry_publication.py`.
+- The local release-helper candidate adds that verified original and candidate ZIP pair and the existing collector fingerprint to the API-only layout-v2 path. The shared helper verifies the live function revision, change-set scope, version-pinned candidate artifact and writer baseline again at execution. Publish and merge the helper through review, then obtain separate production execution approval for the existing plan. Authenticated RetailFlow smoke testing remains pending.
+
+- Local verification passed 2,893 non-integration Python tests with 25 integration tests deselected. The existing release tests exercise the new pair and reject unrecognized pairs and layout mismatches.
+
 ## RetailFlow publication binding and guided assessment follow-up
 
 - WSL deployed and verified frontend task `95` after the PR #44 API rollout. The authenticated RetailFlow test subsequently reached publication preparation in draft `VAL-5c8c939e303846d1a973671222eec4a6`, using export `EXP-4ab270c55a9e4c2e8ca91246aa0adf73`. It showed 17/22 in the source snapshot and reported `PUBLICATION_EXPORT_BINDING_MISMATCH`. Two Secrets and target namespace preparation remain separate prerequisites.
