@@ -46,6 +46,15 @@ def test_binding_mismatch(index,key,value,code):
     with pytest.raises(PreparationError,match=code): prepare_publication(*args)
 
 
+@pytest.mark.parametrize('version', [2, 0, '1', True, None])
+def test_reject_invalid_or_future_export_version_even_with_matching_hash(version):
+    args = list(fixtures())
+    args[2]['migrationVersion'] = version
+    args[1] = args[1].model_copy(update={'exportManifestDigest': digest(args[2])})
+    with pytest.raises(PreparationError, match='PUBLICATION_EXPORT_BINDING_MISMATCH'):
+        prepare_publication(*args)
+
+
 def test_destination_allowlist_is_exact():
     args=list(fixtures());args[-1]=['registry.example/team']
     with pytest.raises(PreparationError,match='PUBLICATION_DESTINATION_NOT_AUTHORIZED'): prepare_publication(*args)
