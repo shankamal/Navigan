@@ -383,6 +383,7 @@ def test_reviewed_migration_api_branch(
                 release.storage.check_checkout()
 
 
+@pytest.mark.parametrize("pair,expected", list(release.REVIEWED_LAYOUT2_PACKAGES.items()))
 @pytest.mark.parametrize("current_layout,target_layout,known,allowed", [
     ("2", "2", True, True),
     ("1", "2", True, False),
@@ -390,8 +391,7 @@ def test_reviewed_migration_api_branch(
     ("2", "2", False, False),
 ])
 def test_reviewed_existing_layout_release(
-        current_layout, target_layout, known, allowed):
-    pair, expected = next(iter(release.REVIEWED_LAYOUT2_PACKAGES.items()))
+        pair, expected, current_layout, target_layout, known, allowed):
     plan = {
         "workspaceLayoutVersion": target_layout,
         "originalCodeSha256": pair[0],

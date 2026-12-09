@@ -425,6 +425,9 @@ def verify_collector_transition(session, path):
 REVIEWED_LAYOUT2_PACKAGES = {
     ('11rXWDebT24giCxSlqsxf4Hi2697/521247LXPLfJY8=', '8UmIGeO2ybCg45xXZ38rO4e0R9Cj259npFyz8mYQmaU='): '4ec834af9762a5725bdb8cdb73242c3af7d0e5757bb6152134ff3fefac5615fb',
     ('8UmIGeO2ybCg45xXZ38rO4e0R9Cj259npFyz8mYQmaU=', 'eTmci7aF1DX9LtVT4T1O4HIkuOpTTK3fDQEByEeVpBg='): '4ec834af9762a5725bdb8cdb73242c3af7d0e5757bb6152134ff3fefac5615fb',
+    # PR #42: the verified ZIP delta is limited to the three preview modules.
+    ('74bGv26f+3oJZZW7a34EZShxxUJaiRiU9zWHCjN7has=',
+     'Rsmxf/uS9xMSUjCqja3mJQ0pqoOQkslTHj39dzjfpTA='): 'edd57bb518f99a2d61f4758d5ef9c8b5085fef790d9d46d521410a5dc57a0c70',
 }
 
 
