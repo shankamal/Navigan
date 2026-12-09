@@ -2,9 +2,9 @@
 
 ## Current action
 
-Apply `Navigan_target_preview_inventory_refresh.patch` to a clean WSL branch from `05f76dfc9411b0d73ee2ef9c34437b47bab9e4cd`. Run `python -m pytest -q -m 'not integration' tests/test_migration*.py tests/test_release_planner.py tests/test_workspace_worker_deployment.py`. Review and publish the candidate through the normal approval process. Plan and approve any PROD rollout separately.
+Review the source-confirmation revision fix against Navigan main at `29eef5ac0f2b9105d88ee059af872b5eb8f733de`. Run `python -m pytest -q -m 'not integration' tests/test_migration*.py tests/test_release_planner.py tests/test_workspace_worker_deployment.py`. Publish, merge, and deploy through the respective approval steps.
 
-Keep RetailFlow draft `VAL-aea0934255e0493890d0c2177a81c739` and export `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` as the 14/22 source checkpoint. After rollout, retry the offline preview for `dbs-sims-clus2` using that export if it still matches the source workspace. Verify controller-managed bindings for `data-postgres-0` and `data-redis-0` against the `data` templates on StatefulSets `postgres` and `redis`. Trace the three missing ConfigMaps to the actual source deployment inputs. Four out-of-scope documents, two target Secrets, and target namespace preparation remain for separate review.
+After rollout, check the RetailFlow source evidence against `arajendr/RetailFlow` commit `6656190e0814`. Confirm the reviewed workload sources and any eligible, verified namespace-less dependency mappings for that revision. Collect and export the repository files for the current seven-workload `retailflow` scope. In a fresh draft for `dbs-sims-clus2`, check source coverage for the three recovered ConfigMaps and verify the two StatefulSet claim bindings. Keep `VAL-182b838d5f71499abed04c11e150d81a` and `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` as the previous 14/22 checkpoint. Target Secrets, namespace preparation, and the out-of-scope documents still require review.
 
 ## Migration sequence
 
