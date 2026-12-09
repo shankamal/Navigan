@@ -160,7 +160,8 @@ def build_package(service, migration, context, export, artifacts, selection, *, 
                   namespace_mappings=[{'sourceNamespace':ns,'targetNamespace':ns,'status':'REVIEWED'} for ns in namespaces],
                   storage_mappings=draft.get('storageMappings') or [],image_mappings=images,allowed_repositories=allowed,
                   now=datetime.now(timezone.utc),confirmations=confirmations,
-                  claim_bindings=[{**c.model_dump(),'status':'REVIEWED'} for c in selection.claimBindings],source_resources=inventory['resources'])
+                  claim_bindings=[{**c.model_dump(),'status':'REVIEWED'} for c in selection.claimBindings],source_resources=inventory['resources'],
+                  use_collected_image_references=True)
     # Never serialize private package. Keep report explicitly offline and
     # bind the exact selection/policy to the saved diagnostic snapshot.
     snapshot = {'status':'OFFLINE_TARGET_PACKAGE_SNAPSHOT','selectionDigest':digest(selection.model_dump()),

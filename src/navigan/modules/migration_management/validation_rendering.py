@@ -61,13 +61,7 @@ def _render_image(source, mapping):
     return target
 
 
-def verify_collected_images(documents, workspace_artifacts, image_mappings):
-    """Require exact source workload/container links in trusted collection evidence.
-
-    This establishes collected-source identity only, not destination publication.
-    Multiple observed digests for one container are deliberately not guessed.
-    """
-    images = _index(image_mappings, ('sourceImage',))
+def _image_containers(documents):
     for doc in documents:
         if doc['kind'] not in WORKLOADS:
             continue
@@ -79,22 +73,53 @@ def verify_collected_images(documents, workspace_artifacts, image_mappings):
                 name = container.get('name')
                 require(isinstance(reference, str) and isinstance(name, str) and name,
                         'IMAGE_CONTAINER_IDENTITY_REQUIRED')
-                matches = [a for a in workspace_artifacts if a.get('kind') == 'IMAGE'
-                           and (a.get('source') or {}).get('reference') == reference
-                           and any(tuple(w.get(f) for f in ('apiVersion','kind','namespace','name')) == key
-                                   and w.get('containerName') == name and w.get('containerType') == container_type
-                                   for w in a.get('workloads', []))]
-                require(len(matches) == 1, 'COLLECTED_IMAGE_IDENTITY_AMBIGUOUS_OR_MISSING')
-                artifact = matches[0]
-                source = artifact['source']
-                validation = artifact.get('validation') or {}
-                mapping = images.get((reference,)) or {}
-                sha = source.get('digest')
-                require(artifact.get('status') == 'COLLECTED' and validation.get('format') == 'OCI_ARCHIVE'
-                        and validation.get('integrity') == 'VERIFIED' and validation.get('content') == 'COMPLETE'
-                        and isinstance(sha, str) and SHA.fullmatch(sha)
-                        and validation.get('digest') == sha == mapping.get('sourceDigest'),
-                        'COLLECTED_IMAGE_DIGEST_UNVERIFIED')
+                yield key, container_type, container
+
+
+def _linked_images(workspace_artifacts, key, container_type, name):
+    return [artifact for artifact in workspace_artifacts if artifact.get('kind') == 'IMAGE'
+            and any(tuple(w.get(f) for f in ('apiVersion', 'kind', 'namespace', 'name')) == key
+                    and w.get('containerName') == name and w.get('containerType') == container_type
+                    for w in artifact.get('workloads', []))]
+
+
+def bind_collected_image_references(documents, workspace_artifacts):
+    """Bind offline preview inputs to unique, export-verified container links."""
+    documents = deepcopy(documents)
+    for key, container_type, container in _image_containers(documents):
+        matches = _linked_images(workspace_artifacts, key, container_type, container['name'])
+        require(len(matches) == 1, 'COLLECTED_IMAGE_IDENTITY_AMBIGUOUS_OR_MISSING')
+        artifact = matches[0]
+        source = artifact.get('source') or {}
+        reference, sha = source.get('reference'), source.get('digest')
+        require(artifact.get('status') == 'COLLECTED' and isinstance(sha, str) and SHA.fullmatch(sha)
+                and isinstance(reference, str) and 0 < len(reference) <= 1024,
+                'COLLECTED_IMAGE_DIGEST_UNVERIFIED')
+        declared_image = container['image']
+        require(0 < len(declared_image) <= 1024, 'TARGET_IMAGE_MAPPING_REQUIRED')
+        declared_digest = image_parts(declared_image)['digest']
+        require(not declared_digest or declared_digest == sha, 'SOURCE_IMAGE_DIGEST_CONFLICT')
+        container['image'] = reference
+    return documents
+
+
+def verify_collected_images(documents, workspace_artifacts, image_mappings):
+    """Require exact source workload/container links in trusted collection evidence."""
+    images = _index(image_mappings, ('sourceImage',))
+    for key, container_type, container in _image_containers(documents):
+        reference = container['image']
+        matches = [a for a in _linked_images(workspace_artifacts, key, container_type, container['name'])
+                   if (a.get('source') or {}).get('reference') == reference]
+        require(len(matches) == 1, 'COLLECTED_IMAGE_IDENTITY_AMBIGUOUS_OR_MISSING')
+        artifact = matches[0]
+        validation = artifact.get('validation') or {}
+        mapping = images.get((reference,)) or {}
+        sha = artifact['source'].get('digest')
+        require(artifact.get('status') == 'COLLECTED' and validation.get('format') == 'OCI_ARCHIVE'
+                and validation.get('integrity') == 'VERIFIED' and validation.get('content') == 'COMPLETE'
+                and isinstance(sha, str) and SHA.fullmatch(sha)
+                and validation.get('digest') == sha == mapping.get('sourceDigest'),
+                'COLLECTED_IMAGE_DIGEST_UNVERIFIED')
 
 
 def _render_pvc(doc, mapping):

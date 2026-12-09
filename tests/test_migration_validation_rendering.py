@@ -126,6 +126,29 @@ def test_verified_image_links_and_digest():
         verify_collected_images([d],[a],[{**IMG,'sourceDigest':'sha256:'+'b'*64}])
 
 
+def test_bind_collected_reference_to_application_and_init_container():
+    from navigan.modules.migration_management.validation_rendering import bind_collected_image_references
+
+    manifest = doc()
+    image = collected(manifest)
+    reference = f'mirror.example/team/nginx@{SHA}'
+    image['source']['reference'] = reference
+    bound, = bind_collected_image_references([manifest], [image])
+
+    for field in ('containers', 'initContainers'):
+        assert bound['spec']['template']['spec'][field][0]['image'] == reference
+        assert manifest['spec']['template']['spec'][field][0]['image'] == SRC
+
+    wrong_type = {**image, 'workloads': [image['workloads'][0]]}
+    for artifacts in ([wrong_type], [image, {**image, 'source': {**image['source'], 'reference': SRC}}]):
+        with pytest.raises(PreparationError, match='COLLECTED_IMAGE_IDENTITY_AMBIGUOUS_OR_MISSING'):
+            bind_collected_image_references([manifest], artifacts)
+
+    manifest['spec']['template']['spec']['containers'][0]['image'] = f'nginx@sha256:{"b" * 64}'
+    with pytest.raises(PreparationError, match='SOURCE_IMAGE_DIGEST_CONFLICT'):
+        bind_collected_image_references([manifest], [image])
+
+
 def test_external_volume_and_stateless_claim_require_review():
     d=doc(); pod=d['spec']['template']['spec']
     pod['volumes']=[{'name':'data','hostPath':{'path':'/data'}}]
