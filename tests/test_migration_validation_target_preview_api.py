@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from navigan.modules.migration_management import validation_target_preview as tp, validation_plans as vp
 from navigan.modules.cluster_management import repository as cluster_repository
+from navigan.modules.migration_management.artifact_workspace import canonical
 from navigan.modules.migration_management.service import Service
 from navigan.modules.migration_management.validation_preparation import PreparationError
 from navigan.shared.errors import ApiError
@@ -16,8 +17,8 @@ from test_migration_validation_source_preparation_api import scenario, EXP
 from test_migration_validation_registry_publication import REPO, SRC, SHA
 
 
-def setup(monkeypatch, *, mock_registration=True):
-    service,migration,context,workspace,client,*_=scenario(monkeypatch)
+def setup(monkeypatch, *, mock_registration=True, collected_reference=SRC):
+    service,migration,context,workspace,client,key,objects,export=scenario(monkeypatch)
     identity=dict(cluster_id=context['targetClusterId'],cluster_name='target',customer_id=context['customerId'],
                   environment_id=context['environmentId'],environment_approved_version=1,platform=context['targetPlatform'],connectorId='connector')
     if mock_registration:
@@ -26,7 +27,12 @@ def setup(monkeypatch, *, mock_registration=True):
     policy=dict(customerId=identity['customer_id'],environmentId=identity['environment_id'],targetClusterId=identity['cluster_id'],targetPlatform=identity['platform'],repositories=[REPO])
     monkeypatch.setenv('MIGRATION_TARGET_PREPARATION_POLICY',json.dumps([policy]))
     service.repo.get_source_inventory.return_value={'inventory':{'inventoryDigest':context['sourceInventoryDigest'],'resources':[]}}
-    selection=dict(retainSourceNamespaces=True,images=[dict(sourceImage=SRC,targetRepository=REPO)])
+    if collected_reference != SRC:
+        for record in (workspace, export):
+            image = next(a for a in record['artifacts'] if a['kind'] == 'IMAGE')
+            image['source']['reference'] = collected_reference
+        objects[key] = ('export-v1', canonical(export))
+    selection=dict(retainSourceNamespaces=True,images=[dict(sourceImage=collected_reference,targetRepository=REPO)])
     return service,migration,context,workspace,client,selection,policy
 
 
@@ -75,6 +81,20 @@ def test_real_pipeline_preview_persistable_and_private(monkeypatch):
     for artifact in w['artifacts']:
         assert artifact['storage']['key'] not in raw
     assert 'contentBase64' not in raw and 'publicationPlan' not in raw and 'documents' not in snapshot['report']
+
+
+def test_preview_renders_git_image_using_linked_collected_reference(monkeypatch):
+    reference = f'mirror.example/team/nginx@{SHA}'
+    service, migration, context, _, _, selection, _ = setup(monkeypatch, collected_reference=reference)
+
+    result, package = vp.prepare_draft_context(service, migration, context, EXP, selection)
+
+    snapshot = result['sourcePreparation']['targetPreview']
+    assert snapshot['status'] == 'OFFLINE_TARGET_PACKAGE_SNAPSHOT', snapshot
+    assert snapshot['report']['publicationRequestCount'] == 1
+    assert not snapshot['report']['executionReady']
+    assert package['documents'][0]['spec']['template']['spec']['containers'][0]['image'] == f'{REPO}@{SHA}'
+    assert package['publicationPlan']['requests'][0]['digest'] == SHA
 
 
 def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(monkeypatch):

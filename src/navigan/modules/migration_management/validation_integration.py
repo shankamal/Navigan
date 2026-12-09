@@ -8,7 +8,7 @@ from .validation_contracts import ValidationBinding, ValidationPlan, ValidationT
 from .validation_registry_publication import prepare_publication, assess_publication
 from .validation_target_resources import assess_target_resources
 from pydantic import ValidationError
-from .validation_rendering import render_target_candidate, verify_collected_images
+from .validation_rendering import bind_collected_image_references, render_target_candidate, verify_collected_images
 
 
 def _resolve_plain_export(export, context, workspace_artifacts, planned, *, read_bundle, confirmations=()):
@@ -89,7 +89,8 @@ def _render_resolved_export(export, context, workspace_artifacts, planned, cover
 def prepare_target_package(export, context, workspace_artifacts, planning_draft, *, read_bundle,
                            namespace_mappings, storage_mappings, image_mappings, allowed_repositories,
                            now, confirmations=(), claim_bindings=(), source_resources=(),
-                           target_observations=(), ownership_reviews=(), registry_observations=()):
+                           target_observations=(), ownership_reviews=(), registry_observations=(),
+                           use_collected_image_references=False):
     """Compose the TC-01 pipeline from backend-resolved, current trusted records.
 
     The caller must resolve the authenticated platform/target identity, draft,
@@ -126,6 +127,8 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
         require(False, 'PREPARATION_TARGET_CONTEXT_INVALID')
     coverage, resolved = _resolve_plain_export(export, context, workspace_artifacts, planned,
                                                read_bundle=read_bundle, confirmations=confirmations)
+    if use_collected_image_references:
+        resolved = bind_collected_image_references(resolved, workspace_artifacts)
     candidate = _render_resolved_export(export, context, workspace_artifacts, planned, coverage, resolved,
                                        namespace_mappings=namespace_mappings, storage_mappings=storage_mappings,
                                        image_mappings=image_mappings, claim_bindings=claim_bindings,
