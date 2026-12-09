@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .image_collector import MAX_ARCHIVE, validate_archive
-from .validation_preparation import HEX, digest, require, validate_admission_document
+from .validation_preparation import HEX, digest, export_version_compatible, require, validate_admission_document
 from .validation_rendering import WORKLOADS, _pod_spec, _render_image, verify_collected_images
 from .deployment_sources import image_parts
 
@@ -52,8 +52,10 @@ def prepare_publication(candidate, binding, export, source_documents, image_mapp
             'PUBLICATION_CANDIDATE_BINDING_MISMATCH')
     require(export.get('schemaVersion') == 1 and export.get('kind') == 'MIGRATION_WORKSPACE_EXPORT'
             and digest(export) == binding.exportManifestDigest, 'PUBLICATION_EXPORT_BINDING_MISMATCH')
-    for field in ('exportId', 'workspaceId', 'migrationId', 'customerId', 'sourceClusterId', 'migrationVersion'):
+    for field in ('exportId', 'workspaceId', 'migrationId', 'customerId', 'sourceClusterId'):
         require(export.get(field) == getattr(binding, field), 'PUBLICATION_EXPORT_BINDING_MISMATCH')
+    require(export_version_compatible(export.get('migrationVersion'), binding.migrationVersion),
+            'PUBLICATION_EXPORT_BINDING_MISMATCH')
     require(export.get('inventoryDigest') == binding.sourceInventoryDigest, 'PUBLICATION_EXPORT_BINDING_MISMATCH')
     require(isinstance(allowed_repositories, (list, tuple, set, frozenset))
             and all(isinstance(r, str) and r for r in allowed_repositories),

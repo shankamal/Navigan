@@ -97,6 +97,19 @@ def test_preview_renders_git_image_using_linked_collected_reference(monkeypatch)
     assert package['publicationPlan']['requests'][0]['digest'] == SHA
 
 
+def test_preview_can_reuse_pinned_export_after_target_review_advances_version(monkeypatch):
+    service, migration, context, _, _, selection, _ = setup(monkeypatch)
+    migration['version'] += 1
+    context['migrationVersion'] = migration['version']
+
+    result, package = vp.prepare_draft_context(service, migration, context, EXP, selection)
+
+    snapshot = result['sourcePreparation']['targetPreview']
+    assert snapshot['status'] == 'OFFLINE_TARGET_PACKAGE_SNAPSHOT', snapshot
+    assert package['binding']['migrationVersion'] == migration['version']
+    assert package['publicationPlan']['requests'][0]['archive']['versionId'] == 'v1'
+
+
 def test_preview_rejects_reviewed_storage_when_target_class_is_absent(monkeypatch):
     service, migration, context, _, _, selection, _ = setup(monkeypatch)
     claim = dict(apiVersion='v1', kind='PersistentVolumeClaim', namespace='apps', name='data')
