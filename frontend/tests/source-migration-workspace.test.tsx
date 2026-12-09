@@ -250,6 +250,18 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
     coverageComplete: false,
     decision: { path: "PENDING_EVIDENCE", reason: "Missing target coverage" },
     resourceEvaluations: [],
+    storageEvidence: {
+      targetStorageClasses: ["target-balanced"],
+      claims: [
+        {
+          namespace: "payments",
+          name: "data-payments",
+          targetStorageClass: "target-balanced",
+          status: "PARTIAL",
+          reason: "Target StorageClass and CSI evidence observed.",
+        },
+      ],
+    },
   });
   let current = migration;
   api.update.mockImplementation(async (_id, body) => {
@@ -353,7 +365,29 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   );
   expect(api.analyzeTarget).toHaveBeenCalledWith("MIG-db");
   fireEvent.click(
-    screen.getByRole("button", { name: "Review scope & readiness" }),
+    screen.getByRole("button", {
+      name: "Confirm storage mapping for payments/data-payments",
+    }),
+  );
+  await screen.findByText("Storage mapping reviewed");
+  expect(api.update).toHaveBeenNthCalledWith(
+    4,
+    "MIG-db",
+    expect.objectContaining({
+      version: 9,
+      planningDraft: expect.objectContaining({
+        storageMappings: [
+          expect.objectContaining({
+            sourceClaim: "data-payments",
+            targetStorageClass: "target-balanced",
+            status: "REVIEWED",
+          }),
+        ],
+      }),
+    }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review scope & readiness" }),
   );
   expect(
     screen.getByRole("button", { name: "Submit for migration approval" }),

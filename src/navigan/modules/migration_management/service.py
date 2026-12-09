@@ -1242,6 +1242,7 @@ class Service:
         for item in draft["remediations"]:
             if item["findingIndex"] >= len(assessment["findings"]):
                 raise ApiError(400, "FINDING_NOT_FOUND", "Select a finding from this assessment.")
+        self._review_storage_mappings(identifier, current, draft, inventory)
         row = copy.deepcopy(current)
         row["planning_draft"] = draft
         row["version"] += 1
@@ -1250,6 +1251,37 @@ class Service:
         # Planning is not assessment approval, verification, or execution authority.
         self.repo.save(row, current, "MIGRATION_PLANNING_UPDATED", self.correlation)
         return serialize(row)
+
+    def _review_storage_mappings(self, identifier, current, draft, inventory):
+        previous = current.get("planning_draft") or {}
+        same_scope = all(draft.get(k) == previous.get(k) for k in (
+            "workflow", "mode", "assessmentVersion", "inventoryDigest", "selectedNamespaces", "resources",
+        ))
+        old_mappings = previous.get("storageMappings") or []
+        reviews = [m for m in draft.get("storageMappings") or [] if m.get("status") == "REVIEWED"
+                   and (not same_scope or m not in old_mappings)]
+        if not reviews:
+            return
+        from .discovery_coverage import _freshness
+        from .storage_evidence import storage_mappings_supported
+        from .validation_scope import resource_key
+
+        target_id = (current.get("target_configuration") or {}).get("clusterId")
+        assessment = self.repo.get_target_assessment(identifier).get("assessment") or {}
+        snapshot = assessment.get("snapshot") or {}
+        if (draft.get("workflow") != "SOURCE_FIRST" or not target_id
+                or assessment.get("targetClusterId") != target_id
+                or assessment.get("assessmentVersion") != draft["assessmentVersion"]
+                or snapshot.get("naviganClusterId") != target_id
+                or snapshot.get("source") != "CLUSTER_MANAGEMENT_CONNECTOR"
+                or _freshness(snapshot.get("observedAt"),
+                              snapshot.get("inventoryExpiresAt") or snapshot.get("expiresAt")) != "CURRENT"):
+            raise ApiError(409, "STORAGE_MAPPING_EVIDENCE_STALE",
+                           "Assess the selected target again before reviewing storage mappings.")
+        selected = {resource_key(r) for r in draft["resources"] if r.get("treatment") in {"MIGRATE", "RECREATE"}}
+        if not storage_mappings_supported(inventory["resources"], selected, snapshot, reviews):
+            raise ApiError(409, "STORAGE_MAPPING_EVIDENCE_INSUFFICIENT",
+                           "Review a selected claim with matching capacity, access mode, target StorageClass and CSI evidence.")
 
     def change(self, identifier, action, body):
         if action not in TRANSITIONS:

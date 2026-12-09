@@ -18,6 +18,7 @@ from .validation_preparation import digest, require
 from .validation_rendering import HOST, REPO, SHA
 from .validation_scope import resource_key
 from .discovery_coverage import _freshness
+from .storage_evidence import storage_mappings_supported
 from .validation_integration import prepare_target_package
 
 
@@ -140,6 +141,14 @@ def build_package(service, migration, context, export, artifacts, selection, *, 
     require(inventory.get('inventoryDigest') == context['sourceInventoryDigest'] and isinstance(inventory.get('resources'),list),
             'TARGET_PREPARATION_SOURCE_INVENTORY_CHANGED')
     selected = [resource_key(r) for r in draft['resources'] if r.get('treatment') in {'MIGRATE','RECREATE'}]
+    storage = draft.get('storageMappings') or []
+    reviewed = [mapping for mapping in storage if mapping.get('status') == 'REVIEWED']
+    if reviewed:
+        assessment = service.repo.get_target_assessment(migration['migration_id']).get('assessment') or {}
+        snapshot = assessment.get('snapshot') or {}
+        require(digest(snapshot) == context['targetInventoryDigest'], 'TARGET_REGISTERED_INVENTORY_CHANGED')
+        require(storage_mappings_supported(inventory['resources'], set(selected), snapshot, reviewed),
+                'STORAGE_MAPPING_EVIDENCE_INSUFFICIENT')
     namespaces = sorted({k[2] for k in selected if k[2] and k[1] not in {'Secret','Namespace'}})
     images = []
     for choice in selection.images:
@@ -158,7 +167,7 @@ def build_package(service, migration, context, export, artifacts, selection, *, 
     # approvals, target GETs, registry evidence or credentials are invented.
     result = prepare_target_package(export,bound,artifacts,draft,read_bundle=read_bundle,
                   namespace_mappings=[{'sourceNamespace':ns,'targetNamespace':ns,'status':'REVIEWED'} for ns in namespaces],
-                  storage_mappings=draft.get('storageMappings') or [],image_mappings=images,allowed_repositories=allowed,
+                  storage_mappings=storage,image_mappings=images,allowed_repositories=allowed,
                   now=datetime.now(timezone.utc),confirmations=confirmations,
                   claim_bindings=[{**c.model_dump(),'status':'REVIEWED'} for c in selection.claimBindings],source_resources=inventory['resources'],
                   use_collected_image_references=True)

@@ -1,5 +1,11 @@
 # Navigan current state
 
+## 9 December 2026 RetailFlow target storage review
+
+- The approved PR #43 API-only production plan finished with the Migration API package checksum and layout v2 verified. Authenticated draft `VAL-94a21e85e6e34f7e9910854b441145eb` saved zero image mappings and two claim bindings. A subsequent draft, `VAL-4a74033f7fc147cba2042d1c4fcba4ee`, reached `REVIEWED_STORAGE_MAPPING_REQUIRED` with source coverage still 17/22 using export `EXP-4ab270c55a9e4c2e8ca91246aa0adf73`.
+- The approved `fix/migration-review-target-storage` change is based on Navigan main `52fd4523d2a48cde5e64c3819598e2ccff6327a4`. The guided workspace now lets a user explicitly confirm a proposed mapping after target assessment. The existing planning API validates the new or changed review against the selected scope, fresh target-bound connector evidence, and the observed class, provisioner, CSI driver, capacity and access-mode requirements. Edits in the workspace return a mapping to `PROPOSED`. The offline preview rechecks reviewed mappings against its pinned target observation. No new API routes, permissions, database migrations, or target execution actions are introduced. Reviewing a mapping does not demonstrate live provisioning or application data readiness.
+- Review worktree checks passed 2,879 non-integration Python tests with 25 integration tests deselected, 114 frontend migration tests, TypeScript, formatting for the changed frontend files, and the production frontend build. Git and production release approvals remain separate. Image mapping prefill and destination suggestions remain a separate follow-up.
+
 ## 9 December 2026 RetailFlow offline image preview checkpoint
 
 - Navigan PR #42 merged at `c32a9db18c4cedf9349f63d00c6da18c5ae01c29` after Python/PostgreSQL and DEV release-plan checks passed. WSL prepared a scoped Migration API change set at `/var/tmp/navigan-prod-migration-api-v7d80nl2/release-plan.json`. The transition plan requires a collector fingerprint different from the running one, so it remains unexecuted.
