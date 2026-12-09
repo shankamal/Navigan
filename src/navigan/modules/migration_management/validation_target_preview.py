@@ -53,7 +53,7 @@ def repository_name(value):
     return bool(sep and HOST.fullmatch(host) and host != 'localhost' and REPO.fullmatch(path))
 
 
-def registered_target(service, migration, context):
+def registered_target(service, migration, context, *, refresh_target=False):
     # Reuse the customer-scoped Cluster Management repository used by target
     # selection. Never accept identity, environment, or connector IDs from UI.
     from navigan.modules.cluster_management.repository import Repository as ClusterRepository
@@ -81,10 +81,28 @@ def registered_target(service, migration, context):
             and snapshot.get('platform') == target['platform']
             and snapshot.get('clusterName') == target['cluster_name']
             and live.get('status') in {'READY','DEGRADED'}
-            and bool(snapshot.get('connectorId')) and snapshot.get('connectorId') == live.get('connectorId')
-            and snapshot.get('sourceRevision') is not None and snapshot.get('sourceRevision') == live.get('sourceRevision')
-            and snapshot.get('observedAt') == live.get('observedAt')
-            and snapshot.get('expiresAt') == live.get('expiresAt'), 'TARGET_REGISTERED_INVENTORY_CHANGED')
+            and bool(snapshot.get('connectorId')) and snapshot.get('connectorId') == live.get('connectorId'),
+            'TARGET_REGISTERED_INVENTORY_CHANGED')
+    previous_revision = snapshot.get('sourceRevision')
+    live_revision = live.get('sourceRevision')
+    if (previous_revision is None or previous_revision != live_revision
+            or snapshot.get('observedAt') != live.get('observedAt')
+            or snapshot.get('expiresAt') != live.get('expiresAt')):
+        require(refresh_target and assessed.get('evidenceLevel') == 'CONNECTOR_RUNTIME_INVENTORY'
+                and snapshot.get('coverageComplete') is False
+                and type(previous_revision) is int and type(live_revision) is int and live_revision > previous_revision
+                and _freshness(live.get('observedAt'), live.get('expiresAt')) == 'CURRENT',
+                'TARGET_REGISTERED_INVENTORY_CHANGED')
+        # Use this exact connector read for both rendering and the persisted
+        # assessment, so another heartbeat cannot mix revisions in one draft.
+        candidate = service._build_target_snapshot(target['cluster_id'], target, live)
+        saved = service.repo.save_target_assessment(
+            migration['migration_id'], target['cluster_id'], candidate,
+        )['assessment']
+        require(saved.get('assessmentVersion') == context['assessmentVersion']
+                and saved.get('targetClusterId') == target['cluster_id'] and saved.get('snapshot') == candidate,
+                'TARGET_REGISTERED_INVENTORY_CHANGED')
+        context['targetInventoryDigest'] = digest(candidate)
     identity = {k:target[k] for k in ('cluster_id','cluster_name','customer_id','environment_id','environment_approved_version','platform')}
     identity['connectorId'] = live['connectorId']
     return identity
@@ -112,10 +130,10 @@ def deployment_policy(identity):
     return instance,repositories
 
 
-def build_package(service, migration, context, export, artifacts, selection, *, read_bundle, confirmations):
+def build_package(service, migration, context, export, artifacts, selection, *, read_bundle, confirmations, refresh_target=False):
     """Return the public preview and private server-rendered inputs separately."""
     selection = TargetPreviewSelection.model_validate(selection)
-    registered = registered_target(service,migration,context)
+    registered = registered_target(service,migration,context,refresh_target=refresh_target)
     instance, allowed = deployment_policy(registered)
     draft = migration['planning_draft']
     inventory = service.repo.get_source_inventory(migration['migration_id']).get('inventory') or {}

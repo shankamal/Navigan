@@ -309,6 +309,11 @@ class Service:
         if existing["status"] not in {"READY", "DEGRADED"}:
             raise ApiError(409, "TARGET_INVENTORY_UNAVAILABLE",
                            "Cluster Management connector inventory is missing or stale. Refresh it in Cluster Management and retry.")
+        return self._build_target_snapshot(cluster_id, registered, existing)
+
+    @staticmethod
+    def _build_target_snapshot(cluster_id, registered, existing):
+        """Project a captured connector inventory into target assessment evidence."""
         resources = existing.get("resources") or []
         # Include only source-observed resource kinds; unknown shapes remain
         # explicitly unclassified rather than being guessed.

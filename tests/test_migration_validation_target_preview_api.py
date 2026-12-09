@@ -1,29 +1,60 @@
 """Exercise the draft's offline target preview and destination policy boundaries."""
 import json
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 
 from navigan.modules.migration_management import validation_target_preview as tp, validation_plans as vp
+from navigan.modules.cluster_management import repository as cluster_repository
+from navigan.modules.migration_management.service import Service
 from navigan.modules.migration_management.validation_preparation import PreparationError
 from navigan.shared.errors import ApiError
 from test_migration_validation_source_preparation_api import scenario, EXP
 from test_migration_validation_registry_publication import REPO, SRC, SHA
 
 
-def setup(monkeypatch):
+def setup(monkeypatch, *, mock_registration=True):
     service,migration,context,workspace,client,*_=scenario(monkeypatch)
     identity=dict(cluster_id=context['targetClusterId'],cluster_name='target',customer_id=context['customerId'],
                   environment_id=context['environmentId'],environment_approved_version=1,platform=context['targetPlatform'],connectorId='connector')
-    monkeypatch.setattr(tp,'registered_target',lambda *a:identity)
+    if mock_registration:
+        monkeypatch.setattr(tp,'registered_target',lambda *a, **kw:identity)
     monkeypatch.setenv('MIGRATION_PLATFORM_INSTANCE_ID','platform-test')
     policy=dict(customerId=identity['customer_id'],environmentId=identity['environment_id'],targetClusterId=identity['cluster_id'],targetPlatform=identity['platform'],repositories=[REPO])
     monkeypatch.setenv('MIGRATION_TARGET_PREPARATION_POLICY',json.dumps([policy]))
     service.repo.get_source_inventory.return_value={'inventory':{'inventoryDigest':context['sourceInventoryDigest'],'resources':[]}}
     selection=dict(retainSourceNamespaces=True,images=[dict(sourceImage=SRC,targetRepository=REPO)])
     return service,migration,context,workspace,client,selection,policy
+
+
+def target_inventory_fixture(monkeypatch, service, migration, context):
+    target = dict(cluster_id=context['targetClusterId'], cluster_name='target', customer_id=context['customerId'],
+                  created_by='creator', environment_id=context['environmentId'], environment_approved_version=1,
+                  platform='EKS', status='ACTIVE', workflow={})
+    migration['target_configuration'] = dict(targetType='EXISTING_CLUSTER', clusterId=target['cluster_id'],
+                                             clusterName=target['cluster_name'], environmentId=target['environment_id'],
+                                             environmentApprovedVersion=1, platform='EKS')
+    now = datetime.now(timezone.utc)
+    live = dict(status='DEGRADED', connectorId='connector', sourceRevision=2, observedAt=now.isoformat(),
+                expiresAt=(now + timedelta(minutes=5)).isoformat())
+    prior = {**live, 'sourceRevision': 1, 'observedAt': (now - timedelta(minutes=1)).isoformat()}
+    snapshot = Service._build_target_snapshot(target['cluster_id'], target, prior)
+    context['targetInventoryDigest'] = tp.digest(snapshot)
+    assessment = dict(targetClusterId=target['cluster_id'], assessmentVersion=context['assessmentVersion'],
+                      evidenceLevel='CONNECTOR_RUNTIME_INVENTORY', snapshot=snapshot)
+    service.repo.get_target_assessment.return_value = {'assessment': assessment}
+    service.repo.save_target_assessment.side_effect = lambda _, __, observed: {
+        'assessment': {**assessment, 'snapshot': observed},
+    }
+    service._build_target_snapshot.side_effect = Service._build_target_snapshot
+    repository = Mock()
+    repository.get.return_value = target
+    repository.runtime_inventory.return_value = live
+    monkeypatch.setattr(cluster_repository, 'Repository', Mock(return_value=repository))
+    return target, live, repository
 
 
 def test_real_pipeline_preview_persistable_and_private(monkeypatch):
@@ -46,8 +77,10 @@ def test_real_pipeline_preview_persistable_and_private(monkeypatch):
     assert 'contentBase64' not in raw and 'publicationPlan' not in raw and 'documents' not in snapshot['report']
 
 
-def test_enabled_draft_seals_inputs_without_returning_manifests(monkeypatch):
-    service, migration, context, _, _, selection, _ = setup(monkeypatch)
+def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(monkeypatch):
+    service, migration, context, _, _, selection, _ = setup(monkeypatch, mock_registration=False)
+    target, live, repository = target_inventory_fixture(monkeypatch, service, migration, context)
+    original_digest = context['targetInventoryDigest']
     monkeypatch.setenv('MIGRATION_RUNTIME_VALIDATION_ENABLED', 'true')
     monkeypatch.setenv('MIGRATION_EKS_ADMISSION_ENABLED', 'true')
     monkeypatch.setenv('MIGRATION_EKS_ADMISSION_TARGET_ID', context['targetClusterId'])
@@ -76,6 +109,12 @@ def test_enabled_draft_seals_inputs_without_returning_manifests(monkeypatch):
     seal, inputs = service.repo.db.execute.call_args_list
     prepared = vp.ValidationPlan.model_validate_json(seal.args[1][6])
     documents = json.loads(inputs.args[1][1])
+    snapshot = Service._build_target_snapshot(target['cluster_id'], target, live)
+    expected_digest = tp.digest(snapshot)
+    assert expected_digest != original_digest
+    assert prepared.binding.targetInventoryDigest == result['context']['targetInventoryDigest'] == expected_digest
+    repository.runtime_inventory.assert_called_once_with(target['cluster_id'], cluster=target)
+    service.repo.save_target_assessment.assert_called_once_with(migration['migration_id'], target['cluster_id'], snapshot)
     assert result['planDigest'] == prepared.plan_digest()
     assert result['admissionAction'] == 'submit'
     assert not result['executionReady']
@@ -83,6 +122,26 @@ def test_enabled_draft_seals_inputs_without_returning_manifests(monkeypatch):
     assert list(documents) == [task.taskId for task in prepared.tasks]
     assert all(tp.digest(documents[task.taskId]) == task.inputDigest for task in prepared.tasks)
     assert all('spec' in document and document not in result.values() for document in documents.values())
+
+
+@pytest.mark.parametrize('change', ['connector', 'expired', 'same_revision', 'older_revision', 'complete', 'strict'])
+def test_draft_refresh_rejects_untrusted_inventory_and_strict_recheck(monkeypatch, change):
+    service, migration, context, _, _, _, _ = setup(monkeypatch, mock_registration=False)
+    _, live, _ = target_inventory_fixture(monkeypatch, service, migration, context)
+    if change == 'connector':
+        live['connectorId'] = 'replacement'
+    elif change == 'expired':
+        live['expiresAt'] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    elif change in {'same_revision', 'older_revision'}:
+        live['sourceRevision'] = 1 if change == 'same_revision' else 0
+    elif change == 'complete':
+        assessment = service.repo.get_target_assessment.return_value['assessment']
+        assessment['snapshot']['coverageComplete'] = True
+        context['targetInventoryDigest'] = tp.digest(assessment['snapshot'])
+
+    with pytest.raises(PreparationError, match='TARGET_REGISTERED_INVENTORY_CHANGED'):
+        tp.registered_target(service, migration, context, refresh_target=change != 'strict')
+    service.repo.save_target_assessment.assert_not_called()
 
 
 @pytest.mark.parametrize('change,reason', [('policy','TARGET_PREPARATION_POLICY_REQUIRED'),('customer','TARGET_PREPARATION_POLICY_REQUIRED'),('repo','PUBLICATION_DESTINATION_NOT_AUTHORIZED'),('image','COLLECTED_IMAGE_DIGEST_UNVERIFIED'),('inventory','TARGET_PREPARATION_SOURCE_INVENTORY_CHANGED')])

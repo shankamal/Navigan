@@ -129,7 +129,7 @@ def source_preparation(service, migration, context, export_id, *, client=None, t
     return report
 
 
-def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None):
+def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None, refresh_target=False):
     """Persist only a diagnostic snapshot of a server-owned, pinned export.
 
     The request identifies an export, never its key, digest, bytes, or findings.
@@ -215,7 +215,7 @@ def prepare_source_inputs(service, migration, context, export_id, *, client=None
         try:
             report['targetPreview'], package = build_package(
                 service, migration, context, export, workspace['artifacts'], target_preview,
-                read_bundle=read_bundle, confirmations=confirmations,
+                read_bundle=read_bundle, confirmations=confirmations, refresh_target=refresh_target,
             )
         except PreparationError as error:
             code = str(error)
@@ -229,12 +229,14 @@ def attach_source_preparation(service, migration, context, export_id, target_pre
     return prepared_context
 
 
-def prepare_draft_context(service, migration, context, export_id, target_preview):
+def prepare_draft_context(service, migration, context, export_id, target_preview, *, refresh_target=False):
     if not export_id:
         if target_preview is not None:
             fail('VALIDATION_EXPORT_REQUIRED', 'Select a verified export before preparing target mappings.')
         return context, None
-    report, package = prepare_source_inputs(service, migration, context, export_id, target_preview=target_preview)
+    report, package = prepare_source_inputs(
+        service, migration, context, export_id, target_preview=target_preview, refresh_target=refresh_target,
+    )
     blockers = list(context['preparationBlockers'])
     if report['coverage']['blockers']:
         blockers.append('SOURCE_PREPARATION_REVIEW_REQUIRED')
@@ -288,7 +290,9 @@ def create(service, identifier, body):
     if body['version'] != migration['version']:
         fail('CONCURRENT_UPDATE','Reload the current migration before creating a validation draft.')
     context = current_context(service,migration,body['workspaceId'])
-    context, package = prepare_draft_context(service,migration,context,body.get('exportId'),body.get('targetPreview'))
+    context, package = prepare_draft_context(
+        service, migration, context, body.get('exportId'), body.get('targetPreview'), refresh_target=True,
+    )
     plan_id = 'VAL-' + uuid.uuid4().hex
     plan = None
     if (admission_target(context) and package

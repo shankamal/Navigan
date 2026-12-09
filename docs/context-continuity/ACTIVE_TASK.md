@@ -2,13 +2,9 @@
 
 ## Current action
 
-Apply the layout v2 collector transition patch to a clean WSL branch from `c987e9dde16ec76e0827d617b20e80cd7b00f3f0` and run `python -m pytest -q tests/test_migration_api_prod_deployment.py tests/test_workspace_worker_deployment.py`. After review and merge, use `scripts/deploy-migration-api-prod.py --profile navigan --prepare --collector-transition` to stage a revised PROD plan. Keep the PROD rollout paused until that plan is approved.
+Apply `Navigan_target_preview_inventory_refresh.patch` to a clean WSL branch from `05f76dfc9411b0d73ee2ef9c34437b47bab9e4cd`. Run `python -m pytest -q -m 'not integration' tests/test_migration*.py tests/test_release_planner.py tests/test_workspace_worker_deployment.py`. Review and publish the candidate through the normal approval process. Plan and approve any PROD rollout separately.
 
-Use the approved plan to refresh and stabilize the image collector before executing the API change set. Refresh the repository collector from the newly deployed API while preserving the existing schedule, then run `scripts/deploy-migration-api-prod.py --profile navigan --verify-collector-transition PLAN`. Schedule the transition during a quiet collection window because the old repository collector can lease jobs until its update completes.
-
-Keep the current RetailFlow 13/22 draft as the baseline. After rollout, rerun source checks, confirm the API ServiceAccount from `rbac.yaml`, refresh the workspace index, collect the selected definition, and create a new source validation draft.
-
-The missing ConfigMaps still need source provenance. The two PVCs need controller-binding verification. The four out-of-scope definitions and three target prerequisites still need review. Keep the approved target execution gates in place.
+Keep RetailFlow draft `VAL-aea0934255e0493890d0c2177a81c739` and export `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` as the 14/22 source checkpoint. After rollout, retry the offline preview for `dbs-sims-clus2` using that export if it still matches the source workspace. Verify controller-managed bindings for `data-postgres-0` and `data-redis-0` against the `data` templates on StatefulSets `postgres` and `redis`. Trace the three missing ConfigMaps to the actual source deployment inputs. Four out-of-scope documents, two target Secrets, and target namespace preparation remain for separate review.
 
 ## Migration sequence
 
