@@ -8,6 +8,12 @@
 - PR #38 merged the mixed-manifest candidate at `c987e9dde16ec76e0827d617b20e80cd7b00f3f0`. Five GitHub checks and 101 focused WSL tests passed. PROD preparation verified the API and image collector settings and observed the repository schedule enabled. The API change set remained unexecuted when the rollout was paused. WSL confirmed layout v2 and the absence of a reviewed package transition for this release.
 - The approved release-helper candidate pins both live Lambda packages, the checkout and image collector fingerprint, and the repository schedule. It verifies the staged API package and the collector rollout before executing the API change set. The post-rollout check requires the API and repository collector to run the same reviewed package on layout v2 with the original schedule. The isolated release-helper and collector suites passed 98 tests against files from the merged revision. WSL validation, publication, merge, a revised PROD plan, and rollout approval are pending. Live private EKS validation remains separate.
 
+## Verified PROD rollout and target-preview follow-up
+
+- PR #39 merged at `05f76dfc9411b0d73ee2ef9c34437b47bab9e4cd`. PROD verified the image collector rollout at 1/1, the Migration API and repository collector packages, and the enabled repository schedule. The authenticated RetailFlow smoke test collected the API ServiceAccount from `kubernetes/base/rbac.yaml` and advanced source coverage to 14/22.
+- Draft `VAL-aea0934255e0493890d0c2177a81c739` retained 14/22 using export `EXP-a80daeb1c67c4f3a93c9bdd4fe7c18ad` but reported `TARGET_REGISTERED_INVENTORY_CHANGED`. PROD diagnosis confirmed the same active connector and a newer current revision observed after draft creation. The original revision available to the preview could not be reconstructed from the latest-only runtime inventory.
+- The approved targeted candidate reuses the captured inventory during offline draft creation if a newer, fresh report from the same connector advances an incomplete target assessment. It pins the rendered and stored contexts to that captured snapshot. Submit, approve, and execute retain their strict checks. Local verification passed 1,213 migration and release tests with one integration test deselected. Publishing, PROD rollout, and verification of both StatefulSet PVC bindings remain pending.
+
 ## Earlier Batch 2 local checkpoint
 
 - WSL worktree `~/Navigan-batch02-main`, branch `feature/migration-batch02`, based on `2f531e8`.
