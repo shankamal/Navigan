@@ -52,7 +52,7 @@ def discover_eks_control_plane(*, name, region, client=None):
     }
 
 
-def resolve_private_eks_target(*, registered_arn, region, client=None):
+def resolve_private_eks_target(*, registered_arn, region, client=None, private_only=False):
     """Resolve TLS settings from EKS using a server-owned target registration."""
     match = re.fullmatch(
         r"arn:[a-z0-9-]+:eks:([a-z0-9-]+):[0-9]{12}:cluster/([A-Za-z0-9][A-Za-z0-9_-]{0,99})",
@@ -66,7 +66,10 @@ def resolve_private_eks_target(*, registered_arn, region, client=None):
         raise ValueError("EKS_TARGET_IDENTITY_MISMATCH")
     if cluster.get("status") != "ACTIVE":
         raise ValueError("EKS_TARGET_NOT_ACTIVE")
-    if (cluster.get("resourcesVpcConfig") or {}).get("endpointPrivateAccess") is not True:
+    vpc = cluster.get("resourcesVpcConfig") or {}
+    if private_only and vpc.get("endpointPublicAccess") is not False:
+        raise ValueError("EKS_PRIVATE_ONLY_REQUIRED")
+    if vpc.get("endpointPrivateAccess") is not True:
         raise ValueError("EKS_PRIVATE_ENDPOINT_UNAVAILABLE")
 
     endpoint = cluster.get("endpoint")

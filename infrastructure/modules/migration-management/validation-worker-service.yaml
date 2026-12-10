@@ -18,6 +18,10 @@ Parameters:
   TargetId:
     Type: String
     AllowedPattern: 'CLU-[a-f0-9]{32}'
+  UseScopedValidatorRegistry:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
   DesiredCount:
     Type: Number
     Default: 0
@@ -77,6 +81,7 @@ Resources:
             - {Name: VALIDATOR_DB_SECRET_ARN, Value: !Ref ValidatorDatabaseSecretArn}
             - {Name: DB_CA_BUNDLE, Value: /app/certs/global-bundle.pem}
             - {Name: MIGRATION_EKS_ADMISSION_TARGET_ID, Value: !Ref TargetId}
+            - {Name: MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED, Value: !Ref UseScopedValidatorRegistry}
             - {Name: MIGRATION_EKS_ADMISSION_CLUSTER_ARN, Value: !Ref TargetClusterArn}
             - {Name: MIGRATION_EKS_ADMISSION_ROLE_ARN, Value: !GetAtt ValidatorRole.Arn}
           LogConfiguration:

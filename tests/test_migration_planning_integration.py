@@ -105,6 +105,36 @@ def test_planning_persistence_audit_concurrency_and_idempotency():
         )
 
 
+def create_validator_targets(db):
+    customer = create_customer(body={"cloudProviders": ["AWS"]})["customerId"]
+    environment = "ENV-" + uuid.uuid4().hex
+    targets = ["CLU-" + uuid.uuid4().hex for _ in range(3)]
+    db.execute(
+        """INSERT INTO environment_management.environments
+           (environment_id,customer_id,provider_code,kubernetes_distribution,environment_name,
+            environment_type,status,configuration_schema_version,created_by)
+           VALUES (%s,%s,'AWS','EKS','Validator test','DEV','ACTIVE','1','test')""",
+        [environment, customer],
+    )
+    db.execute(
+        """INSERT INTO environment_management.environment_versions
+           (environment_id,version,snapshot,created_by) VALUES (%s,1,%s::jsonb,'test')""",
+        [environment, json.dumps({"configuration": {
+            "account":{"accountId":"111111111111"},"location":{"region":"ap-south-1"},
+        }})],
+    )
+    for target in targets:
+        db.execute(
+            """INSERT INTO cluster_management.clusters
+               (cluster_id,customer_id,environment_id,environment_approved_version,platform,cluster_name,
+                provisioning_role_arn,external_id_secret_arn,terraform_module_version,terraform_state_key,
+                status,created_by,updated_by)
+               VALUES (%s,%s,%s,1,'EKS',%s,'test','test','1','test','ACTIVE','test','test')""",
+            [target, customer, environment, target],
+        )
+    return customer, environment, targets
+
+
 def test_target_validator_registry_binds_each_target_and_limits_database_grants():
     from pathlib import Path
 
@@ -112,31 +142,8 @@ def test_target_validator_registry_binds_each_target_and_limits_database_grants(
 
     from navigan.modules.migration_management.validation_registrations import read_registration, registration_digest
 
-    customer = create_customer(body={"cloudProviders": ["AWS"]})["customerId"]
-    environment = "ENV-" + uuid.uuid4().hex
-    targets = ["CLU-" + uuid.uuid4().hex for _ in range(3)]
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db:
-        db.execute(
-            """INSERT INTO environment_management.environments
-               (environment_id,customer_id,provider_code,kubernetes_distribution,environment_name,
-                environment_type,status,configuration_schema_version,created_by)
-               VALUES (%s,%s,'AWS','EKS','Validator test','DEV','ACTIVE','1','test')""",
-            [environment, customer],
-        )
-        db.execute(
-            """INSERT INTO environment_management.environment_versions
-               (environment_id,version,snapshot,created_by) VALUES (%s,1,'{}','test')""",
-            [environment],
-        )
-        for target in targets:
-            db.execute(
-                """INSERT INTO cluster_management.clusters
-                   (cluster_id,customer_id,environment_id,environment_approved_version,platform,cluster_name,
-                    provisioning_role_arn,external_id_secret_arn,terraform_module_version,terraform_state_key,
-                    status,created_by,updated_by)
-                   VALUES (%s,%s,%s,1,'EKS',%s,'test','test','1','test','ACTIVE','test','test')""",
-                [target, customer, environment, target],
-            )
+        customer, environment, targets = create_validator_targets(db)
         for target in targets[:2]:
             db.execute(
                 """INSERT INTO migration_management.target_validator_registrations

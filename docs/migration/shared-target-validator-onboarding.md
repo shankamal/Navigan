@@ -50,4 +50,18 @@ Implementation, publication, merge, and infrastructure or production rollout are
 
 Migration 036 adds empty registration storage. The Migration API role receives read access only. The registry path requires `MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED=true` in addition to the existing runtime and EKS admission controls. The new flag is unset by default. The opt-in path uses the current registration for authorization, records a stable registration digest in prepared plans, and checks it again at submission and approval.
 
-The next increment supplies the audited registration and readiness-evidence writer and the target-isolated queue interface. Registry-backed plans cannot enqueue a job in this foundation. The legacy path remains available under its existing controls when the new flag is disabled. Old offline drafts and legacy plan digests retain their format.
+At the foundation checkpoint, registry-backed plans could record their registration binding but could not enqueue work. Offline drafts and legacy plan digests retain their format. The legacy path remains available under its existing controls when the registry flag is disabled.
+
+## Scoped EKS worker implementation
+
+Migration 037 adds audited enrollment, readiness attestation and disablement. It binds each target to a dedicated database login, a dedicated AWS task role and an approved namespace list. The Migration API locks the current ready registration in the enqueue transaction. The database derives worker scope from the authenticated login and checks the binding throughout claim, renewal and evidence submission. Legacy workers cannot access registry-bound plans. The worker stack leaves `UseScopedValidatorRegistry` disabled by default.
+
+Use the same onboarding sequence for each registered EKS target after the database, API and worker release has been approved.
+
+1. Confirm the active target and pinned environment in Cluster Management. Provision the dedicated task role and database login through the approved infrastructure process. Grant the login only the scoped worker role for validation. Use a separately authorized operator login for enrollment and attestation.
+2. Confirm private EKS endpoint reachability from the worker network. Set up EKS authentication for the dedicated task role, namespace RBAC and the existing dry-run admission guard. The worker heartbeat needs Kubernetes `get` on each exact approved Namespace object. Use a narrowly scoped cluster role and binding for those reads and keep workload permissions in the approved namespaces.
+3. Call `enroll_target_validator` with the registered target, expected revision, worker login, task role ARN and reviewed namespaces. Verify private routing, guard enforcement and RBAC for that identity through the approved management path. Record the three checks and a non-sensitive evidence reference with `attest_target_validator` for the returned revision. Attestation expires after 24 hours and requires a fresh heartbeat.
+4. Run the approved worker with the scoped registry option enabled. It verifies the exact private EKS target, task role and authenticated namespace access before reporting readiness. Enable registry dispatch through the reviewed API release controls. Create a fresh plan bound to the ready registration, then follow the existing independent approval and execution flow.
+5. Use `disable_target_validator` with the current revision to revoke dispatch for a target. Disablement retires its queued and running validation jobs. Re-enrollment requires a new revision, attestation and heartbeat.
+
+Local tests exercise two database logins and two targets, lease and evidence isolation, disablement, API enqueue checks, and the private namespace probe with a mocked EKS transport. The authorized EKS pilot still needs to verify private access from the deployed worker, the admission guard and namespace RBAC against the real executor identity, and dry-run behavior.

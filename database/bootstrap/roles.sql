@@ -4,6 +4,8 @@ DO $$ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_api') THEN CREATE ROLE navigan_api NOLOGIN; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_events') THEN CREATE ROLE navigan_events NOLOGIN; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_validator') THEN CREATE ROLE navigan_validator NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_validator_operator') THEN CREATE ROLE navigan_validator_operator NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_scoped_validator') THEN CREATE ROLE navigan_scoped_validator NOLOGIN; END IF;
 END $$;
 GRANT USAGE ON SCHEMA customer_management, platform TO navigan_api;
 GRANT SELECT,INSERT,UPDATE ON customer_management.customers TO navigan_api;
@@ -121,3 +123,17 @@ GRANT UPDATE (status,version,updated_at) ON migration_management.validation_plan
 GRANT UPDATE (status,lease_token,lease_until,updated_at) ON migration_management.validation_jobs TO navigan_validator;
 GRANT INSERT ON migration_management.validation_job_evidence TO navigan_validator;
 GRANT SELECT (task_id) ON migration_management.validation_job_evidence TO navigan_validator;
+
+-- Existing target-scoped worker and enrollment roles only use the reviewed SQL interface.
+REVOKE SELECT ON migration_management.validation_worker_context_internal FROM navigan_validator;
+GRANT USAGE ON SCHEMA migration_management TO navigan_validator_operator,navigan_scoped_validator;
+GRANT SELECT ON migration_management.target_validator_audit TO navigan_validator_operator;
+GRANT EXECUTE ON FUNCTION migration_management.enroll_target_validator(text,bigint,name,text,text[]),
+ migration_management.attest_target_validator(text,bigint,text[],text),
+ migration_management.disable_target_validator(text,bigint) TO navigan_validator_operator;
+GRANT EXECUTE ON FUNCTION migration_management.scoped_validator_registration(),
+ migration_management.scoped_validator_heartbeat(bigint,text),migration_management.scoped_validator_claim(),
+ migration_management.scoped_validator_inputs(text,text,boolean),
+ migration_management.scoped_validator_complete(text,text,jsonb),
+ migration_management.scoped_validator_fail(text,text) TO navigan_scoped_validator;
+GRANT EXECUTE ON FUNCTION migration_management.lock_registered_validation_dispatch(text,text) TO navigan_api;
