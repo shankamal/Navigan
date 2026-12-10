@@ -64,6 +64,17 @@ def test_exact_plan_digest_required():
     assert vp.transition(row,'submit','maker',row['plan_digest'],NOW)=='SUBMITTED'
 
 
+def test_registration_binding_preserves_existing_plan_digests():
+    row = prepared()
+    plan = ValidationPlan.model_validate_json(vp.json_text(row['prepared_plan']))
+    assert 'executorRegistrationDigest' not in plan.model_dump(mode='json')
+    assert plan.plan_digest() == vp.digest(row['prepared_plan'])
+
+    bound = plan.model_copy(update={'executorRegistrationDigest': 'b' * 64})
+    assert bound.plan_digest() != plan.plan_digest()
+    assert ValidationPlan.model_validate_json(bound.model_dump_json()).plan_digest() == bound.plan_digest()
+
+
 def test_expired_plan_rejected():
     row=prepared()
     assert_code('VALIDATION_PLAN_EXPIRED',vp.transition,row,'submit','maker',row['plan_digest'],NOW+timedelta(hours=1))
@@ -96,7 +107,7 @@ def test_prepared_eks_job_is_queued_with_exact_approved_digest(monkeypatch):
     monkeypatch.setattr(vp, 'current_context', lambda *args: context)
     monkeypatch.setattr(vp, 'attach_source_preparation', lambda *args: context)
     monkeypatch.setattr(vp, 'require_prepared', lambda *args: sealed)
-    monkeypatch.setattr(vp, 'public', lambda updated, access: updated)
+    monkeypatch.setattr(vp, 'public', lambda updated, access, registration=None: updated)
     monkeypatch.setattr(vp, 'audit', Mock())
     service = Mock()
     service.repo.db.execute.return_value.fetchone.side_effect = [

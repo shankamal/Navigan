@@ -109,6 +109,7 @@ GRANT SELECT,INSERT,UPDATE ON migration_management.validation_plans,
 GRANT SELECT ON migration_management.validation_job_evidence TO navigan_api;
 GRANT INSERT ON migration_management.validation_plan_inputs TO navigan_api;
 GRANT SELECT (plan_id) ON migration_management.validation_plan_inputs TO navigan_api;
+GRANT SELECT ON migration_management.target_validator_registrations TO navigan_api;
 
 GRANT USAGE ON SCHEMA migration_management TO navigan_validator;
 GRANT SELECT ON migration_management.validation_worker_context,
