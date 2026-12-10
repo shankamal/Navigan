@@ -54,7 +54,7 @@ def repository_name(value):
     return bool(sep and HOST.fullmatch(host) and host != 'localhost' and REPO.fullmatch(path))
 
 
-def registered_target(service, migration, context, *, refresh_target=False):
+def target_registration(service, migration, context):
     # Reuse the customer-scoped Cluster Management repository used by target
     # selection. Never accept identity, environment, or connector IDs from UI.
     from navigan.modules.cluster_management.repository import Repository as ClusterRepository
@@ -70,6 +70,11 @@ def registered_target(service, migration, context, *, refresh_target=False):
             and target['environment_approved_version'] == config.get('environmentApprovedVersion')
             and target['status'] == 'ACTIVE' and (target.get('workflow') or {}).get('ownershipStatus') != 'ARCHIVED',
             'TARGET_REGISTRATION_CHANGED')
+    return repo, target
+
+
+def registered_target(service, migration, context, *, refresh_target=False):
+    repo, target = target_registration(service, migration, context)
     assessed = service.repo.get_target_assessment(migration['migration_id']).get('assessment') or {}
     snapshot = assessed.get('snapshot') or {}
     live = repo.runtime_inventory(target['cluster_id'], cluster=target)

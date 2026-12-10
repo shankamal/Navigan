@@ -129,12 +129,33 @@ def source_preparation(service, migration, context, export_id, *, client=None, t
     return report
 
 
-def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None, refresh_target=False):
-    """Persist only a diagnostic snapshot of a server-owned, pinned export.
+def read_export_manifest(client, workspace, export_id, *, bucket, kms_key, owner, prefix):
+    """Resolve only an exact, server-derived workspace export object."""
+    if not isinstance(export_id, str) or not re.fullmatch(r'EXP-[a-f0-9]{32}', export_id):
+        fail('VALIDATION_EXPORT_INVALID', 'Select a valid workspace export ID.')
+    key = prefix + 'exports/' + export_id + '.json'
+    # Only the backend-generated exact export key is inspected. Resolve the
+    # version and full-object checksum from S3, then GET that exact version.
+    try:
+        head = client.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=owner, ChecksumMode='ENABLED')
+        raw_checksum = base64.b64decode(head.get('ChecksumSHA256',''), validate=True)
+        if (len(raw_checksum) != 32 or head.get('ChecksumType') not in {None, 'FULL_OBJECT'}
+                or head.get('ServerSideEncryption') != 'aws:kms' or head.get('SSEKMSKeyId') != kms_key
+                or type(head.get('ContentLength')) is not int or not 0 < head['ContentLength'] <= MAX_JSON):
+            raise ValueError()
+        pin = {'bucket':bucket, 'key':key, 'versionId':head.get('VersionId'),
+               'sha256':raw_checksum.hex(), 'sizeBytes':head['ContentLength']}
+        export = read_pinned_json(client, pin, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
+    except Exception:
+        fail('VALIDATION_EXPORT_UNAVAILABLE', 'The selected export could not be verified within this workspace. Create or select a current export.')
+    if (export.get('exportId') != export_id or type(workspace.get('inventoryVersion')) is not int
+            or export.get('inventoryVersion') != workspace.get('inventoryVersion')):
+        fail('VALIDATION_EXPORT_IDENTITY_MISMATCH', 'The selected export identity does not match its stored content.')
+    return export, pin
 
-    The request identifies an export, never its key, digest, bytes, or findings.
-    No target mutation, plan sealing, or publication is performed.
-    """
+
+def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None, refresh_target=False):
+    """Build a diagnostic snapshot from a server-owned, pinned export."""
     identifier = migration['migration_id']
     workspace_id = context['workspaceId']
     if not isinstance(export_id, str) or not re.fullmatch(r'EXP-[a-f0-9]{32}', export_id):
@@ -157,26 +178,10 @@ def prepare_source_inputs(service, migration, context, export_id, *, client=None
         fail('VALIDATION_WORKSPACE_STALE', 'Select a current workspace with completed collection.')
     bucket, kms_key, owner = storage_configuration()
     prefix = storage_prefix(migration['customer_id'], identifier, workspace_id, workspace)
-    key = prefix + 'exports/' + export_id + '.json'
     client = client or s3_client(fast=True)
     deadline = time.monotonic() + 12
-    # Only the backend-generated exact export key is inspected. Resolve the
-    # version and full-object checksum from S3, then GET that exact version.
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=owner, ChecksumMode='ENABLED')
-        raw_checksum = base64.b64decode(head.get('ChecksumSHA256',''), validate=True)
-        if (len(raw_checksum) != 32 or head.get('ChecksumType') not in {None, 'FULL_OBJECT'}
-                or head.get('ServerSideEncryption') != 'aws:kms' or head.get('SSEKMSKeyId') != kms_key
-                or type(head.get('ContentLength')) is not int or not 0 < head['ContentLength'] <= MAX_JSON):
-            raise ValueError()
-        pin = {'bucket':bucket, 'key':key, 'versionId':head.get('VersionId'),
-               'sha256':raw_checksum.hex(), 'sizeBytes':head['ContentLength']}
-        export = read_pinned_json(client, pin, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
-    except Exception:
-        fail('VALIDATION_EXPORT_UNAVAILABLE', 'The selected export could not be verified within this workspace. Create or select a current export.')
-    if (export.get('exportId') != export_id or type(workspace.get('inventoryVersion')) is not int
-            or export.get('inventoryVersion') != workspace.get('inventoryVersion')):
-        fail('VALIDATION_EXPORT_IDENTITY_MISMATCH', 'The selected export identity does not match its stored content.')
+    export, pin = read_export_manifest(client, workspace, export_id, bucket=bucket, kms_key=kms_key,
+                                       owner=owner, prefix=prefix)
     configuration = (source.get('delivery_configuration') or {}).get('deploymentDiscovery') or {}
     confirmations = configuration.get('confirmations') or []
     consumed = 0

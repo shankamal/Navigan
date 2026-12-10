@@ -375,7 +375,13 @@ def execute(event, principal, correlation):
 
         if not mutating:
             access.require("migration.view")
-            if route in {"validation_plan_list", "validation_plan_get"}:
+            parameters = event.get("queryStringParameters") or {}
+            if route == "validation_plan_list" and "workspaceId" in parameters:
+                from .validation_choices import get_choices
+
+                value = get_choices(Service(repo, access, correlation), identifier,
+                                    parameters["workspaceId"], parameters.get("exportId"))
+            elif route in {"validation_plan_list", "validation_plan_get"}:
                 value = validation_plans.retrieve(Service(repo, access, correlation), identifier, action)
             elif route == "source_cluster_list":
                 value = repo.list_source_clusters(query_of(event))
