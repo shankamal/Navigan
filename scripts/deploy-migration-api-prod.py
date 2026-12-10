@@ -437,6 +437,9 @@ REVIEWED_LAYOUT2_PACKAGES = {
     # PR #49: the verified ZIP delta is limited to guided assessment API modules.
     ('Mbx1SbLoLkThAxCch06UGPd6BEezPMeNIzEgi+KxnpU=',
      '6w9itsqXg+4YCTfCl2kjwRjjSreOUA1YQtERCeQefP8='): 'edd57bb518f99a2d61f4758d5ef9c8b5085fef790d9d46d521410a5dc57a0c70',
+    # PR #51: the verified ZIP delta is limited to the guided choices module.
+    ('6w9itsqXg+4YCTfCl2kjwRjjSreOUA1YQtERCeQefP8=',
+     'rDcGATW2jbXjI16F9cOugJIU/1e2KQ27WW6DN7aeaoI='): 'edd57bb518f99a2d61f4758d5ef9c8b5085fef790d9d46d521410a5dc57a0c70',
 }
 
 
