@@ -125,7 +125,12 @@ def test_migration_routes_require_jwt_scope_and_least_privilege():
         or key.startswith("POST /api/v1/migrations")
         or key.startswith("PUT /api/v1/migrations")
     }
+    plan = "/api/v1/migrations/{migrationId}/validation-plans"
+    plan_item = plan + "/{validationPlanId}"
+    validation_routes = {f"GET {plan}", f"POST {plan}", f"GET {plan_item}",
+                         *(f"POST {plan_item}/{action}" for action in ("submit", "approve", "execute", "cancel"))}
     assert set(human_routes) == {
+        *validation_routes,
         "POST /api/v1/migrations",
         "GET /api/v1/migrations",
         "GET /api/v1/migrations/{migrationId}",
@@ -156,6 +161,10 @@ def test_migration_routes_require_jwt_scope_and_least_privilege():
         in human_routes
     )
 
+    for resource in migration["Resources"].values():
+        if resource["Type"] == "AWS::ApiGatewayV2::Route" and resource["Properties"]["RouteKey"] in validation_routes:
+            assert resource["Condition"] == "IsDev"
+            assert resource["Properties"]["Target"] == {"Fn::Join": ["/", ["integrations", {"Ref": "MigrationIntegration"}]]}
     for route in human_routes.values():
         assert route["AuthorizationType"] == "JWT"
         assert route["AuthorizerId"] == {"Ref": "AuthorizerId"}

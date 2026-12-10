@@ -68,6 +68,14 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  DevMigrationTargetPreparationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  DevMigrationScopedValidationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   MigrationWorkspaceBucketName:
     Type: String
     Default: ''
@@ -243,6 +251,8 @@ Resources:
       Parameters:
         DeploymentEnvironment: !Ref DeploymentEnvironment
         MigrationSourceFirstEnabled: !Ref MigrationSourceFirstEnabled
+        DevMigrationTargetPreparationEnabled: !Ref DevMigrationTargetPreparationEnabled
+        DevMigrationScopedValidationEnabled: !Ref DevMigrationScopedValidationEnabled
         WorkspaceBucketName: !Ref MigrationWorkspaceBucketName
         WorkspaceKmsKeyArn: !Ref MigrationWorkspaceKmsKeyArn
         WorkspaceBucketOwner: !Ref MigrationWorkspaceBucketOwner

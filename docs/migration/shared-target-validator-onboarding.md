@@ -65,3 +65,20 @@ Use the same onboarding sequence for each registered EKS target after the databa
 5. Use `disable_target_validator` with the current revision to revoke dispatch for a target. Disablement retires its queued and running validation jobs. Re-enrollment requires a new revision, attestation and heartbeat.
 
 Local tests exercise two database logins and two targets, lease and evidence isolation, disablement, API enqueue checks, and the private namespace probe with a mocked EKS transport. The authorized EKS pilot still needs to verify private access from the deployed worker, the admission guard and namespace RBAC against the real executor identity, and dry-run behavior.
+
+## DEV release preparation
+
+Use the existing connected DEV release context and a committed reviewed checkout. Record the actual last-successful DEV release, register both pilot targets and verify the database history before preparing a release. Use the approved database operator path for the two NOLOGIN group roles in `database/bootstrap/roles.sql`. The DEV executor checks these before migration 037 and checks the operator and worker function grants after it is applied.
+
+Set `repositories.validation-worker` to the existing authorized DEV ECR repository in the private DEV build configuration. Build the dedicated image separately from the normal application manifest.
+
+```bash
+bash scripts/build.sh dev --validator-image
+jq -er '.components["validation-worker"].uri' .navigan-release/state/validation-worker-manifest.json
+```
+
+The image uses the validator Dockerfile and AMD64. The build verifies that the worker imports under UID 10001 in a read-only, network-disabled container before it pushes the image. Feed the returned digest into the existing validator service template's `WorkerImage` parameter. The build neither creates the registry nor changes ECS.
+
+Use the existing advanced DEV prepare and saved-plan execution workflow for admission configuration. The initial plan leaves `DevMigrationScopedValidationEnabled=false`. Verify that the existing API authorizer, JWT scope and MigrationIntegration own all seven validation routes. The prepare step rejects routes with different live ownership. Use `DevMigrationTargetPreparationEnabled=true` with the existing source-first setting for offline preview. After the pilot worker is ready, explicitly set `DevMigrationScopedValidationEnabled=true` through the DEV target configuration's `parameterOverrides` and prepare a fresh plan before requesting execution approval. This enables runtime and EKS admission through the registry. The Migration API takes no fixed target ID.
+
+Verify the saved plan's flags and route ownership after execution. If the pilot must stop, disable the target registration and stop its worker. Turn off DEV scoped validation through a separately reviewed settings plan if the issue affects the entire release. The normal saved-plan rollback can remove validation routes introduced by that release and restores the prior Lambda configuration. Keep migration 037 and its audit records in the forward-only database history.

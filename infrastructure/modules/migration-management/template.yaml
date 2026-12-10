@@ -5,6 +5,14 @@ Description: Navigan assessment-only Migration Management API
 Parameters:
   DeploymentEnvironment: {Type: String, AllowedValues: [dev, prod]}
   MigrationSourceFirstEnabled: {Type: String, Default: 'false', AllowedValues: ['true','false']}
+  DevMigrationTargetPreparationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  DevMigrationScopedValidationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   GitHubAppId: {Type: String, Default: ''}
   GitHubAppPrivateKeySecretArn: {Type: String, Default: ''}
   GitHubAppPrivateKeyKmsKeyArn: {Type: String, Default: ''}
@@ -36,6 +44,14 @@ Parameters:
     AllowedPattern: '^$|^arn:[a-z-]+:iam::(?!000000000000)[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'
 
 Rules:
+  DevScopedValidationRequiresPreparation:
+    RuleCondition: !Equals [!Ref DevMigrationScopedValidationEnabled, 'true']
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref DeploymentEnvironment, dev]
+          - !Equals [!Ref MigrationSourceFirstEnabled, 'true']
+          - !Equals [!Ref DevMigrationTargetPreparationEnabled, 'true']
+        AssertDescription: Scoped validation requires DEV source-first migration and target preparation.
   MigrationWorkspaceRequired:
     RuleCondition: !Equals [!Ref MigrationSourceFirstEnabled, 'true']
     Assertions:
@@ -65,6 +81,7 @@ Globals:
         DB_SECRET_ARN: {Ref: ApiDatabaseSecretArn}
 
 Conditions:
+  IsDev: !Equals [!Ref DeploymentEnvironment, dev]
   IsProd: !Equals [!Ref DeploymentEnvironment, prod]
   MigrationGithubConfigured: !And [!Not [!Equals [!Ref GitHubAppId, '']], !Not [!Equals [!Ref GitHubAppPrivateKeySecretArn, '']]]
   MigrationGithubKeyConfigured: !Not [!Equals [!Ref GitHubAppPrivateKeyKmsKeyArn, '']]
@@ -163,6 +180,10 @@ Resources:
       Environment:
         Variables:
           MIGRATION_SOURCE_FIRST_ENABLED: !Ref MigrationSourceFirstEnabled
+          MIGRATION_TARGET_PREPARATION_ENABLED: !If [IsDev, !Ref DevMigrationTargetPreparationEnabled, !Ref 'AWS::NoValue']
+          MIGRATION_RUNTIME_VALIDATION_ENABLED: !If [IsDev, !Ref DevMigrationScopedValidationEnabled, !Ref 'AWS::NoValue']
+          MIGRATION_EKS_ADMISSION_ENABLED: !If [IsDev, !Ref DevMigrationScopedValidationEnabled, !Ref 'AWS::NoValue']
+          MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED: !If [IsDev, !Ref DevMigrationScopedValidationEnabled, !Ref 'AWS::NoValue']
           GITHUB_APP_ID: !Ref GitHubAppId
           GITHUB_APP_PRIVATE_KEY_SECRET_ARN: !Ref GitHubAppPrivateKeySecretArn
           SOURCE_REGISTRY_ALLOWED_ROLE_ARNS: !If
@@ -248,6 +269,90 @@ Resources:
       SourceArn:
         Fn::Sub: >-
           arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/v1/*/api/v1/source-clusters*
+
+  DevValidationListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: GET /api/v1/migrations/{migrationId}/validation-plans
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: GET /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationSubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/submit
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationApproveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/approve
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationExecuteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/execute
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevValidationCancelRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/cancel
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
 
   NaviganProdArtifactRoute0:
     Type: AWS::ApiGatewayV2::Route

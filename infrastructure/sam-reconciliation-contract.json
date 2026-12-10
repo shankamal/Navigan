@@ -1,11 +1,11 @@
 {
   "version": 2,
   "sources": {
-    "infrastructure/template.yaml": "f00aee22e2b3c8191b1553b68ac589d4dcf28c42bd30317d25f65f281faa8859",
+    "infrastructure/template.yaml": "3ada858a7f14d6fc006863800dd4f0ee5891c8acef7d7f57b474512cc4a735bd",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
     "infrastructure/modules/environment-management/template.yaml": "b836162e08d8387d29659f6efaba4eb5087f964771530f00dfd2b65ae9a5517e",
     "infrastructure/modules/cluster-management/template.yaml": "032170337a30a30ce4cb8e6757a4ebd3982d989fcc8d37f9ec6116917a3ba18c",
-    "infrastructure/modules/migration-management/template.yaml": "b0c63a14e8a33bb6c29808f7ec22e60968e12abe60f61d4836df9cedbf85ae18",
+    "infrastructure/modules/migration-management/template.yaml": "0d6890c5b0af7ef346ac511790f7cc512646c8ebfebb9c3a539c5599341b0ab2",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
   },
@@ -30,6 +30,8 @@
     "MigrationConnectorImageDigest",
     "SourceConnectorDeliveryRoleArn",
     "MigrationSourceFirstEnabled",
+    "DevMigrationTargetPreparationEnabled",
+    "DevMigrationScopedValidationEnabled",
     "MigrationWorkspaceBucketName",
     "MigrationWorkspaceKmsKeyArn",
     "MigrationWorkspaceBucketOwner",
@@ -1087,6 +1089,24 @@
       },
       {
         "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationListRoute",
+        "routeKey": "GET /api/v1/migrations/{migrationId}/validation-plans",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationListRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationGetRoute",
+        "routeKey": "GET /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationGetRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
         "sourceLogicalId": "ListSourceClustersRoute",
         "routeKey": "GET /api/v1/source-clusters",
         "owner": {
@@ -1254,6 +1274,51 @@
         "owner": {
           "captureStack": "root--MigrationManagement",
           "logicalId": "RunMigrationTargetAssessmentRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationCreateRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationCreateRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationApproveRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/approve",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationApproveRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationCancelRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/cancel",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationCancelRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationExecuteRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/execute",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationExecuteRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevValidationSubmitRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/submit",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevValidationSubmitRoute"
         }
       },
       {

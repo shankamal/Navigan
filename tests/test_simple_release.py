@@ -72,6 +72,30 @@ def test_build_remembers_complete_manifest_and_does_not_deploy(monkeypatch, tmp_
     assert "--baseline-manifest" in commands[1] and "--initial" not in commands[1]
 
 
+def test_validator_build_keeps_its_manifest_separate(monkeypatch, tmp_path):
+    path, cfg = config(tmp_path)
+    cfg["repositories"]["validation-worker"] = PREFIX + "navigan/dev-validator"
+    common.write(path, cfg)
+    built = tmp_path / "built"
+    built.mkdir()
+    manifest = {"format": common.planner.FORMAT, "sourceRevision": "a" * 40, "components": {}}
+    common.write(built / "release-manifest.json", manifest)
+    commands = []
+
+    def load(name, *args):
+        if name == "simple_release_settings":
+            return builder
+        assert name == "simple_release_builder"
+        return SimpleNamespace(main=lambda args: commands.append(args) or built)
+
+    monkeypatch.setattr(common, "load", load)
+    monkeypatch.setattr(simple.boto3, "Session", lambda **kw: pytest.fail("Build must not initialize deployment"))
+    simple.main(["build", "--config", str(path), "--validator-image"])
+    assert commands[0][-2:] == ["--initial", "validation-worker"]
+    assert common.read(tmp_path / "state/validation-worker-manifest.json") == manifest
+    assert not (tmp_path / "state/last-build-manifest.json").exists()
+
+
 def test_deploy_consumes_manifest_without_build_or_registry_creation(monkeypatch, tmp_path):
     path, cfg = config(tmp_path)
     state = tmp_path / "state"

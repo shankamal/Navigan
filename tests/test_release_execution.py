@@ -214,6 +214,38 @@ def test_build_connector_imports_agent_before_publishing(monkeypatch, tmp_path, 
     assert "os.geteuid() == 10001" in commands[1][-1]
 
 
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_validator_image_import_and_uid_check_precede_push(monkeypatch, tmp_path, succeeds):
+    repository = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/dev/validator"
+    digest = "sha256:" + "d" * 64
+    ecr = SimpleNamespace(
+        describe_repositories=lambda **kwargs: {"repositories": [{"repositoryUri": repository}]},
+        describe_images=lambda **kwargs: {"imageDetails": [{"imageDigest": digest}]},
+    )
+    commands = []
+
+    def run(command, *_args, **_kwargs):
+        commands.append(command)
+        if command[1] == "run" and not succeeds:
+            raise common.ReleaseError("Validator smoke failed")
+
+    monkeypatch.setattr(common, "run", run)
+    monkeypatch.setattr(build, "docker_auth", lambda *args: {})
+    monkeypatch.setattr(build.subprocess, "run", lambda *args, **kwargs: None)
+    args = ("validation-worker", tmp_path, tmp_path, SimpleNamespace(client=lambda name: ecr),
+            ACCOUNT, REGION, "c" * 64, {"validation-worker": repository})
+    if succeeds:
+        assert build.build_image(*args)["uri"] == repository + "@" + digest
+    else:
+        with pytest.raises(common.ReleaseError, match="Validator smoke failed"):
+            build.build_image(*args)
+    assert [command[1] for command in commands] == (["buildx", "run", "push"] if succeeds else ["buildx", "run"])
+    assert "linux/amd64" in commands[0]
+    assert str(tmp_path / "migration_validation_worker/Dockerfile") in commands[0]
+    assert "--read-only" in commands[1] and "none" in commands[1]
+    assert "validation_worker.main" in commands[1][-1] and "geteuid() == 10001" in commands[1][-1]
+
+
 def test_build_cache_builds_only_once_and_keeps_unchanged_artifacts(monkeypatch, tmp_path):
     s3 = MemoryS3()
     built, checked = [], []
@@ -302,6 +334,35 @@ def test_sql_apply_once_checks_history_and_dev_identity(monkeypatch, tmp_path):
         database.inspect("private-dsn", content)
 
 
+@pytest.mark.parametrize("roles,applied,grants,allowed", [
+    ([], False, (False, False), False),
+    (sorted(database.SCOPED_VALIDATION_ROLES), False, (False, False), True),
+    (sorted(database.SCOPED_VALIDATION_ROLES), True, (True, False), False),
+    (sorted(database.SCOPED_VALIDATION_ROLES), True, (True, True), True),
+])
+def test_scoped_migration_requires_bootstrap_roles_and_checks_applied_grants(roles, applied, grants, allowed):
+    name = database.SCOPED_VALIDATION_MIGRATION
+    sql = "SELECT 1;"
+
+    class ValidatorConnection(Connection):
+        def execute(self, statement, args=None):
+            if "FROM pg_roles" in statement:
+                assert "NOT rolcanlogin" in statement
+                self.rows = [(role,) for role in roles]
+                return self
+            if "has_function_privilege" in statement:
+                self.rows = [grants]
+                return self
+            return super().execute(statement, args)
+
+    conn = ValidatorConnection(applied={name: common.sha(sql.encode())} if applied else {})
+    if allowed:
+        assert database.inventory(conn, {name: sql}) == ([] if applied else [name])
+    else:
+        with pytest.raises(common.ReleaseError, match="roles are missing|grants are incomplete"):
+            database.inventory(conn, {name: sql})
+
+
 @pytest.mark.parametrize("db", ["navigan", "postgres", "navigan_test"])
 def test_live_sql_rejects_any_other_database(db):
     conn = Connection(db)
@@ -329,6 +390,56 @@ def test_dev_configuration_rejects_prod_and_wrong_bindings(field, value):
     value_config = config()
     value_config[field] = value
     with pytest.raises(common.ReleaseError): target.validate_config(value_config)
+
+
+@pytest.mark.parametrize("override,legacy,expected", [
+    ({}, False, ("true", "false")),
+    ({deploy.DEV_SCOPED_VALIDATION: "true"}, False, ("true", "true")),
+    ({deploy.DEV_SCOPED_VALIDATION: "true", deploy.DEV_PREPARATION: "false"}, False, None),
+    ({}, True, None),
+])
+def test_dev_validation_flags_preserve_preparation_and_require_registry(override, legacy, expected):
+    template = {"Parameters": {name: {"Default": "false"} for name in
+                [deploy.DEV_PREPARATION, deploy.DEV_SCOPED_VALIDATION, "MigrationSourceFirstEnabled"]}}
+    flags = {"MIGRATION_TARGET_PREPARATION_ENABLED": "true", "MIGRATION_SOURCE_FIRST_ENABLED": "true"}
+    if legacy:
+        flags.update({key: "true" for key in deploy.ADMISSION_VARIABLES[1:]})
+    state = {"stacks": {"root": {"stack": {"Parameters": []}}},
+             "functions": {"root/MigrationManagement/MigrationFunction": {"Environment": {"Variables": flags}}}}
+    args = (template, state, {"parameterOverrides": override}, {"components": {}}, set())
+    if expected is None:
+        with pytest.raises(common.ReleaseError):
+            deploy.parameter_arguments(*args)
+        return
+    rows, _ = deploy.parameter_arguments(*args)
+    values = {row["ParameterKey"]: row["ParameterValue"] for row in rows}
+    assert (values[deploy.DEV_PREPARATION], values[deploy.DEV_SCOPED_VALIDATION]) == expected
+
+
+@pytest.mark.parametrize("case", ["new", "owned", "collision", "wrong-scope", "missing"])
+def test_dev_validation_route_ownership_and_jwt(monkeypatch, case):
+    key = "POST /api/v1/migrations/{migrationId}/validation-plans"
+    logical = "DevValidationCreateRoute"
+    resources = [{"LogicalResourceId": "MigrationIntegration", "PhysicalResourceId": "integration"}]
+    if case in {"owned", "wrong-scope", "missing"}:
+        resources.append({"LogicalResourceId": logical, "PhysicalResourceId": "route"})
+    rows = [{"RouteKey": key, "RouteId": "route", "AuthorizationType": "JWT",
+             "AuthorizerId": "authorizer", "AuthorizationScopes": ["navigan/api"], "Target": "integrations/integration"}]
+    if case in {"new", "missing"}:
+        rows.clear()
+    if case == "wrong-scope":
+        rows[0]["AuthorizationScopes"] = []
+    state = {"apiId": "api", "stacks": {"root/MigrationManagement": {"resources": resources, "stack": {"Parameters": [
+        {"ParameterKey": "AuthorizerId", "ParameterValue": "authorizer"},
+        {"ParameterKey": "JwtScope", "ParameterValue": "navigan/api"},
+    ]}}}}
+    monkeypatch.setattr(common, "pages", lambda *args, **kwargs: rows)
+    args = (SimpleNamespace(client=lambda name: None), state, {logical: key})
+    if case in {"new", "owned"}:
+        deploy.verify_dev_validation_routes(*args, required=case == "owned")
+    else:
+        with pytest.raises(common.ReleaseError):
+            deploy.verify_dev_validation_routes(*args, required=True)
 
 
 def test_preview_port_and_public_allowlist():
@@ -384,6 +495,15 @@ def test_scope_allows_owned_in_place_application_changes(row):
     change("AWS::ApiGatewayV2::Api"), change("AWS::S3::Bucket", "Add"), change("AWS::Lambda::Permission", replacement="Conditional")])
 def test_scope_blocks_destructive_or_unproven_changes(row):
     assert deploy.inspect_changes(Cloud([row]), "plan", STACK)[1]
+
+
+def test_rollback_only_allows_reviewed_dev_validation_route_removal():
+    rows = [change("AWS::ApiGatewayV2::Route", "Remove", name="DevValidationCreateRoute"),
+            change("AWS::ApiGatewayV2::Route", "Remove", name="OtherRoute")]
+    allowed = {(STACK, "DevValidationCreateRoute")}
+    _, blocked = deploy.inspect_changes(Cloud(rows), "plan", STACK, removable_routes=allowed)
+    assert [entry["logicalId"] for entry in blocked] == ["OtherRoute"]
+    assert len(deploy.inspect_changes(Cloud(rows), "plan", STACK)[1]) == 2
 
 
 def test_scope_rejects_foreign_stack_even_with_similar_changes():

@@ -32,6 +32,7 @@ require, sha, canonical = common.require, common.sha, common.canonical
 IMAGES = {
     "frontend": ("frontend/Dockerfile", "frontend"),
     "image-worker": ("workspace_image_worker/Dockerfile", "."),
+    "validation-worker": ("migration_validation_worker/Dockerfile", "."),
     "cluster-connector": ("connector/Dockerfile", "connector"),
     "migration-connector": ("migration_connector/Dockerfile", "."),
     "terraform-runner": ("provisioning/runner/Dockerfile", "."),
@@ -209,6 +210,7 @@ def image_runtime_check(image, directory, env):
 def repository_uri(component, repositories, account, region):
     prefix = f"{account}.dkr.ecr.{region}.amazonaws.com/"
     if repositories is None:
+        require(component != "validation-worker", "Configure an existing DEV validator repository explicitly.")
         return prefix + common.REGISTRY_PREFIX + "/" + component
     value = repositories.get(component, "")
     require(value.startswith(prefix) and re.fullmatch(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", value[len(prefix):]),
@@ -239,6 +241,11 @@ def build_image(component, source, directory, session, account, region, recipe, 
                  'import os, agent; assert os.geteuid() == 10001, "Expected connector UID 10001"'],
                 directory, directory / "cluster-connector-smoke.log", env=env,
             )
+        elif component == "validation-worker":
+            common.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "python", image,
+                        "-B", "-c", "import os; from navigan.modules.migration_management import validation_worker; "
+                        "assert os.geteuid() == 10001 and callable(validation_worker.main)"],
+                       directory, directory / "validation-worker-smoke.log", env=env)
         common.run(["docker", "push", image], source, directory / (component + "-push.log"), env=env)
     finally:
         subprocess.run(["docker", "logout", expected.split("/", 1)[0]], env=env,
@@ -332,7 +339,7 @@ def validations(component, source, directory):
                     "node:22-bookworm-slim", "/bin/sh", "-c",
                     "cp -a /input /tmp/source && cd /tmp/source/frontend && npm ci --no-audit --no-fund && npm run typecheck && npm test"],
                    source, directory / "frontend-checks.log")
-    elif component in {"backend", "database", "release-tooling", "api-contract", "template-consistency", "gateway", "terraform", "cluster-connector", "migration-connector", "image-worker", "tools-gateway", "terraform-runner"}:
+    elif component in {"backend", "database", "release-tooling", "api-contract", "template-consistency", "gateway", "terraform", "cluster-connector", "migration-connector", "image-worker", "tools-gateway", "terraform-runner", "validation-worker"}:
         common.run(["bash", str(source / "scripts/ci/verify-backend-container.sh")], source,
                    directory / (component + "-checks.log"), env={**os.environ, "NAVIGAN_PYTHON": sys.executable})
     elif component == "infrastructure":
@@ -384,6 +391,9 @@ def main(argv=None):
         selected = set(args.initial.split(","))
         require(selected and selected <= set(common.planner.COMPONENTS), "Unknown initial component.")
         plan = {"initialComponents": sorted(selected), "readyForBuild": True}
+    if "validation-worker" in selected or "validation-worker" in (previous or {}).get("components", {}):
+        require(previous is None and selected == {"validation-worker"},
+                "Build the validator in a dedicated manifest with --initial validation-worker.")
     selected = dependency_closure(selected, previous)
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
     common.verify_registry(session, args.artifact_bucket, args.expected_account, args.region)
