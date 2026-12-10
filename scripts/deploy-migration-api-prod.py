@@ -434,6 +434,9 @@ REVIEWED_LAYOUT2_PACKAGES = {
     # PR #46: the verified ZIP delta is limited to export and publication validation.
     ('RKepfChWDv2e7872/lXDswyo6XS+yp+ctKCbH4gKP+I=',
      'Mbx1SbLoLkThAxCch06UGPd6BEezPMeNIzEgi+KxnpU='): 'edd57bb518f99a2d61f4758d5ef9c8b5085fef790d9d46d521410a5dc57a0c70',
+    # PR #49: the verified ZIP delta is limited to guided assessment API modules.
+    ('Mbx1SbLoLkThAxCch06UGPd6BEezPMeNIzEgi+KxnpU=',
+     '6w9itsqXg+4YCTfCl2kjwRjjSreOUA1YQtERCeQefP8='): 'edd57bb518f99a2d61f4758d5ef9c8b5085fef790d9d46d521410a5dc57a0c70',
 }
 
 
