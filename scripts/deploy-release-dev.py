@@ -31,6 +31,10 @@ FORMAT = "navigan-dev-deployment-plan-v1"
 SUPPORTED = {"frontend", "backend", "infrastructure", "database", "image-worker"}
 CURRENT = "deployments/dev/current.json"
 LOCK = "locks/dev-deployment.json"
+DEV_PREPARATION = "DevMigrationTargetPreparationEnabled"
+DEV_SCOPED_VALIDATION = "DevMigrationScopedValidationEnabled"
+REGISTRY_VARIABLE = "MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED"
+ADMISSION_VARIABLES = (REGISTRY_VARIABLE, "MIGRATION_RUNTIME_VALIDATION_ENABLED", "MIGRATION_EKS_ADMISSION_ENABLED")
 
 
 def identity(item):
@@ -108,6 +112,8 @@ def parameter_arguments(template, state, config, manifest, selected):
                           ("PlatformToolsTunnelEnabled", "PLATFORM_TOOLS_TUNNEL_ENABLED")):
         if variable in cluster_env:
             derived[key] = cluster_env[variable]
+    if DEV_PREPARATION in template["Parameters"] and "MIGRATION_TARGET_PREPARATION_ENABLED" in runtime:
+        derived[DEV_PREPARATION] = runtime["MIGRATION_TARGET_PREPARATION_ENABLED"]
     overrides = config["parameterOverrides"]
     forbidden = {"DatabaseName", "DatabaseProxyHost", "ApiDatabaseSecretArn", "EventsDatabaseSecretArn", "JwtIssuer", "JwtAudience",
                  "IdentityUserPoolId", "PrivateSubnetIds", "LambdaSecurityGroupIds", "SecretsKmsKeyArn", "DeploymentEnvironment"}
@@ -135,10 +141,43 @@ def parameter_arguments(template, state, config, manifest, selected):
             result.append({"ParameterKey": name, "ParameterValue": str(definition["Default"])})
         else:
             raise ValueError("An explicit new deployment parameter is required; inspect the private parameter report.")
+    if DEV_SCOPED_VALIDATION in template["Parameters"]:
+        parameters = {row["ParameterKey"]: row.get("ParameterValue", existing.get(row["ParameterKey"])) for row in result}
+        scoped = parameters[DEV_SCOPED_VALIDATION]
+        require(scoped in {"true", "false"} and parameters[DEV_PREPARATION] in {"true", "false"},
+                "DEV validation parameters must be true or false.")
+        require(scoped == "false" or (parameters[DEV_PREPARATION] == "true"
+                                      and parameters["MigrationSourceFirstEnabled"] == "true"),
+                "Enable DEV source-first migration and target preparation before scoped validation.")
+        require(runtime.get(REGISTRY_VARIABLE) == "true" or
+                not all(runtime.get(key) == "true" for key in ADMISSION_VARIABLES[1:]),
+                "DEV already has legacy admission enabled. Review and disable it before switching to registry admission.")
     return result, defaults
 
 
-def inspect_changes(cfn, identifier, root_stack, *, worker=False, state=None):
+def verify_dev_validation_routes(session, state, routes, *, required=False):
+    if not routes:
+        return
+    module = state["stacks"]["root/MigrationManagement"]
+    resources = {row["LogicalResourceId"]: row["PhysicalResourceId"] for row in module["resources"]}
+    parameters = {row["ParameterKey"]: row["ParameterValue"] for row in module["stack"]["Parameters"]}
+    integration = "integrations/" + resources["MigrationIntegration"]
+    api = session.client("apigatewayv2")
+    live = {row["RouteKey"]: row for row in common.pages(api, "get_routes", "Items", ApiId=state["apiId"])}
+    for logical, key in routes.items():
+        route = live.get(key)
+        if route is None:
+            require(not required and logical not in resources, "An owned DEV validation route is missing.")
+            continue
+        require(resources.get(logical) == route["RouteId"],
+                "A DEV validation route already has a different owner. Reconcile ownership before release.")
+        require(route.get("Target") == integration and route.get("AuthorizationType") == "JWT"
+                and route.get("AuthorizerId") == parameters["AuthorizerId"]
+                and route.get("AuthorizationScopes") == [parameters["JwtScope"]],
+                "DEV validation route integration or JWT authorization differs.")
+
+
+def inspect_changes(cfn, identifier, root_stack, *, worker=False, state=None, removable_routes=()):
     rows, blocked, seen = [], [], set()
 
     def visit(current):
@@ -212,6 +251,8 @@ def inspect_changes(cfn, identifier, root_stack, *, worker=False, state=None):
                                  "AWS::ApiGatewayV2::Route", "AWS::ApiGatewayV2::Integration", "AWS::Events::Rule", "AWS::CodeBuild::Project",
                                  "AWS::Logs::LogGroup", "AWS::CloudWatch::Alarm"}
                 allowed = kind in allowed_types and action in {"Add", "Modify"} and replacement == "False"
+                if kind == "AWS::ApiGatewayV2::Route" and action == "Remove":
+                    allowed = (described["StackId"], item["LogicalResourceId"]) in removable_routes
                 dependents = {"AWS::Lambda::Permission", "AWS::ApiGatewayV2::Integration", "AWS::ApiGatewayV2::Route", "AWS::Events::Rule", "AWS::CodeBuild::Project"}
                 if not allowed and kind in dependents and action == "Modify" and replacement in {"Conditional", "True"}:
                     allowed = unchanged_identity(item)
@@ -224,7 +265,7 @@ def inspect_changes(cfn, identifier, root_stack, *, worker=False, state=None):
     return rows, blocked
 
 
-def create_plan(cfn, stack, *, url=None, parameters=None, worker=False, state=None):
+def create_plan(cfn, stack, *, url=None, parameters=None, worker=False, state=None, removable_routes=()):
     request = {"StackName": stack["StackId"], "ChangeSetName": "dev-release-" + uuid.uuid4().hex[:12],
                "ChangeSetType": "UPDATE", "IncludeNestedStacks": not worker, "Parameters": parameters,
                "Capabilities": ["CAPABILITY_NAMED_IAM", "CAPABILITY_AUTO_EXPAND"]}
@@ -240,7 +281,8 @@ def create_plan(cfn, stack, *, url=None, parameters=None, worker=False, state=No
                      or "No updates are to be performed" in current.get("StatusReason", ""))
         require(no_changes, "DEV change-set preparation failed; inspect the saved AWS change set.")
         return {"changeSet": identifier, "stack": stack["StackId"], "noChanges": True, "changes": [], "blocked": []}
-    rows, blocked = inspect_changes(cfn, identifier, stack["StackId"], worker=worker, state=state)
+    rows, blocked = inspect_changes(cfn, identifier, stack["StackId"], worker=worker, state=state,
+                                    removable_routes=removable_routes)
     return {"changeSet": identifier, "stack": stack["StackId"], "noChanges": False, "changes": rows, "blocked": blocked}
 
 
@@ -337,6 +379,21 @@ def prepare(session, config_path, manifest_path):
         index, template = template_index(session, manifest, account)
         verify_shared_bindings(session, state, index, template)
         arguments, defaults = parameter_arguments(template, state, config, manifest, selected)
+        if DEV_SCOPED_VALIDATION in template["Parameters"]:
+            migration_ref = index["templates"]["infrastructure/modules/migration-management/template.yaml"]
+            migration = json.loads(common.object_bytes(s3, migration_ref, account))
+            plan["validationRoutes"] = {
+                name: entry["Properties"]["RouteKey"] for name, entry in migration["Resources"].items()
+                if name.startswith("DevValidation") and entry["Type"] == "AWS::ApiGatewayV2::Route"
+            }
+            require(len(plan["validationRoutes"]) == 7, "DEV validation route set is incomplete.")
+            verify_dev_validation_routes(session, state, plan["validationRoutes"])
+            previous_params = {row["ParameterKey"]: row["ParameterValue"]
+                               for row in state["stacks"]["root"]["stack"]["Parameters"]}
+            selected_params = {row["ParameterKey"]: row.get("ParameterValue", previous_params.get(row["ParameterKey"]))
+                               for row in arguments}
+            plan["validationFlags"] = {key: selected_params[DEV_SCOPED_VALIDATION] for key in ADMISSION_VARIABLES}
+            plan["validationFlags"]["MIGRATION_TARGET_PREPARATION_ENABLED"] = selected_params[DEV_PREPARATION]
         common.write(directory / "parameter-plan.json", {"arguments": arguments, "newDefaults": defaults})
         # Capture actual working runtime bytes before preparing the candidate.
         plan["rollback"] = target.rollback_template(session, state, bucket)
@@ -551,6 +608,7 @@ def execute(session, path):
     config = plan["config"]
     state = target.snapshot(session, config["account"], config["region"])
     require(target.stamp(state) == plan["baselineStamp"], "DEV changed after preparation.")
+    verify_dev_validation_routes(session, state, plan.get("validationRoutes"))
     current = common.get_optional(session.client("s3"), config["artifactBucket"], CURRENT, config["account"])
     require((current[1] if current else None) == plan["previousEtag"], "Last successful DEV release changed.")
     for name, item in plan["manifest"]["components"].items():
@@ -605,6 +663,12 @@ def verify(session, path, token=None):
                 require(time.monotonic() < deadline, "Collector rollout is unsettled; inspect it before retrying verification.")
                 time.sleep(5)
     verify_target_manifest(session, plan["manifest"], state, set(plan["selected"]), worker=worker)
+    verify_dev_validation_routes(session, state, plan.get("validationRoutes"), required=True)
+    if plan.get("validationFlags"):
+        variables = state["functions"]["root/MigrationManagement/MigrationFunction"]["Environment"]["Variables"]
+        require(all(variables.get(key) == value for key, value in plan["validationFlags"].items())
+                and not variables.get("MIGRATION_EKS_ADMISSION_TARGET_ID"),
+                "DEV validation flags or target binding differ from the reviewed plan.")
     before = common.read(path.parent / "baseline.json")
     for logical, record in before["stacks"].items():
         expected = {row["LogicalResourceId"]: row for row in record["resources"] if row["ResourceType"] != "AWS::Lambda::Permission"}
@@ -706,8 +770,16 @@ def rollback(session, path):
         template = json.loads(common.object_bytes(session.client("s3"), root, config["account"]))
         args = [{"ParameterKey": row["ParameterKey"], **({"UsePreviousValue": True} if row["ParameterValue"] == "****" else {"ParameterValue": row["ParameterValue"]})}
                 for row in baseline["stacks"]["root"]["stack"]["Parameters"] if row["ParameterKey"] in template.get("Parameters", {})]
+        routes = plan.get("validationRoutes", {})
+        removable = set()
+        if routes:
+            module = baseline["stacks"]["root/MigrationManagement"]
+            existing = {row["LogicalResourceId"] for row in module["resources"]}
+            removable = {(module["stack"]["StackId"], name) for name in routes.keys() - existing}
+            verify_dev_validation_routes(session, state, routes)
         restore_stage("root", lambda: create_plan(session.client("cloudformation"), state["stacks"]["root"]["stack"],
-                               url=common.template_url(root, config["region"]), parameters=args, state=state))
+                               url=common.template_url(root, config["region"]), parameters=args, state=state,
+                               removable_routes=removable))
         after = target.snapshot(session, config["account"], config["region"])
         require(all(after["functions"][name]["CodeSha256"] == cfg["CodeSha256"]
                     and after["functions"][name].get("Environment", {}).get("Variables", {}) == cfg.get("Environment", {}).get("Variables", {})

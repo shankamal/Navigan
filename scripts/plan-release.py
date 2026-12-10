@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FORMAT = "navigan-release-manifest-v1"
 COMPONENTS = (
     "frontend", "backend", "infrastructure", "database", "cluster-connector",
-    "migration-connector", "terraform-runner", "image-worker", "tools-gateway",
+    "migration-connector", "terraform-runner", "image-worker", "tools-gateway", "validation-worker",
 )
 IMAGES = set(COMPONENTS) - {"backend", "infrastructure", "database"}
 SCHEMA = re.compile(r"^database/migrations/[0-9]+_[A-Za-z0-9_-]+\.sql$")
@@ -185,7 +185,10 @@ def input_hash(component, head, root=ROOT):
         metadata, name = entry.split(b"\t", 1)
         path = name.decode()
         owners, _, _ = classify(path)
-        if component in owners:
+        validator_input = component == "validation-worker" and (
+            path.startswith(("migration_validation_worker/", "src/navigan/")) or path == "src/requirements.txt"
+        )
+        if component in owners or validator_input:
             selected.append(metadata + b"\t" + name)
         if component == "backend" and path.startswith("infrastructure/") and path.endswith((".yaml", ".yml")):
             contract = template_build_contract(blob(head, path, root))

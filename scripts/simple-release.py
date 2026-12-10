@@ -29,7 +29,7 @@ def settings(path):
         common.require(isinstance(repositories[component], str), "Invalid ECR repository setting.")
         builder.repository_uri(component, repositories, cfg["account"], cfg["region"])
     initial = cfg.get("initialComponents", ["frontend"])
-    common.require(isinstance(initial, list) and initial and set(initial) <= set(common.planner.COMPONENTS),
+    common.require(isinstance(initial, list) and initial and set(initial) <= set(common.planner.COMPONENTS) - {"validation-worker"},
                    "Invalid initial component list.")
     return cfg
 
@@ -40,6 +40,7 @@ def main(argv=None):
     parser.add_argument("--environment", choices=["dev"], default="dev")
     parser.add_argument("--config", type=Path, default=common.ROOT / ".navigan-release/dev.json")
     parser.add_argument("--manifest", type=Path, help="Optional exact existing build manifest to deploy")
+    parser.add_argument("--validator-image", action="store_true", help="Build only the dedicated DEV admission validator image")
     parser.add_argument("--enroll", help="Build: add previously unmanaged components, comma-separated")
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument("--verify", action="store_true")
@@ -47,7 +48,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     common.require(args.action == "deploy" or not (args.manifest or args.verify or args.rollback), "Recovery and explicit artifact deployment belong to deploy.sh.")
     common.require(args.action == "build" or not args.enroll, "Enrollment belongs to build.sh.")
+    common.require(not args.validator_image or (args.action == "build" and not args.enroll),
+                   "Use --validator-image only with a dedicated build.")
     cfg = settings(args.config)
+    if args.validator_image:
+        common.require("validation-worker" in cfg["repositories"], "Configure repositories.validation-worker for DEV.")
     state_dir = args.config.resolve().parent / "state"
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     state_dir.chmod(0o700)
@@ -59,6 +64,12 @@ def main(argv=None):
         common.write(repositories, cfg["repositories"])
         command = [*profile, "--region", cfg["region"], "--expected-account", cfg["account"],
                    "--artifact-bucket", cfg["artifactBucket"], "--repositories-file", str(repositories)]
+        if args.validator_image:
+            built = builder.main([*command, "--initial", "validation-worker"])
+            manifest = state_dir / "validation-worker-manifest.json"
+            common.write(manifest, common.read(built / "release-manifest.json"))
+            print("Validator image prepared. Saved manifest: " + str(manifest))
+            return
         if baseline.exists():
             command += ["--baseline-manifest", str(baseline)]
             if args.enroll:
@@ -90,6 +101,8 @@ def main(argv=None):
     manifest = args.manifest or baseline
     common.require(manifest.is_file(), "Run bash scripts/build.sh dev first, or provide --manifest with an existing build.")
     candidate = common.planner.manifest(manifest)
+    common.require("validation-worker" not in candidate["components"],
+                   "Use the validator digest with the dedicated ECS service template.")
     common.verify_registry(session, cfg["artifactBucket"], cfg["account"], cfg["region"])
     live = target.snapshot(session, cfg["account"], cfg["region"])
     deployment = target.configuration(session, live, cfg["artifactBucket"], components=set(candidate["components"]))

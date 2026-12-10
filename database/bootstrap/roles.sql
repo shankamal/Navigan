@@ -124,16 +124,21 @@ GRANT UPDATE (status,lease_token,lease_until,updated_at) ON migration_management
 GRANT INSERT ON migration_management.validation_job_evidence TO navigan_validator;
 GRANT SELECT (task_id) ON migration_management.validation_job_evidence TO navigan_validator;
 
--- Existing target-scoped worker and enrollment roles only use the reviewed SQL interface.
-REVOKE SELECT ON migration_management.validation_worker_context_internal FROM navigan_validator;
-GRANT USAGE ON SCHEMA migration_management TO navigan_validator_operator,navigan_scoped_validator;
-GRANT SELECT ON migration_management.target_validator_audit TO navigan_validator_operator;
-GRANT EXECUTE ON FUNCTION migration_management.enroll_target_validator(text,bigint,name,text,text[]),
- migration_management.attest_target_validator(text,bigint,text[],text),
- migration_management.disable_target_validator(text,bigint) TO navigan_validator_operator;
-GRANT EXECUTE ON FUNCTION migration_management.scoped_validator_registration(),
- migration_management.scoped_validator_heartbeat(bigint,text),migration_management.scoped_validator_claim(),
- migration_management.scoped_validator_inputs(text,text,boolean),
- migration_management.scoped_validator_complete(text,text,jsonb),
- migration_management.scoped_validator_fail(text,text) TO navigan_scoped_validator;
-GRANT EXECUTE ON FUNCTION migration_management.lock_registered_validation_dispatch(text,text) TO navigan_api;
+-- Create the group roles above before migration 037. The migration installs
+-- these grants when present. Reapply them here for post-migration bootstrap.
+DO $$ BEGIN
+ IF to_regclass('migration_management.validation_worker_context_internal') IS NOT NULL THEN
+  REVOKE SELECT ON migration_management.validation_worker_context_internal FROM navigan_validator;
+  GRANT USAGE ON SCHEMA migration_management TO navigan_validator_operator,navigan_scoped_validator;
+  GRANT SELECT ON migration_management.target_validator_audit TO navigan_validator_operator;
+  GRANT EXECUTE ON FUNCTION migration_management.enroll_target_validator(text,bigint,name,text,text[]),
+   migration_management.attest_target_validator(text,bigint,text[],text),
+   migration_management.disable_target_validator(text,bigint) TO navigan_validator_operator;
+  GRANT EXECUTE ON FUNCTION migration_management.scoped_validator_registration(),
+   migration_management.scoped_validator_heartbeat(bigint,text),migration_management.scoped_validator_claim(),
+   migration_management.scoped_validator_inputs(text,text,boolean),
+   migration_management.scoped_validator_complete(text,text,jsonb),
+   migration_management.scoped_validator_fail(text,text) TO navigan_scoped_validator;
+  GRANT EXECUTE ON FUNCTION migration_management.lock_registered_validation_dispatch(text,text) TO navigan_api;
+ END IF;
+END $$;

@@ -9,6 +9,10 @@ import re
 from release_common import DEV_DATABASE, canonical, deterministic_zip, require, sha, unzip
 
 
+SCOPED_VALIDATION_MIGRATION = "037_scoped_target_validation_workers.sql"
+SCOPED_VALIDATION_ROLES = {"navigan_scoped_validator", "navigan_validator_operator"}
+
+
 def bundle(source):
     files = {}
     for path in sorted((Path(source) / "database/migrations").glob("*.sql")):
@@ -41,6 +45,19 @@ def inventory(connection, scripts):
     require(set(applied) <= set(scripts), "Applied migrations are absent from this release; downgrade/removal rejected.")
     for name, checksum in applied.items():
         require(checksum == hashlib.sha256(scripts[name].encode()).hexdigest(), "An applied migration checksum changed.")
+    if SCOPED_VALIDATION_MIGRATION in scripts:
+        roles = connection.execute("SELECT rolname FROM pg_roles WHERE rolname::text = ANY(%s) AND NOT rolcanlogin",
+                                   [sorted(SCOPED_VALIDATION_ROLES)]).fetchall()
+        require({row[0] for row in roles} == SCOPED_VALIDATION_ROLES,
+                "DEV scoped validation group roles are missing. Use the approved database bootstrap before release.")
+        if SCOPED_VALIDATION_MIGRATION in applied:
+            grants = connection.execute("""
+                SELECT has_function_privilege('navigan_validator_operator',
+                    'migration_management.disable_target_validator(text,bigint)', 'EXECUTE'),
+                    has_function_privilege('navigan_scoped_validator',
+                    'migration_management.scoped_validator_claim()', 'EXECUTE')
+            """).fetchone()
+            require(all(grants), "DEV scoped validation grants are incomplete. Review the database bootstrap and migration ledger.")
     return sorted(set(scripts) - set(applied))
 
 
