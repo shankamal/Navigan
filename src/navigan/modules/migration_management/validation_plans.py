@@ -17,6 +17,9 @@ from .repository import json_text
 from .validation_contracts import ValidationPlan, Digest
 from .validation_preparation import PreparationError, read_pinned_json, MAX_JSON
 from .validation_integration import build_admission_plan, inspect_plain_export
+from .validation_registrations import (
+    read_registration, registration_digest, registration_matches, registry_enabled,
+)
 from .validation_results import read_job_evidence
 from .validation_target_preview import TargetPreviewSelection, build_package
 
@@ -54,10 +57,20 @@ def admission_enabled():
             and os.environ.get('MIGRATION_EKS_ADMISSION_ENABLED') == 'true')
 
 
-def admission_target(context):
-    return (admission_enabled() and context.get('targetPlatform') == 'EKS'
-            and bool(context.get('targetClusterId'))
+def admission_target(context, registration=None):
+    if not admission_enabled():
+        return False
+    if registry_enabled():
+        return registration_matches(registration, context)
+    return (not context.get('executorRegistrationDigest')
+            and context.get('targetPlatform') == 'EKS' and bool(context.get('targetClusterId'))
             and context['targetClusterId'] == os.environ.get('MIGRATION_EKS_ADMISSION_TARGET_ID'))
+
+
+def current_executor_registration(service, migration):
+    if registry_enabled() and admission_enabled():
+        return read_registration(service.repo.db, migration)
+    return None, None
 
 
 def authorize(service, identifier, action, *, lock=False):
@@ -257,7 +270,7 @@ COLUMNS = ('plan_id,migration_id,target_platform,version,status,context,context_
 TABLE = 'migration_management.validation_plans'
 
 
-def public(row, access=None):
+def public(row, access=None, registration=None):
     # Do not expose raw manifest content, execution lease tokens or credentials.
     result = {k: row[k] for k in ('version','status')}
     result.update(planId=row['plan_id'], migrationId=row['migration_id'],
@@ -265,9 +278,11 @@ def public(row, access=None):
                   planDigest=row['plan_digest'], approvedPlanDigest=row['approved_plan_digest'],
                   createdBy=row['created_by'], submittedBy=row['submitted_by'], approvedBy=row['approved_by'],
                   executionReady=False)
-    if row['plan_digest'] and row['context'].get('targetMappingSelection') is not None and admission_target(row['context']):
+    if (row['plan_digest'] and row['context'].get('targetMappingSelection') is not None
+            and admission_target(row['context'], registration)):
         action = {'DRAFT':'submit', 'SUBMITTED':'approve', 'APPROVED':'execute'}.get(row['status'])
-        if (action and access and access.has(PRIVILEGES[action])
+        if (action and (action != 'execute' or not registry_enabled())
+                and access and access.has(PRIVILEGES[action])
                 and (action != 'approve' or access.user_id not in {row['created_by'], row['submitted_by']})):
             result['admissionAction'] = action
     return result
@@ -300,13 +315,25 @@ def create(service, identifier, body):
     )
     plan_id = 'VAL-' + uuid.uuid4().hex
     plan = None
-    if (admission_target(context) and package
+    registration = None
+    if package and 'RESOURCE_TREATMENT_REVIEW_REQUIRED' not in context['preparationBlockers']:
+        registration, blocker = current_executor_registration(service, migration)
+        if registration:
+            namespaces = {document['metadata']['namespace'] for document in package['documents']}
+            if namespaces <= set(registration['allowed_namespaces']):
+                context['executorRegistrationDigest'] = registration_digest(registration)
+            else:
+                blocker = 'VALIDATION_EXECUTOR_NAMESPACE_SCOPE_MISMATCH'
+        if blocker:
+            context['admissionPreparationBlocker'] = blocker
+    if (admission_target(context, registration) and package
             and 'RESOURCE_TREATMENT_REVIEW_REQUIRED' not in context['preparationBlockers']):
         now = datetime.now(timezone.utc)
         try:
             plan, task_inputs = build_admission_plan(
                 package, context['sourcePreparation']['targetPreview']['report']['packageDigest'],
                 plan_id=plan_id, version=1, created_at=now, valid_until=now + timedelta(minutes=30),
+                executor_registration_digest=context.get('executorRegistrationDigest'),
             )
         except PreparationError as error:
             context['admissionPreparationBlocker'] = str(error)
@@ -323,14 +350,15 @@ def create(service, identifier, body):
             [plan_id, json_text(task_inputs)],
         )
     audit(service,identifier,'create',row)
-    return public(row, service.access)
+    return public(row, service.access, registration)
 
 
 def retrieve(service,identifier,plan_id=None):
     migration = authorize(service,identifier,'get' if plan_id else 'list')
+    registration, _ = current_executor_registration(service, migration)
     if plan_id:
         row = get_row(service.repo.db, identifier, plan_id)
-        response = public(row, service.access)
+        response = public(row, service.access, registration)
         if (
             os.environ.get("MIGRATION_RUNTIME_VALIDATION_ENABLED") == "true"
             and row["status"] in {"QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"}
@@ -356,7 +384,7 @@ def retrieve(service,identifier,plan_id=None):
                 response["validationRun"] = run
         return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
-    return {'migrationId':identifier,'items':[public(r, service.access) for r in rows]}
+    return {'migrationId':identifier,'items':[public(r, service.access, registration) for r in rows]}
 
 
 def require_prepared(row, supplied_digest, now=None):
@@ -371,6 +399,8 @@ def require_prepared(row, supplied_digest, now=None):
         fail('VALIDATION_PLAN_DIGEST_MISMATCH','Review the exact prepared plan digest.')
     context = row.get('context')
     if context is not None:
+        if plan.executorRegistrationDigest != context.get('executorRegistrationDigest'):
+            fail('VALIDATION_PLAN_BINDING_MISMATCH','Prepared plan does not match the executor registration.')
         if 'PERSISTENT_DATA_STRATEGY_CONFLICT' in context.get('preparationBlockers', []):
             fail('VALIDATION_DATA_STRATEGY_CONFLICT', 'Selected persistent claims require a separately handled data migration strategy.')
         expected = {key: context.get(key) for key in (
@@ -416,14 +446,25 @@ def change(service,identifier,plan_id,action,body):
     row = get_row(db,identifier,plan_id,lock=True)
     if row['version'] != body['version']:
         fail('CONCURRENT_UPDATE','Reload the validation plan before updating it.')
+    registration = None
     if action != 'cancel':
+        registration, blocker = current_executor_registration(service, migration)
         selection = row['context'].get('targetMappingSelection')
-        if selection is not None and not (admission_target(row['context']) and row.get('prepared_plan')):
+        if registry_enabled():
+            if not admission_target(row['context'], registration):
+                fail(blocker or 'VALIDATION_EXECUTOR_REGISTRATION_CHANGED',
+                     'Review the current target executor registration and prepare a new plan.')
+            if action == 'execute':
+                # Registration is evaluated before the scoped worker queue interface is released.
+                fail('VALIDATION_EXECUTOR_UNAVAILABLE','Registered executor dispatch is not enabled.')
+        if selection is not None and not (admission_target(row['context'], registration) and row.get('prepared_plan')):
             fail('VALIDATION_PREPARATION_REQUIRED','Offline target preview is diagnostic only; a trusted runtime plan is still required.')
         context = current_context(service,migration,row['context']['workspaceId'])
         context = attach_source_preparation(
             service,migration,context,(row['context'].get('sourcePreparation') or {}).get('exportId'),selection,
         )
+        if registry_enabled():
+            context['executorRegistrationDigest'] = registration_digest(registration)
         if digest(context) != row['context_digest']:
             fail('VALIDATION_CONTEXT_CHANGED','Prepare a new plan for the current migration context.')
     actor = service.principal.user_id
@@ -451,4 +492,4 @@ def change(service,identifier,plan_id,action,body):
             ['RUN-'+uuid.uuid4().hex,plan_id,plan.plan_digest(),plan.validUntil],
         )
     audit(service,identifier,action,updated)
-    return public(updated, service.access)
+    return public(updated, service.access, registration)

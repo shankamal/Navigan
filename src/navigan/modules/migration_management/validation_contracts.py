@@ -112,6 +112,7 @@ class ValidationPlan(Model):
     version: int = Field(gt=0)
 
     binding: ValidationBinding
+    executorRegistrationDigest: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     tasks: list[ValidationTask] = Field(
         min_length=1,

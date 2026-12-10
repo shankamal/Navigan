@@ -165,7 +165,8 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
     return {'package':package, 'report':report}
 
 
-def build_admission_plan(package, expected_package_digest, *, plan_id, version, created_at, valid_until):
+def build_admission_plan(package, expected_package_digest, *, plan_id, version, created_at, valid_until,
+                         executor_registration_digest=None):
     """Build admission-only tasks from a trusted, server-owned rendered package.
 
     The caller supplies the digest from its verified package record. The
@@ -198,6 +199,7 @@ def build_admission_plan(package, expected_package_digest, *, plan_id, version, 
     ]
     plan = ValidationPlan(
         planId=plan_id, version=version, binding=binding, tasks=tasks,
+        executorRegistrationDigest=executor_registration_digest,
         createdAt=created_at, validUntil=valid_until,
     )
     return plan, task_inputs

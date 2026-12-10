@@ -133,7 +133,8 @@ def test_preview_rejects_reviewed_storage_when_target_class_is_absent(monkeypatc
     }
 
 
-def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(monkeypatch):
+@pytest.mark.parametrize('registration_state', ['legacy', 'ready', 'missing', 'other_namespace'])
+def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(monkeypatch, registration_state):
     service, migration, context, _, _, selection, _ = setup(monkeypatch, mock_registration=False)
     target, live, repository = target_inventory_fixture(monkeypatch, service, migration, context)
     original_digest = context['targetInventoryDigest']
@@ -145,8 +146,19 @@ def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(mon
     monkeypatch.setattr(vp, 'audit', Mock())
     service.principal.user_id = service.access.user_id = 'maker'
     service.access.has.return_value = True
+    registered = {
+        'target_cluster_id': context['targetClusterId'], 'customer_id': context['customerId'],
+        'environment_id': context['environmentId'], 'environment_approved_version': 1,
+        'adapter': 'EKS', 'revision': 1, 'executor_identity_digest': 'b' * 64,
+        'allowed_namespaces': ['other' if registration_state == 'other_namespace' else 'apps'],
+        'status': 'ENABLED', 'evidence_current': True,
+    }
+    if registration_state != 'legacy':
+        monkeypatch.setenv('MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED', 'true')
 
     def insert(sql, params):
+        if 'FROM migration_management.target_validator_registrations' in sql:
+            return Mock(fetchone=lambda: None if registration_state == 'missing' else registered)
         if sql.startswith('INSERT INTO ' + vp.TABLE):
             return Mock(fetchone=lambda: {
                 'plan_id': params[0], 'migration_id': params[1], 'version': 1, 'status': 'DRAFT',
@@ -162,8 +174,19 @@ def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(mon
         'exportId': EXP, 'targetPreview': selection,
     })
 
-    seal, inputs = service.repo.db.execute.call_args_list
+    writes = [call for call in service.repo.db.execute.call_args_list if call.args[0].startswith('INSERT')]
+    if registration_state in {'missing', 'other_namespace'}:
+        expected = ('VALIDATION_EXECUTOR_NOT_REGISTERED' if registration_state == 'missing'
+                    else 'VALIDATION_EXECUTOR_NAMESPACE_SCOPE_MISMATCH')
+        assert result['context']['admissionPreparationBlocker'] == expected
+        assert result['context']['sourcePreparation']['targetPreview']['status'] == 'OFFLINE_TARGET_PACKAGE_SNAPSHOT'
+        assert result['planDigest'] is None and 'admissionAction' not in result
+        assert len(writes) == 1
+        return
+    seal, inputs = writes
     prepared = vp.ValidationPlan.model_validate_json(seal.args[1][6])
+    expected_binding = vp.registration_digest(registered) if registration_state == 'ready' else None
+    assert prepared.executorRegistrationDigest == result['context'].get('executorRegistrationDigest') == expected_binding
     documents = json.loads(inputs.args[1][1])
     snapshot = Service._build_target_snapshot(target['cluster_id'], target, live)
     expected_digest = tp.digest(snapshot)

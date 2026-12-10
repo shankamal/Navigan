@@ -103,3 +103,78 @@ def test_planning_persistence_audit_concurrency_and_idempotency():
             ).fetchone()[0]
             == saved["planningDraft"]
         )
+
+
+def test_target_validator_registry_binds_each_target_and_limits_database_grants():
+    from pathlib import Path
+
+    from psycopg.rows import dict_row
+
+    from navigan.modules.migration_management.validation_registrations import read_registration, registration_digest
+
+    customer = create_customer(body={"cloudProviders": ["AWS"]})["customerId"]
+    environment = "ENV-" + uuid.uuid4().hex
+    targets = ["CLU-" + uuid.uuid4().hex for _ in range(3)]
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db:
+        db.execute(
+            """INSERT INTO environment_management.environments
+               (environment_id,customer_id,provider_code,kubernetes_distribution,environment_name,
+                environment_type,status,configuration_schema_version,created_by)
+               VALUES (%s,%s,'AWS','EKS','Validator test','DEV','ACTIVE','1','test')""",
+            [environment, customer],
+        )
+        db.execute(
+            """INSERT INTO environment_management.environment_versions
+               (environment_id,version,snapshot,created_by) VALUES (%s,1,'{}','test')""",
+            [environment],
+        )
+        for target in targets:
+            db.execute(
+                """INSERT INTO cluster_management.clusters
+                   (cluster_id,customer_id,environment_id,environment_approved_version,platform,cluster_name,
+                    provisioning_role_arn,external_id_secret_arn,terraform_module_version,terraform_state_key,
+                    status,created_by,updated_by)
+                   VALUES (%s,%s,%s,1,'EKS',%s,'test','test','1','test','ACTIVE','test','test')""",
+                [target, customer, environment, target],
+            )
+        for target in targets[:2]:
+            db.execute(
+                """INSERT INTO migration_management.target_validator_registrations
+                   (target_cluster_id,customer_id,environment_id,environment_approved_version,adapter,revision,
+                    executor_identity_digest,allowed_namespaces,status,approved_at,
+                    readiness_expires_at,heartbeat_expires_at)
+                   VALUES (%s,%s,%s,1,'EKS',1,%s,ARRAY['retailflow'],'ENABLED',
+                           now()-interval '10 minutes',now()+interval '10 minutes',now()+interval '1 minute')""",
+                [target, customer, environment, "a" * 64],
+            )
+        db.execute((Path(__file__).resolve().parents[1] / "database/bootstrap/roles.sql").read_text())
+
+        def lookup(target, *, tenant=customer, approved_version=1):
+            return read_registration(db, {
+                "target_platform": "EKS", "customer_id": tenant,
+                "target_configuration": {
+                    "clusterId": target, "clusterName": target,
+                    "environmentId": environment, "environmentApprovedVersion": approved_version,
+                },
+            })
+
+        db.execute("SET LOCAL ROLE navigan_api")
+        first, first_error = lookup(targets[0])
+        second, second_error = lookup(targets[1])
+        assert first_error is second_error is None
+        assert registration_digest(first) != registration_digest(second)
+        assert lookup(targets[2]) == (None, "VALIDATION_EXECUTOR_NOT_REGISTERED")
+        assert lookup(targets[0], tenant="CUS-other") == (None, "VALIDATION_EXECUTOR_NOT_REGISTERED")
+        assert lookup(targets[0], approved_version=2) == (None, "VALIDATION_EXECUTOR_NOT_REGISTERED")
+        assert db.execute(
+            """SELECT has_table_privilege('navigan_api','migration_management.target_validator_registrations','UPDATE')
+                      OR has_table_privilege('navigan_validator','migration_management.target_validator_registrations','SELECT')
+                      AS excessive_access"""
+        ).fetchone()["excessive_access"] is False
+        db.execute("RESET ROLE")
+        db.execute(
+            """UPDATE migration_management.target_validator_registrations
+               SET heartbeat_expires_at = now()-interval '1 minute' WHERE target_cluster_id=%s""",
+            [targets[1]],
+        )
+        assert lookup(targets[1]) == (None, "VALIDATION_EXECUTOR_EVIDENCE_STALE")
