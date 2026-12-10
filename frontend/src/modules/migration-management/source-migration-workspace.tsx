@@ -929,6 +929,7 @@ export function SourceMigrationWorkspace({
           {targetId && mappableClaims.length > 0 && (
             <>
               <fieldset
+                id="target-storage-mappings"
                 className={styles.deployment}
                 disabled={busy || !canEdit || !savedScope || dirty}
               >
@@ -1092,19 +1093,37 @@ export function SourceMigrationWorkspace({
               </div>
             </div>
           )}
-          {currentCompatibility && identity && (
-            <RuntimeValidationPanel
-              key={`${identity.subject}:${identity.authorizationRevision ?? 0}:${migration.migrationId}:${migration.version}:${targetId}`}
-              actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
-              migrationId={migration.migrationId}
-              version={migration.version}
-              targetId={targetId}
-              canEdit={canEdit}
-              sessionExport={
-                sessionExport?.scope === exportScope ? sessionExport : undefined
-              }
-            />
-          )}
+          {savedScope &&
+            !dirty &&
+            targetId &&
+            targetId === migration.targetConfiguration?.clusterId &&
+            identity && (
+              <RuntimeValidationPanel
+                key={JSON.stringify([exportScope, targetId, saved?.resources])}
+                actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
+                migrationId={migration.migrationId}
+                version={migration.version}
+                targetId={targetId}
+                canEdit={canEdit}
+                assessmentReady={Boolean(currentCompatibility)}
+                storageReviewPending={
+                  mappableClaims.filter(
+                    (claim) =>
+                      !savedMappings.some(
+                        (mapping) =>
+                          mapping.namespace === claim.namespace &&
+                          mapping.sourceClaim === claim.name &&
+                          mapping.status === "REVIEWED",
+                      ),
+                  ).length
+                }
+                sessionExport={
+                  sessionExport?.scope === exportScope
+                    ? sessionExport
+                    : undefined
+                }
+              />
+            )}
           <MigrationActions
             back={
               <button onClick={() => setStep(3)}>

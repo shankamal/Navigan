@@ -136,6 +136,39 @@ const workspacesSchema = z.object({
   ),
 });
 
+const choicesSchema = z.object({
+  exports: z.array(
+    z.object({ exportId: z.string(), createdAt: z.string().nullable() }),
+  ),
+  selectedExportId: z.string().nullable(),
+  repositories: z.array(z.string()),
+  images: z.array(
+    z.object({
+      sourceImage: z.string(),
+      suggestedRepository: z.string().nullable(),
+    }),
+  ),
+  claimCandidates: z.array(
+    z.object({
+      namespace: z.string(),
+      statefulSet: z.string(),
+      template: z.string(),
+      sourceClaim: z.string(),
+      ordinal: z.number(),
+      requestedStorage: z.string(),
+    }),
+  ),
+});
+
+const previewNextActions: Record<string, string> = {
+  PUBLICATION_EXPORT_BINDING_MISMATCH:
+    "Verify that the source export belongs to the selected workspace and scope, then create a new draft.",
+  TARGET_IMAGE_MAPPING_REQUIRED:
+    "Select a destination repository for each collected image.",
+  REVIEWED_STORAGE_MAPPING_REQUIRED:
+    "Confirm the target storage mapping for each selected claim.",
+};
+
 const admissionNextActions: Record<string, string> = {
   EKS_VALIDATION_HTTP_403: "Review validator RBAC and target admission policy.",
   EKS_VALIDATION_HTTP_404: "Verify the target namespace and API resource.",
@@ -236,12 +269,16 @@ export function RuntimeValidationPanel({
   canEdit,
   actorKey,
   sessionExport,
+  assessmentReady,
+  storageReviewPending,
 }: {
   migrationId: string;
   version: number;
   targetId: string;
   canEdit: boolean;
   actorKey: string;
+  assessmentReady: boolean;
+  storageReviewPending: number;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
@@ -254,11 +291,15 @@ export function RuntimeValidationPanel({
     version,
     targetId,
   ];
-  const [workspace, setWorkspace] = useState("");
+  const [workspaceSelection, setWorkspace] = useState(
+    sessionExport?.workspaceId ?? "",
+  );
   const [reviewedPlanId, setReviewedPlanId] = useState("");
-  const [exportId, setExportId] = useState("");
-  const [preview, setPreview] = useState(false);
-  const [retainNamespaces, setRetainNamespaces] = useState(false);
+  const [exportId, setExportId] = useState(sessionExport?.exportId ?? "");
+  const [step, setStep] = useState(0);
+  const [imageOverrides, setImageOverrides] = useState<Record<string, string>>(
+    {},
+  );
   const [imageRows, setImageRows] = useState<
     { sourceImage: string; targetRepository: string }[]
   >([]);
@@ -273,33 +314,31 @@ export function RuntimeValidationPanel({
   >([]);
   const exportValid =
     !exportId.trim() || /^EXP-[a-f0-9]{32}$/.test(exportId.trim());
-  const mappingsValid =
-    !preview ||
-    (!!exportId.trim() &&
-      exportValid &&
-      retainNamespaces &&
-      imageRows.every(
-        (r) => r.sourceImage.trim() && r.targetRepository.trim(),
-      ) &&
-      new Set(imageRows.map((r) => r.sourceImage.trim())).size ===
-        imageRows.length &&
-      claimRows.every(
-        (r) =>
-          r.namespace.trim() &&
-          r.statefulSet.trim() &&
-          r.template.trim() &&
-          r.sourceClaim.trim() &&
-          /^\d+$/.test(r.ordinal) &&
-          Number(r.ordinal) <= 2147483647,
-      ) &&
-      new Set(
-        claimRows.map((r) => `${r.namespace.trim()}/${r.sourceClaim.trim()}`),
-      ).size === claimRows.length);
+  const claimsValid =
+    claimRows.every(
+      (row) =>
+        row.namespace.trim() &&
+        row.statefulSet.trim() &&
+        row.template.trim() &&
+        row.sourceClaim.trim() &&
+        /^\d+$/.test(row.ordinal) &&
+        Number(row.ordinal) <= 2147483647,
+    ) &&
+    new Set(
+      claimRows.map(
+        (row) => row.namespace.trim() + "/" + row.sourceClaim.trim(),
+      ),
+    ).size === claimRows.length;
+
   function clearMappings() {
-    setPreview(false);
-    setRetainNamespaces(false);
+    setImageOverrides({});
     setImageRows([]);
     setClaimRows([]);
+  }
+
+  function chooseExport(value: string) {
+    setExportId(value);
+    clearMappings();
   }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -335,13 +374,77 @@ export function RuntimeValidationPanel({
       ),
   });
   const choices = workspaces.data?.workspaces.filter((w) => !w.stale) ?? [];
-  async function createDraft() {
+  const workspace =
+    workspaceSelection || (choices.length === 1 ? choices[0].workspaceId : "");
+  const savedChoices = useQuery({
+    queryKey: [...key, "preparation-choices", workspace, exportId.trim()],
+    enabled:
+      enabled &&
+      canEdit &&
+      assessmentReady &&
+      !!actorKey &&
+      !!workspace &&
+      exportValid,
+    retry: false,
+    queryFn: async () =>
+      parseResponse(
+        choicesSchema,
+        (
+          await apiClient.get(base + "/validation-plans", {
+            params: {
+              workspaceId: workspace,
+              exportId: exportId.trim() || undefined,
+            },
+          })
+        ).data,
+      ),
+  });
+  const available = savedChoices.data;
+  const selectedExportId = exportId.trim() || available?.selectedExportId || "";
+  const choicesError = savedChoices.isError
+    ? normalizeApiError(savedChoices.error)
+    : null;
+  const manualFallback =
+    !!exportId.trim() &&
+    available === undefined &&
+    ["INVALID_RESPONSE", "VALIDATION_CHOICES_TIMEOUT"].includes(
+      choicesError?.code ?? "",
+    );
+  const guidedChoices =
+    available?.selectedExportId === selectedExportId ? available : undefined;
+  const resolvedImages = guidedChoices
+    ? guidedChoices.images.map(({ sourceImage, suggestedRepository }) => ({
+        sourceImage,
+        targetRepository:
+          imageOverrides[sourceImage] ?? suggestedRepository ?? "",
+      }))
+    : imageRows;
+  const imagesValid =
+    (guidedChoices !== undefined || manualFallback) &&
+    resolvedImages.every(
+      (row) =>
+        row.sourceImage.trim() &&
+        row.targetRepository.trim() &&
+        (!guidedChoices ||
+          guidedChoices.repositories.includes(row.targetRepository)),
+    ) &&
+    new Set(resolvedImages.map((row) => row.sourceImage.trim())).size ===
+      resolvedImages.length;
+  const canCreatePreview =
+    !!selectedExportId &&
+    exportValid &&
+    imagesValid &&
+    claimsValid &&
+    !savedChoices.isFetching &&
+    storageReviewPending === 0;
+  async function createDraft(preview: boolean) {
     if (
       !enabled ||
       !canEdit ||
+      !assessmentReady ||
       busy ||
       !exportValid ||
-      !mappingsValid ||
+      (preview && !canCreatePreview) ||
       !choices.some((w) => w.workspaceId === workspace)
     )
       return;
@@ -356,12 +459,12 @@ export function RuntimeValidationPanel({
             {
               version,
               workspaceId: workspace,
-              ...(exportId.trim() ? { exportId: exportId.trim() } : {}),
+              ...(selectedExportId ? { exportId: selectedExportId } : {}),
               ...(preview
                 ? {
                     targetPreview: {
                       retainSourceNamespaces: true,
-                      images: imageRows.map((r) => ({
+                      images: resolvedImages.map((r) => ({
                         sourceImage: r.sourceImage.trim(),
                         targetRepository: r.targetRepository.trim(),
                       })),
@@ -432,6 +535,193 @@ export function RuntimeValidationPanel({
       setBusy(false);
     }
   }
+  const currentPlan = plans.data?.items.find(
+    (plan) =>
+      plan.context.migrationVersion === version &&
+      plan.context.targetClusterId === targetId &&
+      !["CANCELLED", "CANCELED"].includes(plan.status),
+  );
+  const history =
+    plans.data?.items.filter((plan) => plan.planId !== currentPlan?.planId) ??
+    [];
+  const renderPlan = (plan: z.infer<typeof planSchema>) => (
+    <div key={plan.planId}>
+      <p>
+        <strong>{plan.status.replaceAll("_", " ")}</strong> · {plan.planId}
+      </p>
+      {["QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"].includes(
+        plan.status,
+      ) && (
+        <button
+          type="button"
+          onClick={() => {
+            if (reviewedPlanId === plan.planId) {
+              void planDetail.refetch();
+            } else {
+              setReviewedPlanId(plan.planId);
+            }
+          }}
+        >
+          {reviewedPlanId === plan.planId
+            ? "Refresh target validation results"
+            : "View target validation results"}
+        </button>
+      )}
+      {reviewedPlanId === plan.planId && (
+        <section aria-label="Target validation results">
+          {planDetail.isFetching && <p>Loading validation results…</p>}
+          {planDetail.isError && (
+            <p role="alert">{normalizeApiError(planDetail.error).message}</p>
+          )}
+          {planDetail.isSuccess && (
+            <AdmissionResults run={planDetail.data.validationRun} />
+          )}
+        </section>
+      )}
+      {plan.context.migrationVersion !== version ||
+      plan.context.targetClusterId !== targetId ? (
+        <p>Previous scope or target — not current evidence.</p>
+      ) : (
+        <ul>
+          {plan.context.preparationBlockers.map((blocker) => (
+            <li key={blocker}>{blocker.replaceAll("_", " ").toLowerCase()}</li>
+          ))}
+        </ul>
+      )}
+      {plan.context.migrationVersion === version &&
+        plan.context.targetClusterId === targetId &&
+        plan.context.sourcePreparation &&
+        (() => {
+          const report = plan.context.sourcePreparation;
+          const coverage = report.coverage;
+          return (
+            <details open={plan.planId === currentPlan?.planId || undefined}>
+              <summary>
+                Source preparation snapshot · {coverage.admissionShapeVerified}{" "}
+                / {coverage.selectedResources} definitions verified
+              </summary>
+              <p>
+                Export {report.exportId}. Source coverage at draft creation; not
+                a live target readiness decision. Re-create a draft after
+                changes to source mappings or artifacts.
+              </p>
+              <p>
+                {coverage.targetPrerequisiteCount} target prerequisites require
+                separate review.
+              </p>
+              {report.targetPreview &&
+                (report.targetPreview.status ===
+                "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
+                  <p className={styles.warning}>
+                    Target preview blocked:{" "}
+                    {report.targetPreview.reason
+                      .replaceAll("_", " ")
+                      .toLowerCase()}
+                    . {previewNextActions[report.targetPreview.reason]}
+                  </p>
+                ) : (
+                  <section>
+                    <h4>Offline target package snapshot</h4>
+                    <p>
+                      {report.targetPreview.report.renderedResourceCount}{" "}
+                      rendered definitions ·{" "}
+                      {report.targetPreview.report.controllerManagedClaimCount}{" "}
+                      controller-managed claims ·{" "}
+                      {report.targetPreview.report.publicationRequestCount}{" "}
+                      image publication requests.
+                    </p>
+                    {(report.targetPreview.report.controllerManagedClaims
+                      ?.length ?? 0) > 0 && (
+                      <>
+                        <p>
+                          These claims are represented by StatefulSet templates.
+                          Target storage still needs runtime verification.
+                        </p>
+                        <ul>
+                          {report.targetPreview.report.controllerManagedClaims?.map(
+                            (claim) => (
+                              <li key={`${claim.namespace}/${claim.name}`}>
+                                {claim.namespace}/{claim.name}
+                              </li>
+                            ),
+                          )}
+                        </ul>
+                      </>
+                    )}
+                    <p>
+                      Bound to the registered target at draft creation, not a
+                      live authenticated cluster session.
+                    </p>
+                    <ul>
+                      {Object.entries(
+                        report.targetPreview.report.targetResources.counts,
+                      ).map(([action, count]) => (
+                        <li key={action}>
+                          {action.replaceAll("_", " ").toLowerCase()}: {count}
+                        </li>
+                      ))}
+                    </ul>
+                    <ul>
+                      {report.targetPreview.report.blockers.map((code) => (
+                        <li key={code}>
+                          {code.replaceAll("_", " ").toLowerCase()}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              <ul>
+                {Object.entries(coverage.blockers).map(([code, count]) => (
+                  <li key={code}>
+                    {code.replaceAll("_", " ").toLowerCase()} ({count})
+                  </li>
+                ))}
+              </ul>
+              <ul>
+                {coverage.resourceFindings
+                  .filter((r) => r.blockers.length > 0)
+                  .map((r) => (
+                    <li
+                      key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
+                    >
+                      {r.kind} {r.namespace ? `${r.namespace}/` : ""}
+                      {r.name}:{" "}
+                      {r.blockers
+                        .map((b) => b.replaceAll("_", " ").toLowerCase())
+                        .join("; ")}
+                    </li>
+                  ))}
+              </ul>
+            </details>
+          );
+        })()}
+      {canEdit && plan.status === "DRAFT" && (
+        <button disabled={busy} onClick={() => void changePlan(plan, "cancel")}>
+          Cancel draft
+        </button>
+      )}
+      {plan.context.admissionPreparationBlocker && (
+        <p>
+          Admission preparation blocked:{" "}
+          {plan.context.admissionPreparationBlocker
+            .replaceAll("_", " ")
+            .toLowerCase()}
+          .
+        </p>
+      )}
+      {plan.admissionAction && (
+        <button
+          disabled={busy}
+          onClick={() =>
+            plan.admissionAction && void changePlan(plan, plan.admissionAction)
+          }
+        >
+          {admissionActionLabels[plan.admissionAction]}
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <section
       className={styles.compatibility}
@@ -453,186 +743,355 @@ export function RuntimeValidationPanel({
             Draft preparation only. Trusted target rendering and an authorized
             executor are required before submission or execution.
           </p>
-          {canEdit && (
-            <>
-              <label className={styles.field}>
-                Artifact workspace
-                <select
-                  value={workspace}
-                  onChange={(e) => {
-                    setWorkspace(e.target.value);
-                    setExportId("");
-                    clearMappings();
-                  }}
-                  disabled={busy || workspaces.isPending}
-                >
-                  <option value="">Select a current artifact workspace</option>
-                  {choices.map((w) => (
-                    <option key={w.workspaceId} value={w.workspaceId}>
-                      {w.namespaces.join(", ")} · {w.workspaceId}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className={styles.field}>
-                Existing workspace export ID (optional)
-                <input
-                  value={exportId}
-                  onChange={(e) => {
-                    setExportId(e.target.value);
-                    clearMappings();
-                  }}
-                  disabled={busy || !workspace}
-                  placeholder="EXP-…"
-                  maxLength={36}
-                  aria-invalid={!exportValid}
-                />
-              </label>
-              {sessionExport?.workspaceId === workspace &&
-                /^EXP-[a-f0-9]{32}$/.test(sessionExport.exportId) &&
-                sessionExport.exportId !== exportId && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setExportId(sessionExport.exportId);
-                      clearMappings();
-                    }}
+          {canEdit && assessmentReady && (
+            <div className={styles.targetGuide}>
+              <ol aria-label="Target assessment steps">
+                <li>Assess target · Complete</li>
+                {[
+                  "Source export",
+                  "Image mappings",
+                  "Storage and claims",
+                  "Preview",
+                ].map((label, index) => (
+                  <li
+                    key={label}
+                    aria-current={step === index ? "step" : undefined}
                   >
-                    Use export from this session
-                  </button>
-                )}
-              <p>
-                Use the export ID from the selected workspace export to inspect
-                saved source definitions. No artifact recollection or target
-                writes are performed.
-              </p>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={preview}
-                  disabled={busy || !exportId.trim() || !exportValid}
-                  onChange={(e) => setPreview(e.target.checked)}
-                />{" "}
-                Prepare offline target package preview
-              </label>
-              {preview && (
-                <fieldset disabled={busy}>
-                  <legend>Target mapping selections</legend>
-                  <p>
-                    Use the reviewed storage mappings already saved in this
-                    migration. Destination repositories must be authorized by
-                    platform configuration. A preview never publishes images,
-                    creates resources or approves execution.
-                  </p>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={retainNamespaces}
-                      onChange={(e) => setRetainNamespaces(e.target.checked)}
-                    />{" "}
-                    Retain the selected source namespaces on the target
+                    {label}
+                  </li>
+                ))}
+              </ol>
+              {step === 0 && (
+                <fieldset className={styles.deployment} disabled={busy}>
+                  <legend>Source export</legend>
+                  <label className={styles.field}>
+                    Artifact workspace
+                    <select
+                      value={workspace}
+                      onChange={(event) => {
+                        setWorkspace(event.target.value);
+                        setExportId("");
+                        clearMappings();
+                      }}
+                    >
+                      <option value="">
+                        Select a current artifact workspace
+                      </option>
+                      {choices.map((w) => (
+                        <option key={w.workspaceId} value={w.workspaceId}>
+                          {w.namespaces.join(", ")} · {w.workspaceId}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                  <h4>Image destinations</h4>
-                  <p>
-                    Enter the exact configured source image and destination
-                    registry/repository (without tag or digest). Navigan
-                    resolves the collected digest.
-                  </p>
-                  {imageRows.map((r, i) => (
-                    <div key={i}>
+                  {workspace && (
+                    <>
+                      {savedChoices.isFetching && (
+                        <p role="status">Checking saved exports…</p>
+                      )}
+                      {savedChoices.isError && (
+                        <p role="alert">
+                          Saved choices could not be loaded.{" "}
+                          {choicesError?.message}{" "}
+                          <button
+                            type="button"
+                            onClick={() => void savedChoices.refetch()}
+                          >
+                            Retry
+                          </button>
+                        </p>
+                      )}
                       <label className={styles.field}>
-                        Source image {i + 1}
-                        <input
-                          value={r.sourceImage}
-                          maxLength={1024}
-                          onChange={(e) =>
-                            setImageRows((rows) =>
-                              rows.map((v, j) =>
-                                j === i
-                                  ? { ...v, sourceImage: e.target.value }
-                                  : v,
-                              ),
-                            )
-                          }
-                        />
+                        Eligible source export
+                        <select
+                          value={selectedExportId}
+                          onChange={(event) => chooseExport(event.target.value)}
+                        >
+                          <option value="">Select a verified export</option>
+                          {available?.exports.map((item) => (
+                            <option key={item.exportId} value={item.exportId}>
+                              {item.createdAt
+                                ? new Date(item.createdAt).toLocaleString() +
+                                  " · "
+                                : ""}
+                              {item.exportId}
+                            </option>
+                          ))}
+                        </select>
                       </label>
-                      <label className={styles.field}>
-                        Destination repository {i + 1}
-                        <input
-                          value={r.targetRepository}
-                          maxLength={512}
-                          onChange={(e) =>
-                            setImageRows((rows) =>
-                              rows.map((v, j) =>
-                                j === i
-                                  ? { ...v, targetRepository: e.target.value }
-                                  : v,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setImageRows((rows) => rows.filter((_, j) => j !== i))
-                        }
-                      >
-                        Remove image mapping
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    disabled={imageRows.length >= 100}
-                    onClick={() =>
-                      setImageRows((rows) => [
-                        ...rows,
-                        { sourceImage: "", targetRepository: "" },
-                      ])
-                    }
-                  >
-                    Add image mapping
-                  </button>
-                  <h4>StatefulSet claim bindings (if applicable)</h4>
-                  <p>
-                    Review the captured claim and controller template evidence
-                    before selecting a binding. Naming alone is not proof of
-                    ownership.
-                  </p>
-                  {claimRows.map((r, i) => (
-                    <div key={i}>
-                      {(
-                        [
-                          "namespace",
-                          "statefulSet",
-                          "template",
-                          "sourceClaim",
-                          "ordinal",
-                        ] as const
-                      ).map((field) => (
-                        <label className={styles.field} key={field}>
-                          {field} {i + 1}
+                      {available?.exports.length === 0 && (
+                        <p>
+                          Create an export from the completed workspace or enter
+                          an existing export ID.
+                        </p>
+                      )}
+                      <details>
+                        <summary>Enter an export ID manually</summary>
+                        <label className={styles.field}>
+                          Existing workspace export ID
                           <input
-                            value={r[field]}
-                            maxLength={field === "ordinal" ? 10 : 253}
-                            onChange={(e) =>
-                              setClaimRows((rows) =>
-                                rows.map((v, j) =>
-                                  j === i
-                                    ? { ...v, [field]: e.target.value }
-                                    : v,
-                                ),
-                              )
+                            value={exportId}
+                            onChange={(event) =>
+                              chooseExport(event.target.value)
                             }
+                            placeholder="EXP-…"
+                            maxLength={36}
+                            aria-invalid={!exportValid}
                           />
                         </label>
+                      </details>
+                      <div className={styles.guideActions}>
+                        <button
+                          type="button"
+                          disabled={
+                            !selectedExportId ||
+                            !exportValid ||
+                            savedChoices.isFetching ||
+                            (savedChoices.isError && !manualFallback)
+                          }
+                          onClick={() => setStep(1)}
+                        >
+                          Continue to image mappings
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !selectedExportId ||
+                            !exportValid ||
+                            savedChoices.isFetching
+                          }
+                          onClick={() => void createDraft(false)}
+                        >
+                          Create source-only draft
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </fieldset>
+              )}
+              {step === 1 && (
+                <fieldset
+                  className={styles.deployment}
+                  disabled={busy || savedChoices.isFetching}
+                >
+                  <legend>Image mappings</legend>
+                  {guidedChoices ? (
+                    <>
+                      <p>
+                        Review the destination repository for each collected
+                        image.
+                      </p>
+                      {guidedChoices.images.length === 0 && (
+                        <p>
+                          No collected images are linked to the selected
+                          workloads.
+                        </p>
+                      )}
+                      {resolvedImages.map((image) => (
+                        <label key={image.sourceImage} className={styles.field}>
+                          <span className={styles.reference}>
+                            {image.sourceImage}
+                          </span>
+                          <select
+                            aria-label={`Destination repository for ${image.sourceImage}`}
+                            value={image.targetRepository}
+                            onChange={(event) =>
+                              setImageOverrides((previous) => ({
+                                ...previous,
+                                [image.sourceImage]: event.target.value,
+                              }))
+                            }
+                          >
+                            <option value="">
+                              Choose an authorized repository
+                            </option>
+                            {guidedChoices.repositories.map((repository) => (
+                              <option key={repository}>{repository}</option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        Enter the exact collected source image and an authorized
+                        destination repository.
+                      </p>
+                      {imageRows.map((row, index) => (
+                        <div className={styles.guideRow} key={index}>
+                          {(["sourceImage", "targetRepository"] as const).map(
+                            (field) => (
+                              <label className={styles.field} key={field}>
+                                {field === "sourceImage"
+                                  ? "Source image"
+                                  : "Destination repository"}{" "}
+                                {index + 1}
+                                <input
+                                  value={row[field]}
+                                  maxLength={
+                                    field === "sourceImage" ? 1024 : 512
+                                  }
+                                  onChange={(event) =>
+                                    setImageRows((rows) =>
+                                      rows.map((item, i) =>
+                                        i === index
+                                          ? {
+                                              ...item,
+                                              [field]: event.target.value,
+                                            }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </label>
+                            ),
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setImageRows((rows) =>
+                                rows.filter((_, i) => i !== index),
+                              )
+                            }
+                          >
+                            Remove image mapping
+                          </button>
+                        </div>
                       ))}
                       <button
                         type="button"
+                        disabled={imageRows.length >= 100}
                         onClick={() =>
-                          setClaimRows((rows) => rows.filter((_, j) => j !== i))
+                          setImageRows((rows) => [
+                            ...rows,
+                            { sourceImage: "", targetRepository: "" },
+                          ])
+                        }
+                      >
+                        Add image mapping
+                      </button>
+                    </>
+                  )}
+                  <div className={styles.guideActions}>
+                    <button type="button" onClick={() => setStep(0)}>
+                      Back to export
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!imagesValid}
+                      onClick={() => setStep(2)}
+                    >
+                      Continue to storage and claims
+                    </button>
+                  </div>
+                </fieldset>
+              )}
+              {step === 2 && (
+                <fieldset
+                  className={styles.deployment}
+                  disabled={busy || savedChoices.isFetching}
+                >
+                  <legend>Storage and claims</legend>
+                  {storageReviewPending > 0 && (
+                    <p role="status">
+                      Review the {storageReviewPending} pending{" "}
+                      <a href="#target-storage-mappings">
+                        target storage mappings
+                      </a>{" "}
+                      before preparing the preview.
+                    </p>
+                  )}
+                  {(available?.claimCandidates.length ?? 0) > 0 && (
+                    <label className={styles.field}>
+                      Captured StatefulSet claim candidates
+                      <select
+                        value=""
+                        onChange={(event) => {
+                          const candidate =
+                            event.target.value === ""
+                              ? undefined
+                              : available?.claimCandidates[
+                                  Number(event.target.value)
+                                ];
+                          if (candidate)
+                            setClaimRows((rows) => [
+                              ...rows,
+                              {
+                                namespace: candidate.namespace,
+                                statefulSet: candidate.statefulSet,
+                                template: candidate.template,
+                                sourceClaim: candidate.sourceClaim,
+                                ordinal: String(candidate.ordinal),
+                              },
+                            ]);
+                        }}
+                      >
+                        <option value="">Choose a reviewed claim to add</option>
+                        {available?.claimCandidates.map((claim, i) => (
+                          <option
+                            key={i}
+                            value={i}
+                            disabled={claimRows.some(
+                              (row) =>
+                                row.namespace === claim.namespace &&
+                                row.sourceClaim === claim.sourceClaim,
+                            )}
+                          >
+                            {claim.namespace}/{claim.sourceClaim} ·{" "}
+                            {claim.statefulSet}/{claim.template} · ordinal{" "}
+                            {claim.ordinal} · {claim.requestedStorage}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <p>
+                    Confirm candidates against the captured controller and claim
+                    evidence.
+                  </p>
+                  {claimRows.map((row, index) => (
+                    <div className={styles.guideRow} key={index}>
+                      <p>
+                        {row.namespace}/{row.sourceClaim} · {row.statefulSet}/
+                        {row.template} · ordinal {row.ordinal}
+                      </p>
+                      <details open={!row.sourceClaim || undefined}>
+                        <summary>Edit claim details</summary>
+                        {(
+                          [
+                            ["namespace", "Namespace"],
+                            ["statefulSet", "StatefulSet"],
+                            ["template", "Template"],
+                            ["sourceClaim", "Source claim"],
+                            ["ordinal", "Ordinal"],
+                          ] as const
+                        ).map(([field, label]) => (
+                          <label className={styles.field} key={field}>
+                            {label} {index + 1}
+                            <input
+                              value={row[field]}
+                              maxLength={field === "ordinal" ? 10 : 253}
+                              onChange={(event) =>
+                                setClaimRows((rows) =>
+                                  rows.map((item, i) =>
+                                    i === index
+                                      ? { ...item, [field]: event.target.value }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </label>
+                        ))}
+                      </details>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setClaimRows((rows) =>
+                            rows.filter((_, i) => i !== index),
+                          )
                         }
                       >
                         Remove claim binding
@@ -655,28 +1114,52 @@ export function RuntimeValidationPanel({
                       ])
                     }
                   >
-                    Add claim binding
+                    Enter a claim binding manually
                   </button>
+                  <div className={styles.guideActions}>
+                    <button type="button" onClick={() => setStep(1)}>
+                      Back to images
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!claimsValid || storageReviewPending > 0}
+                      onClick={() => setStep(3)}
+                    >
+                      Review preview inputs
+                    </button>
+                  </div>
                 </fieldset>
               )}
-              {workspaces.isError && (
-                <p role="alert">
-                  {normalizeApiError(workspaces.error).message}
-                </p>
+              {step === 3 && (
+                <fieldset className={styles.deployment} disabled={busy}>
+                  <legend>Offline preview</legend>
+                  <ul>
+                    <li>Export {selectedExportId}</li>
+                    <li>{resolvedImages.length} image mappings</li>
+                    <li>{claimRows.length} StatefulSet claim bindings</li>
+                    <li>Retain the selected source namespaces on the target</li>
+                  </ul>
+                  <div className={styles.guideActions}>
+                    <button type="button" onClick={() => setStep(2)}>
+                      Back to storage and claims
+                    </button>
+                    <button
+                      className={flow.primary}
+                      type="button"
+                      disabled={!canCreatePreview}
+                      onClick={() => void createDraft(true)}
+                    >
+                      Create validation draft
+                    </button>
+                  </div>
+                </fieldset>
               )}
-              <button
-                className={flow.primary}
-                disabled={
-                  busy ||
-                  !exportValid ||
-                  !mappingsValid ||
-                  !choices.some((w) => w.workspaceId === workspace)
-                }
-                onClick={() => void createDraft()}
-              >
-                Create validation draft
-              </button>
-            </>
+            </div>
+          )}
+          {canEdit && !assessmentReady && (
+            <p>
+              Assess target compatibility to continue preparing the preview.
+            </p>
           )}
           {error && <p role="alert">{error}</p>}
           {plans.isPending && <p role="status">Loading validation plans…</p>}
@@ -687,215 +1170,18 @@ export function RuntimeValidationPanel({
             </p>
           )}
           {plans.data?.items.length === 0 && <p>No validation drafts yet.</p>}
-          {plans.data?.items.map((plan) => (
-            <div key={plan.planId}>
-              <p>
-                <strong>{plan.status.replaceAll("_", " ")}</strong> ·{" "}
-                {plan.planId}
-              </p>
-              {["QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"].includes(
-                plan.status,
-              ) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (reviewedPlanId === plan.planId) {
-                      void planDetail.refetch();
-                    } else {
-                      setReviewedPlanId(plan.planId);
-                    }
-                  }}
-                >
-                  {reviewedPlanId === plan.planId
-                    ? "Refresh target validation results"
-                    : "View target validation results"}
-                </button>
-              )}
-              {reviewedPlanId === plan.planId && (
-                <section aria-label="Target validation results">
-                  {planDetail.isFetching && <p>Loading validation results…</p>}
-                  {planDetail.isError && (
-                    <p role="alert">
-                      {normalizeApiError(planDetail.error).message}
-                    </p>
-                  )}
-                  {planDetail.isSuccess && (
-                    <AdmissionResults run={planDetail.data.validationRun} />
-                  )}
-                </section>
-              )}
-              {plan.context.migrationVersion !== version ||
-              plan.context.targetClusterId !== targetId ? (
-                <p>Previous scope or target — not current evidence.</p>
-              ) : (
-                <ul>
-                  {plan.context.preparationBlockers.map((blocker) => (
-                    <li key={blocker}>
-                      {blocker.replaceAll("_", " ").toLowerCase()}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {plan.context.migrationVersion === version &&
-                plan.context.targetClusterId === targetId &&
-                plan.context.sourcePreparation &&
-                (() => {
-                  const report = plan.context.sourcePreparation;
-                  const coverage = report.coverage;
-                  return (
-                    <details>
-                      <summary>
-                        Source preparation snapshot ·{" "}
-                        {coverage.admissionShapeVerified} /{" "}
-                        {coverage.selectedResources} definitions verified
-                      </summary>
-                      <p>
-                        Export {report.exportId}. Source coverage at draft
-                        creation; not a live target readiness decision.
-                        Re-create a draft after changes to source mappings or
-                        artifacts.
-                      </p>
-                      <p>
-                        {coverage.targetPrerequisiteCount} target prerequisites
-                        require separate review.
-                      </p>
-                      {report.targetPreview &&
-                        (report.targetPreview.status ===
-                        "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
-                          <p className={styles.warning}>
-                            Target preview blocked:{" "}
-                            {report.targetPreview.reason
-                              .replaceAll("_", " ")
-                              .toLowerCase()}
-                            .
-                          </p>
-                        ) : (
-                          <section>
-                            <h4>Offline target package snapshot</h4>
-                            <p>
-                              {
-                                report.targetPreview.report
-                                  .renderedResourceCount
-                              }{" "}
-                              rendered definitions ·{" "}
-                              {
-                                report.targetPreview.report
-                                  .controllerManagedClaimCount
-                              }{" "}
-                              controller-managed claims ·{" "}
-                              {
-                                report.targetPreview.report
-                                  .publicationRequestCount
-                              }{" "}
-                              image publication requests.
-                            </p>
-                            {(report.targetPreview.report
-                              .controllerManagedClaims?.length ?? 0) > 0 && (
-                              <>
-                                <p>
-                                  These claims are represented by StatefulSet
-                                  templates. Target storage still needs runtime
-                                  verification.
-                                </p>
-                                <ul>
-                                  {report.targetPreview.report.controllerManagedClaims?.map(
-                                    (claim) => (
-                                      <li
-                                        key={`${claim.namespace}/${claim.name}`}
-                                      >
-                                        {claim.namespace}/{claim.name}
-                                      </li>
-                                    ),
-                                  )}
-                                </ul>
-                              </>
-                            )}
-                            <p>
-                              Bound to the registered target at draft creation,
-                              not a live authenticated cluster session.
-                            </p>
-                            <ul>
-                              {Object.entries(
-                                report.targetPreview.report.targetResources
-                                  .counts,
-                              ).map(([action, count]) => (
-                                <li key={action}>
-                                  {action.replaceAll("_", " ").toLowerCase()}:{" "}
-                                  {count}
-                                </li>
-                              ))}
-                            </ul>
-                            <ul>
-                              {report.targetPreview.report.blockers.map(
-                                (code) => (
-                                  <li key={code}>
-                                    {code.replaceAll("_", " ").toLowerCase()}
-                                  </li>
-                                ),
-                              )}
-                            </ul>
-                          </section>
-                        ))}
-                      <ul>
-                        {Object.entries(coverage.blockers).map(
-                          ([code, count]) => (
-                            <li key={code}>
-                              {code.replaceAll("_", " ").toLowerCase()} ({count}
-                              )
-                            </li>
-                          ),
-                        )}
-                      </ul>
-                      <ul>
-                        {coverage.resourceFindings
-                          .filter((r) => r.blockers.length > 0)
-                          .map((r) => (
-                            <li
-                              key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
-                            >
-                              {r.kind} {r.namespace ? `${r.namespace}/` : ""}
-                              {r.name}:{" "}
-                              {r.blockers
-                                .map((b) =>
-                                  b.replaceAll("_", " ").toLowerCase(),
-                                )
-                                .join("; ")}
-                            </li>
-                          ))}
-                      </ul>
-                    </details>
-                  );
-                })()}
-              {canEdit && plan.status === "DRAFT" && (
-                <button
-                  disabled={busy}
-                  onClick={() => void changePlan(plan, "cancel")}
-                >
-                  Cancel draft
-                </button>
-              )}
-              {plan.context.admissionPreparationBlocker && (
-                <p>
-                  Admission preparation blocked:{" "}
-                  {plan.context.admissionPreparationBlocker
-                    .replaceAll("_", " ")
-                    .toLowerCase()}
-                  .
-                </p>
-              )}
-              {plan.admissionAction && (
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    plan.admissionAction &&
-                    void changePlan(plan, plan.admissionAction)
-                  }
-                >
-                  {admissionActionLabels[plan.admissionAction]}
-                </button>
-              )}
-            </div>
-          ))}
+          {currentPlan && (
+            <section aria-label="Current validation result">
+              <h4>Current validation result</h4>
+              {renderPlan(currentPlan)}
+            </section>
+          )}
+          {history.length > 0 && (
+            <details>
+              <summary>Validation history ({history.length})</summary>
+              {history.map(renderPlan)}
+            </details>
+          )}
         </>
       )}
     </section>
