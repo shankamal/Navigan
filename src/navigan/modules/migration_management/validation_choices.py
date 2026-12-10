@@ -36,13 +36,15 @@ def saved_export_ids(db, migration_id, workspace_id):
 
 
 def claim_candidates(resources, selected):
-    identities = Counter(resource_key(r) for r in resources)
-    templates = [(r['namespace'], r['name'], template) for r in resources
+    # Other inventory entries can omit resource identities, such as node names.
+    storage_resources = [r for r in resources if r.get('kind') in {'StatefulSet', 'PersistentVolumeClaim'}]
+    identities = Counter(resource_key(r) for r in storage_resources)
+    templates = [(r['namespace'], r['name'], template) for r in storage_resources
                  if r.get('kind') == 'StatefulSet' and resource_key(r) in selected
                  and identities[resource_key(r)] == 1
                  for template in (r.get('volumeClaimTemplateNames') or [])]
     candidates = []
-    for claim in resources:
+    for claim in storage_resources:
         key = resource_key(claim)
         if (claim.get('kind') != 'PersistentVolumeClaim' or key not in selected or identities[key] != 1
                 or storage_bytes(claim.get('requestedStorage')) is None or claim.get('dataSourceKind')

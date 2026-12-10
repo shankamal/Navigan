@@ -31,7 +31,11 @@ def test_saved_export_choices_reuse_current_source_and_reject_other_tenant(monke
         {'export_id': newer_id}, {'export_id': EXP},
     ]
     service.repo.get_source_inventory.return_value = {
-        'inventory': {'inventoryDigest': context['sourceInventoryDigest'], 'resources': []},
+        'inventory': {
+            'inventoryDigest': context['sourceInventoryDigest'],
+            # Source discovery intentionally omits node names.
+            'resources': [{'apiVersion': 'v1', 'kind': 'Node'}],
+        },
     }
 
     result = choices.get_choices(service, migration['migration_id'], WS)
