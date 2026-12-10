@@ -19,7 +19,7 @@ def read_registration(db, migration):
         return None, 'VALIDATION_TARGET_ADAPTER_UNAVAILABLE'
     row = db.execute(
         """SELECT r.target_cluster_id, r.customer_id, r.environment_id, r.environment_approved_version,
-                  r.adapter, r.revision, r.executor_identity_digest, r.allowed_namespaces, r.status,
+                  r.adapter, r.revision, r.executor_identity_digest, r.allowed_namespaces, r.status, r.binding_digest,
                   r.approved_at <= clock_timestamp() AND r.readiness_expires_at > clock_timestamp()
                       AND r.heartbeat_expires_at > clock_timestamp() AS evidence_current
            FROM migration_management.target_validator_registrations r
@@ -49,6 +49,8 @@ def read_registration(db, migration):
 
 def registration_digest(registration):
     """Seal stable authorization facts. Renewed evidence does not change the binding."""
+    if registration.get('binding_digest'):
+        return registration['binding_digest']
     fields = (
         'target_cluster_id', 'customer_id', 'environment_id', 'environment_approved_version',
         'adapter', 'revision', 'executor_identity_digest', 'allowed_namespaces',

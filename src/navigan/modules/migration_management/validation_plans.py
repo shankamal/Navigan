@@ -281,7 +281,7 @@ def public(row, access=None, registration=None):
     if (row['plan_digest'] and row['context'].get('targetMappingSelection') is not None
             and admission_target(row['context'], registration)):
         action = {'DRAFT':'submit', 'SUBMITTED':'approve', 'APPROVED':'execute'}.get(row['status'])
-        if (action and (action != 'execute' or not registry_enabled())
+        if (action and (action != 'execute' or not registry_enabled() or registration.get('binding_digest'))
                 and access and access.has(PRIVILEGES[action])
                 and (action != 'approve' or access.user_id not in {row['created_by'], row['submitted_by']})):
             result['admissionAction'] = action
@@ -454,9 +454,8 @@ def change(service,identifier,plan_id,action,body):
             if not admission_target(row['context'], registration):
                 fail(blocker or 'VALIDATION_EXECUTOR_REGISTRATION_CHANGED',
                      'Review the current target executor registration and prepare a new plan.')
-            if action == 'execute':
-                # Registration is evaluated before the scoped worker queue interface is released.
-                fail('VALIDATION_EXECUTOR_UNAVAILABLE','Registered executor dispatch is not enabled.')
+            if action == 'execute' and not registration.get('binding_digest'):
+                fail('VALIDATION_EXECUTOR_UNAVAILABLE','Complete target executor onboarding before dispatch.')
         if selection is not None and not (admission_target(row['context'], registration) and row.get('prepared_plan')):
             fail('VALIDATION_PREPARATION_REQUIRED','Offline target preview is diagnostic only; a trusted runtime plan is still required.')
         context = current_context(service,migration,row['context']['workspaceId'])
@@ -469,11 +468,19 @@ def change(service,identifier,plan_id,action,body):
             fail('VALIDATION_CONTEXT_CHANGED','Prepare a new plan for the current migration context.')
     actor = service.principal.user_id
     executor_available = False
-    if action == 'execute' and admission_target(row['context']) and selection is not None:
-        executor_available = bool(db.execute(
-            "SELECT plan_id FROM migration_management.validation_plan_inputs WHERE plan_id=%s",
-            [plan_id],
-        ).fetchone())
+    if action == 'execute' and selection is not None and admission_target(row['context'], registration):
+        if registry_enabled():
+            if registration.get('binding_digest'):
+                checked = db.execute(
+                    'SELECT migration_management.lock_registered_validation_dispatch(%s,%s) AS ready',
+                    [plan_id, registration['binding_digest']],
+                ).fetchone()
+                executor_available = bool(checked and checked['ready'])
+        else:
+            executor_available = bool(db.execute(
+                "SELECT plan_id FROM migration_management.validation_plan_inputs WHERE plan_id=%s",
+                [plan_id],
+            ).fetchone())
     status = transition(row,action,actor,body.get('planDigest'),executor_available=executor_available)
     updated = db.execute(
         f'UPDATE {TABLE} SET status=%s,version=version+1,updated_at=now(), '

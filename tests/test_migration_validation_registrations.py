@@ -96,11 +96,12 @@ def test_registry_dispatch_cannot_queue_before_worker_isolation(monkeypatch, sta
     }, service.access, target)
 
 
-def test_ready_registration_allows_review_of_the_bound_plan(monkeypatch):
+@pytest.mark.parametrize('action, queue_ready', [('submit', None), ('execute', True), ('execute', False)])
+def test_ready_registration_uses_scoped_dispatch_lock(monkeypatch, action, queue_ready):
     from test_migration_validation_foundation import MIG, VAL, prepared
 
     registry_flags(monkeypatch)
-    target = registration('CLU-test')
+    target = registration('CLU-test', binding_digest='c' * 64)
     row = prepared()
     original = vp.ValidationPlan.model_validate_json(vp.json_text(row['prepared_plan']))
     binding = original.binding.model_dump()
@@ -116,17 +117,37 @@ def test_ready_registration_allows_review_of_the_bound_plan(monkeypatch):
     service.principal.user_id = 'maker'
     service.access.user_id = 'maker'
     service.access.has.return_value = True
-    service.repo.db.execute.return_value.fetchone.side_effect = [
-        target, {**row, 'status': 'SUBMITTED', 'version': 2, 'submitted_by': 'maker'},
-    ]
+    expected_status = 'SUBMITTED'
+    responses = [target]
+    if action == 'execute':
+        row.update(status='APPROVED', submitted_by='maker', approved_by='reviewer',
+                   approved_plan_digest=row['plan_digest'])
+        responses.append({'ready': queue_ready})
+        expected_status = 'QUEUED'
+    responses.append({**row, 'status': expected_status, 'version': 2, 'submitted_by': 'maker'})
+    service.repo.db.execute.return_value.fetchone.side_effect = responses
     monkeypatch.setattr(vp, 'authorize', lambda *args, **kwargs: migration('CLU-test'))
     monkeypatch.setattr(vp, 'get_row', lambda *args, **kwargs: row)
     monkeypatch.setattr(vp, 'current_context', lambda *args: context)
     monkeypatch.setattr(vp, 'attach_source_preparation', lambda *args: {**context})
     monkeypatch.setattr(vp, 'audit', Mock())
 
-    result = vp.change(service, MIG, VAL, 'submit', {'version': 1, 'planDigest': row['plan_digest']})
+    body = {'version': 1, 'planDigest': row['plan_digest']}
+    if queue_ready is False:
+        with pytest.raises(ApiError) as exc:
+            vp.change(service, MIG, VAL, action, body)
+        assert exc.value.code == 'VALIDATION_EXECUTOR_UNAVAILABLE'
+        assert service.repo.db.execute.call_count == 2
+        return
 
-    assert result['status'] == 'SUBMITTED'
-    assert 'admissionAction' not in result
-    assert service.repo.db.execute.call_args.args[1][0] == 'SUBMITTED'
+    result = vp.change(service, MIG, VAL, action, body)
+
+    assert result['status'] == expected_status and 'admissionAction' not in result
+    calls = service.repo.db.execute.call_args_list
+    if action == 'execute':
+        assert 'lock_registered_validation_dispatch' in calls[1].args[0]
+        assert calls[1].args[1] == [VAL, digest]
+        assert calls[2].args[1][0] == 'QUEUED'
+        assert calls[3].args[1][1:] == [VAL, plan.plan_digest(), plan.validUntil]
+    else:
+        assert calls[1].args[1][0] == 'SUBMITTED'

@@ -323,3 +323,32 @@ def test_completes_run_only_after_recording_the_full_approved_task_set(check):
         job["job_id"], approved.planId, approved.plan_digest(),
         job["lease_token"], approved.validUntil,
     ]
+
+
+def test_registered_worker_checks_private_namespace_before_reporting_readiness(monkeypatch):
+    from navigan.modules.migration_management import validation_worker
+
+    transport = Mock()
+    transport.request.side_effect = [
+        {"kind": "Namespace", "metadata": {"name": "apps"}, "status": {"phase": "Active"}},
+        {"kind": "Namespace", "metadata": {"name": "other"}, "status": {"phase": "Terminating"}},
+    ]
+    create_transport = Mock(return_value=transport)
+    monkeypatch.setattr(validation_worker, "EksValidationTransport", create_transport)
+    monkeypatch.setattr(validation_worker, "EksTokenProvider", Mock())
+    cluster = "arn:aws:eks:ap-south-1:111111111111:cluster/demo"
+    role = "arn:aws:iam::111111111111:role/validator"
+    registration = {
+        "target_cluster_id": "CLU-test", "cluster_arn": cluster,
+        "worker_role_arn": role, "allowed_namespaces": ["apps", "other"],
+    }
+    options = {"target_id": "CLU-test", "cluster_arn": cluster, "region": "ap-south-1", "role_arn": role}
+    with pytest.raises(CheckError, match="VALIDATION_EKS_REGISTRATION_CHANGED"):
+        validation_worker.prove_target_access(Mock(), registration, **{**options, "target_id": "CLU-other"})
+    create_transport.assert_not_called()
+    with pytest.raises(CheckError, match="VALIDATION_WORKER_NAMESPACE_UNAVAILABLE"):
+        validation_worker.prove_target_access(Mock(), registration, **options)
+    assert create_transport.call_args.kwargs["private_only"] is True
+    assert [call.args for call in transport.request.call_args_list] == [
+        ("GET", "/api/v1/namespaces/apps"), ("GET", "/api/v1/namespaces/other"),
+    ]

@@ -23,7 +23,7 @@ AUTHORIZATION_REVIEW = "/apis/authorization.k8s.io/v1/subjectaccessreviews"
 class EksValidationTransport:
     """Use worker-owned registration, namespaces and short-lived credentials."""
 
-    def __init__(self, *, registered_arn, region, namespaces, token_provider, client=None):
+    def __init__(self, *, registered_arn, region, namespaces, token_provider, client=None, private_only=False):
         self.namespaces = frozenset(namespaces)
         require(
             self.namespaces and all(
@@ -34,7 +34,7 @@ class EksValidationTransport:
             "EKS_VALIDATION_NAMESPACE_SCOPE_INVALID",
         )
         endpoint, self.tls = resolve_private_eks_target(
-            registered_arn=registered_arn, region=region, client=client,
+            registered_arn=registered_arn, region=region, client=client, private_only=private_only,
         )
         self.host = urlsplit(endpoint).hostname
         self.token_provider = token_provider

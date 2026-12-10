@@ -29,6 +29,7 @@ def claim(db, adapters=None, *, target_id=None):
         "WHERE j.status='QUEUED' AND p.status='QUEUED' "
         "AND p.target_platform=ANY(%s) AND p.approved_plan_digest=j.plan_digest "
         "AND p.plan_digest=j.plan_digest AND j.deadline>now() "
+        "AND p.context->>'executorRegistrationDigest' IS NULL "
         + ("AND p.context->>'targetClusterId'=%s "
            "AND EXISTS(SELECT 1 FROM migration_management.validation_plan_inputs i WHERE i.plan_id=p.plan_id) "
            if target_id else "") +
@@ -76,6 +77,7 @@ def expire_admission_jobs(db, target_id):
             JOIN migration_management.validation_plan_inputs i ON i.plan_id=p.plan_id
             WHERE j.plan_id=p.plan_id AND p.status='QUEUED' AND p.target_platform='EKS'
               AND p.context->>'targetClusterId'=%s AND p.approved_plan_digest=j.plan_digest
+              AND p.context->>'executorRegistrationDigest' IS NULL
               AND p.plan_digest=j.plan_digest
               AND ((j.status='QUEUED' AND j.deadline<=clock_timestamp())
                    OR (j.status='RUNNING' AND j.lease_until<=clock_timestamp()))
@@ -127,7 +129,8 @@ def assert_live_lease(db, job, plan, current_binding):
     require(bool(active), "VALIDATION_LEASE_INACTIVE")
 
 
-def run_leased_nonpersisting_check(db, job, plan, task, task_input, transport, *, current_binding):
+def run_leased_nonpersisting_check(db, job, plan, task, task_input, transport, *, current_binding,
+                                    verify_worker_lease=None):
     """Run one scoped check using a verified binding and a claimed, approved job."""
     from .validation_core import require
     from .validation_integration import run_nonpersisting_check
@@ -137,13 +140,16 @@ def run_leased_nonpersisting_check(db, job, plan, task, task_input, transport, *
             capability == task.capability and input_digest == task.inputDigest,
             "VALIDATION_TASK_AUTHORIZATION_MISMATCH",
         )
-        assert_live_lease(db, job, plan, current_binding)
+        if verify_worker_lease is not None:
+            verify_worker_lease()
+        else:
+            assert_live_lease(db, job, plan, current_binding)
 
     return run_nonpersisting_check(plan, task, task_input, transport, assert_authorized)
 
 
 def run_eks_admission_job(
-    db, job, plan, task_inputs, *, session, load_target_registration,
+    db, job, plan, task_inputs, *, session, load_target_registration, verify_worker_lease=None,
 ):
     """Run admission checks with server-owned target registration and task inputs.
 
@@ -199,11 +205,17 @@ def run_eks_admission_job(
     transport = EksValidationTransport(
         registered_arn=cluster_arn, region=region, namespaces=namespaces,
         token_provider=token_provider, client=session.client("eks", region_name=region),
+        **({'private_only': True} if verify_worker_lease is not None else {}),
     )
+    def check_worker_lease():
+        if verify_worker_lease is not None:
+            require(current_binding() == plan.binding, "VALIDATION_BINDING_CHANGED")
+            verify_worker_lease()
+        else:
+            assert_live_lease(db, job, plan, current_binding)
+
     quota_by_namespace = {
-        namespace: namespace_policy_observation(
-            transport, namespace, lambda: assert_live_lease(db, job, plan, current_binding),
-        )
+        namespace: namespace_policy_observation(transport, namespace, check_worker_lease)
         for namespace in sorted(namespaces)
     }
     admission_blockers = {
@@ -217,7 +229,7 @@ def run_eks_admission_job(
         try:
             results[task.taskId] = run_leased_nonpersisting_check(
                 db, job, plan, task, task_inputs[task.taskId], transport,
-                current_binding=current_binding,
+                current_binding=current_binding, verify_worker_lease=check_worker_lease,
             )
         except CheckError as error:
             code = str(error)
