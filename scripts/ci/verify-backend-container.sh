@@ -33,8 +33,16 @@ if [[ "$task_ready" != true ]]; then
   exit 1
 fi
 echo "Temporary PostgreSQL is TCP-ready; starting backend checks."
+git_history_args=()
+if [[ -n "${NAVIGAN_VALIDATION_GIT_PACK:-}" || -n "${NAVIGAN_VALIDATION_REVISION:-}" ]]; then
+  test -f "${NAVIGAN_VALIDATION_GIT_PACK:-}"
+  [[ "${NAVIGAN_VALIDATION_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]
+  git_history_args=(--mount "type=bind,src=$NAVIGAN_VALIDATION_GIT_PACK,dst=/validation-history.pack,readonly"
+    --env "NAVIGAN_VALIDATION_REVISION=$NAVIGAN_VALIDATION_REVISION")
+fi
 docker run --rm --network "$task_network" \
   --mount "type=bind,src=$PWD,dst=/input,readonly" \
+  "${git_history_args[@]}" \
   --env "DATABASE_URL=postgresql://postgres:$task_password@$task_id:5432/navigan_test" \
   --env "MIGRATION_DATABASE_URL=postgresql://postgres:$task_password@$task_id:5432/navigan_test" \
   --env AWS_EC2_METADATA_DISABLED=true --env AWS_DEFAULT_REGION=ap-south-1 \
@@ -45,6 +53,14 @@ docker run --rm --network "$task_network" \
     apt-get update -qq && apt-get install --yes --no-install-recommends git postgresql-client >/dev/null
     # Only trust the isolated copy; cp -a retains the host checkout ownership.
     git config --global --add safe.directory /tmp/source
+    if [ -n "${NAVIGAN_VALIDATION_REVISION:-}" ]; then
+      test ! -e .git
+      git init -q
+      git index-pack --stdin < /validation-history.pack >/dev/null
+      git reset --quiet --mixed "$NAVIGAN_VALIDATION_REVISION"
+      test "$(git rev-parse HEAD)" = "$NAVIGAN_VALIDATION_REVISION"
+      git diff --quiet --exit-code HEAD --
+    fi
     python -m pip install --disable-pip-version-check -e ".[dev]"
     psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v database_name=navigan_bootstrap_test -f database/bootstrap/create_database.sql
     psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v database_name=navigan_bootstrap_test -f database/bootstrap/create_database.sql

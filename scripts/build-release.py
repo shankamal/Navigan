@@ -332,7 +332,17 @@ def build_manifest(session, source, revision, selected, previous, bucket, accoun
     return result, results
 
 
-def validations(component, source, directory):
+def validation_git_environment(revision, directory):
+    # Include only objects reachable from the committed release, never local refs,
+    # repository config, credentials or working-tree changes.
+    pack = directory / "validation-history.pack"
+    with pack.open("wb") as stream:
+        subprocess.run(["git", "pack-objects", "--revs", "--stdout"], cwd=common.ROOT,
+                       input=(revision + "\n").encode(), stdout=stream, check=True)
+    return {"NAVIGAN_VALIDATION_GIT_PACK": str(pack), "NAVIGAN_VALIDATION_REVISION": revision}
+
+
+def validations(component, source, directory, *, revision=None):
     # The new CI wrapper and this local path use the same committed validation commands.
     if component == "frontend":
         common.run(["docker", "run", "--rm", "--mount", "type=bind,src=" + str(source) + ",dst=/input,readonly",
@@ -340,8 +350,11 @@ def validations(component, source, directory):
                     "cp -a /input /tmp/source && cd /tmp/source/frontend && npm ci --no-audit --no-fund && npm run typecheck && npm test"],
                    source, directory / "frontend-checks.log")
     elif component in {"backend", "database", "release-tooling", "api-contract", "template-consistency", "gateway", "terraform", "cluster-connector", "migration-connector", "image-worker", "tools-gateway", "terraform-runner", "validation-worker"}:
+        env = {**os.environ, "NAVIGAN_PYTHON": sys.executable}
+        if revision:
+            env.update(validation_git_environment(revision, directory))
         common.run(["bash", str(source / "scripts/ci/verify-backend-container.sh")], source,
-                   directory / (component + "-checks.log"), env={**os.environ, "NAVIGAN_PYTHON": sys.executable})
+                   directory / (component + "-checks.log"), env=env)
     elif component == "infrastructure":
         for relative in template_files(source):
             common.run(["sam", "validate", "--lint", "--template-file", str(source / relative)],
@@ -407,7 +420,7 @@ def main(argv=None):
     def validate(component, checkout, records):
         family = component if component in {"frontend", "infrastructure"} else "backend"
         if family not in validated:
-            validations(component, checkout, records)
+            validations(component, checkout, records, revision=revision)
             validated.add(family)
 
     # Test-only and contract-only changes still run their checks without an artifact build.
