@@ -97,6 +97,20 @@ def test_existing_matching_route_is_not_duplicated():
     assert release.ROUTE_IDS[release.ROUTES[0]] not in build(routes=[route])["Resources"]
 
 
+def test_adds_missing_validation_actions_using_the_deployed_plan_id_variable():
+    keys = release.VALIDATION_ROUTES
+    routes = [{"RouteKey": key.replace("{validationPlanId}", "{planId}"),
+               "AuthorizationType": "JWT", **reference()}
+              for key in (keys[0], keys[1], keys[2], keys[6])]
+    resources = build(routes=routes, env={"DB_NAME": "navigan", "MIGRATION_EKS_ADMISSION_ENABLED": "true"})[
+        "Resources"]
+    for key in (keys[0], keys[1], keys[2], keys[6]):
+        assert release.ROUTE_IDS[key] not in resources
+    for key in keys[3:6]:
+        assert resources[release.ROUTE_IDS[key]]["Properties"]["RouteKey"] == key.replace(
+            "{validationPlanId}", "{planId}")
+
+
 def test_dev_database_cannot_be_promoted_as_prod():
     with pytest.raises(RuntimeError, match="database identity"):
         build(env={"DB_NAME": "navigan_dev"})
@@ -630,6 +644,18 @@ def test_activation_route_check_rejects_missing_and_unowned_routes():
     with pytest.raises(RuntimeError, match="validation route"):
         release.verify_activation_routes(routes[:-1], reference())
     routes[-1]["Target"] = "integrations/wrong"
+    with pytest.raises(RuntimeError, match="validation route"):
+        release.verify_activation_routes(routes, reference())
+
+
+def test_activation_accepts_deployed_plan_id_variable_with_identical_protection():
+    routes = [{"RouteKey": key.replace("{validationPlanId}", "{planId}"),
+               "AuthorizationType": "JWT", **reference()} for key in release.VALIDATION_ROUTES]
+    release.verify_activation_routes(routes, reference())
+    with pytest.raises(RuntimeError, match="Ambiguous production validation route"):
+        release.verify_activation_routes(
+            [*routes, {**routes[2], "RouteKey": release.VALIDATION_ROUTES[2]}], reference())
+    routes[-1]["AuthorizationScopes"] = ["unexpected"]
     with pytest.raises(RuntimeError, match="validation route"):
         release.verify_activation_routes(routes, reference())
 
