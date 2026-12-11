@@ -808,16 +808,31 @@ def test_default_verification_records_auth_as_not_requested(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_backend_wrapper_runs_without_unversioned_host_python(tmp_path, explicit):
+@pytest.mark.parametrize("with_history", [False, True])
+def test_backend_wrapper_runs_without_unversioned_host_python(tmp_path, explicit, with_history):
     tools = tmp_path / "tools"
     tools.mkdir()
     calls = tmp_path / "docker-calls"
     docker = tools / "docker"
-    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$DOCKER_CALLS"\nexit 0\n')
+    args = tmp_path / "docker-args"
+    docker.write_text('''#!/bin/sh
+printf '%s\\n' "$1" >> "$DOCKER_CALLS"
+case " $* " in
+  *" python:3.12-slim "*) printf '%s\\n' "$@" > "$DOCKER_ARGS" ;;
+esac
+exit 0
+''')
     docker.chmod(0o755)
     (tools / "seq").symlink_to(shutil.which("seq"))
     env = {**os.environ, "PATH": str(tools), "DOCKER_CALLS": str(calls)}
+    env["DOCKER_ARGS"] = str(args)
     env.pop("NAVIGAN_PYTHON", None)
+    env.pop("NAVIGAN_VALIDATION_GIT_PACK", None)
+    env.pop("NAVIGAN_VALIDATION_REVISION", None)
+    if with_history:
+        pack = tmp_path / "history.pack"
+        pack.touch()
+        env.update(NAVIGAN_VALIDATION_GIT_PACK=str(pack), NAVIGAN_VALIDATION_REVISION=REVISION)
     if explicit:
         interpreter = tmp_path / "Python with spaces"
         interpreter.symlink_to(sys.executable)
@@ -828,6 +843,10 @@ def test_backend_wrapper_runs_without_unversioned_host_python(tmp_path, explicit
     assert result.returncode == 0, result.stderr
     assert calls.read_text().splitlines().count("run") == 2
     assert calls.read_text().splitlines()[-2:] == ["rm", "network"]
+    container_args = args.read_text().splitlines()
+    assert not any(arg.startswith("NAVIGAN_VALIDATION_") for arg in container_args)
+    assert container_args[-2:] == ["navigan-backend-checks", REVISION if with_history else ""]
+    assert any("/validation-history.pack,readonly" in arg for arg in container_args) == with_history
 
 
 def test_backend_wrapper_rejects_missing_explicit_interpreter_before_docker(tmp_path):
