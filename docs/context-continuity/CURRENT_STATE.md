@@ -1,5 +1,12 @@
 # Navigan current state
 
+## 11 December 2026 managed validator bootstrap candidate
+
+- The PROD Prototype CodeBuild inspection `NaviganClusterInstaller:f80abe76-c563-41e5-b649-c7ac38cd7828` used the reviewed installer buildspec at GitHub main `8b50cc41c84e1d3c3cf8b63ba1b3e3df0ff01996`. The logged result was `INSPECTION_COMPLETED` for `dbs-sims-clus2`, `CLU-ab5d1625584e4c7197112c7c590698ae`, namespace `retailflow`. Namespace, admission policy, binding, and scoped RBAC were absent. This proves the installer identity and private API path. The ECS worker's own connectivity and authorization require separate evidence.
+- The user approved preparation. Local branch `feature/managed-validator-bootstrap` adds a fixed operator-only action to both installer buildspecs. It creates the exact namespace when absent, verifies the admission policy and denying binding before RBAC, reads back the authorized bindings, and stops on drift. The default inspection and existing connector installation remain available. The launcher checks the registered cluster, project identity, private VPC and exact reviewed buildspec. The routine connector caller's existing override restrictions exclude the bootstrap input. The canonical guard now uses the Kubernetes wildcard `*/*` alone.
+- Local verification passed 318 targeted tests, Bash syntax, Ruff checks and Git whitespace checks. A disposable Kubernetes 1.37.1 API and policy status controller accepted both buildspecs. The validator group could perform a server-side dry-run create in `retailflow`. The guard rejected a real create, RBAC rejected an out-of-namespace request and the probe object was absent afterward. The test simulated the Kubernetes group. EKS IAM mapping and actual worker behavior remain unverified.
+- The candidate is local. The next gate is publication for review. The live installer release, bootstrap execution and worker identity approval follow independently. See the [RetailFlow live admission pilot](../migration/retailflow-live-admission-pilot.md) for scope and handoff.
+
 ## Managed validator inspection CI follow-up
 
 - PR #62 backend CI reported 3,018 passing tests and four failures in the new inspection shell tests. All four failed because the isolated Python test container omitted `jq`, which the installer buildspec uses. The fix adds `jq` to that container's existing package installation. Production buildspecs and the inspection tests remain the same.
