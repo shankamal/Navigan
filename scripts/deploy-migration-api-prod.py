@@ -198,6 +198,24 @@ def policy_document(session, env):
     return {"Version": "2012-10-17", "Statement": statements}
 
 
+def validation_routes_by_key(routes):
+    """Recognize the deployed plan ID variable without accepting other route shapes."""
+    plan_id_aliases = {key.replace("{validationPlanId}", "{planId}"): key for key in VALIDATION_ROUTES[2:]}
+    by_key = {}
+    plan_variables = set()
+    for route in routes:
+        live_key = route["RouteKey"]
+        key = plan_id_aliases.get(live_key, live_key)
+        if key not in VALIDATION_ROUTES:
+            continue
+        require(key not in by_key, "Ambiguous production validation route: " + key)
+        by_key[key] = route
+        if "{validationPlanId}" in key:
+            plan_variables.add("{planId}" if live_key in plan_id_aliases else "{validationPlanId}")
+    require(len(plan_variables) <= 1, "Inconsistent production validation route variables")
+    return by_key, next(iter(plan_variables), "{validationPlanId}")
+
+
 def child_template(original, config, api, reference, routes, env, workspace, code, policy):
     result = copy.deepcopy(original)
     resources = result["Resources"]
@@ -220,7 +238,12 @@ def child_template(original, config, api, reference, routes, env, workspace, cod
     desired = {"AuthorizationType": "JWT", "AuthorizerId": reference["AuthorizerId"],
                "AuthorizationScopes": reference.get("AuthorizationScopes", []), "Target": reference["Target"]}
     existing = {r["RouteKey"]: r for r in routes}
-    selected_routes = (*ROUTES, *VALIDATION_ROUTES) if variables.get("MIGRATION_EKS_ADMISSION_ENABLED") == "true" else ROUTES
+    selected_routes = ROUTES
+    plan_variable = "{validationPlanId}"
+    if variables.get("MIGRATION_EKS_ADMISSION_ENABLED") == "true":
+        validation_routes, plan_variable = validation_routes_by_key(routes)
+        existing.update(validation_routes)
+        selected_routes = (*ROUTES, *VALIDATION_ROUTES)
     for route in selected_routes:
         if route in existing:
             require(all(existing[route].get(k, [] if k == "AuthorizationScopes" else None) == v for k, v in desired.items()),
@@ -228,7 +251,8 @@ def child_template(original, config, api, reference, routes, env, workspace, cod
             continue
         logical = ROUTE_IDS[route]
         require(logical not in resources, "Route logical ID collision: " + logical)
-        resources[logical] = {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": api, "RouteKey": route, **desired}}
+        key = route.replace("{validationPlanId}", plan_variable) if route in VALIDATION_ROUTES else route
+        resources[logical] = {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": api, "RouteKey": key, **desired}}
     if PERMISSION not in resources:
         resources[PERMISSION] = {"Type": "AWS::Lambda::Permission", "Properties": {
             "Action": "lambda:InvokeFunction", "FunctionName": {"Ref": "MigrationFunction"},
@@ -316,7 +340,7 @@ def scoped_activation_template(original):
 
 
 def verify_activation_routes(routes, reference):
-    by_key = {route["RouteKey"]: route for route in routes}
+    by_key, _ = validation_routes_by_key(routes)
     for key in VALIDATION_ROUTES:
         actual = by_key.get(key, {})
         require(
