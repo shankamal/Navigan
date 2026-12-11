@@ -289,7 +289,7 @@ def build_manifest(session, source, revision, selected, previous, bucket, accoun
         output_repository = repository_uri(component, repositories, account, region) if component in common.planner.IMAGES else None
         recipe = sha(canonical({"inputHash": inputs, "recipeHash": recipe_hash, "dependencies": dependencies, "repository": output_repository}))
         key = "registry/" + component + "/" + recipe + ".json"
-        cached = common.get_optional(s3, bucket, key, account)
+        cached = common.get_optional(s3, bucket, key, account, prefix_scoped=component == "validation-worker")
         if cached:
             item = cached[0]
             require(item.get("inputHash") == inputs and item.get("recipeHash") == recipe_hash
@@ -409,7 +409,9 @@ def main(argv=None):
                 "Build the validator in a dedicated manifest with --initial validation-worker.")
     selected = dependency_closure(selected, previous)
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
-    common.verify_registry(session, args.artifact_bucket, args.expected_account, args.region)
+    validator_only = selected == {"validation-worker"}
+    common.verify_registry(session, args.artifact_bucket, args.expected_account, args.region,
+                           check_bucket_head=not validator_only)
     directory = common.workspace("navigan-release-build-")
     print("Private build record: " + str(directory), flush=True)
     common.write(directory / "impact-plan.json", plan)
@@ -428,8 +430,9 @@ def main(argv=None):
         validate(family, source, directory)
     result, stages = build_manifest(session, source, revision, selected, previous, args.artifact_bucket,
                                     args.expected_account, args.region, directory, validate, repositories)
+    release_prefix = "releases/validation-worker/" if validator_only else "releases/"
     reference = common.put_bytes(session.client("s3"), args.artifact_bucket,
-                                 "releases/" + revision + "/" + sha(canonical(result)) + ".json",
+                                 release_prefix + revision + "/" + sha(canonical(result)) + ".json",
                                  canonical(result), args.expected_account, IfNoneMatch="*")
     common.write(directory / "release-manifest.json", result)
     common.write(directory / "manifest-reference.json", reference)

@@ -744,43 +744,88 @@ def test_production_is_not_a_workflow_or_runner_action():
 ])
 def test_validator_runner_action_is_pinned_and_build_only(tmp_path, revision_input, enroll, succeeds):
     workflow = common.yaml_document((common.ROOT / ".github/workflows/dev-release.yml").read_text())
-    job = workflow["jobs"]["dev-release"]
-    assert job["if"] == "inputs.action != 'build-validator' || github.ref == 'refs/heads/main'"
-    step = next(step for step in job["steps"] if step.get("name") == "Build the pinned DEV validator image")
-    assert step["if"] == "inputs.action == 'build-validator'" and "secrets." not in str(step)
-    deployment = next(step for step in job["steps"] if step.get("name") == "Run the selected DEV action")
-    assert deployment["if"] == "inputs.action != 'build-validator'"
+    job = workflow["jobs"]["validator-release"]
+    assert job["if"] == "inputs.action == 'build-validator' && github.ref == 'refs/heads/main'"
+    assert job["runs-on"] == "ubuntu-24.04" and "environment" not in job
+    assert "secrets." not in str(job)
+    assert workflow["jobs"]["dev-release"]["if"] == "inputs.action != 'build-validator'"
+    steps = {step.get("name"): step for step in job["steps"]}
 
     repo = tmp_path / "source"
     (repo / "scripts").mkdir(parents=True)
-    stub = repo / "scripts/build.sh"
-    stub.write_text("""#!/usr/bin/env bash
-set -eu
-printf '%s\n' "$@" > "$BUILD_ARGUMENTS"
-""")
+    stub = repo / "scripts/build-release.py"
+    stub.write_text(
+        "import json, os, pathlib, sys\n"
+        "pathlib.Path(os.environ['BUILD_ARGUMENTS']).write_text(json.dumps(sys.argv[1:]))\n"
+        "print('Private build record: fixture')\n"
+        "print(json.dumps({'manifest': os.environ['MANIFEST']}, indent=2))\n"
+    )
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "scripts/build.sh"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "scripts/build-release.py"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                     "commit", "-qm", "Pinned build"], cwd=repo, check=True)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-    config_path = tmp_path / "dev.json"
-    config_path.write_text("{}")
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state/validation-worker-manifest.json").write_text(json.dumps({
+    manifest = tmp_path / "release-manifest.json"
+    manifest.write_text(json.dumps({
         "sourceRevision": revision, "components": {"validation-worker": {"sha256": "f" * 64}},
     }))
     arguments = tmp_path / "build-arguments"
-    env = {**os.environ, "RELEASE_CONFIG": str(config_path), "ENROLL": enroll,
+    env = {**os.environ, "VALIDATOR_ARTIFACT_BUCKET": "dev-artifacts", "ENROLL": enroll,
+           "VALIDATOR_ROLE_ARN": f"arn:aws:iam::{ACCOUNT}:role/navigan-dev-validator-gha",
            "VALIDATOR_REVISION": revision if revision_input == "pinned" else revision_input,
-           "BUILD_ARGUMENTS": str(arguments), "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]}
-    run = subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
-    if succeeds:
-        assert run.returncode == 0, run.stderr
-        assert arguments.read_text().splitlines() == ["dev", "--validator-image", "--config", str(config_path)]
-        assert "Validator image digest: sha256:" + "f" * 64 in run.stdout
-    else:
-        assert run.returncode != 0
+           "BUILD_ARGUMENTS": str(arguments), "MANIFEST": str(manifest), "TMPDIR": str(tmp_path),
+           "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]}
+    validate = subprocess.run(["bash", "-c", steps["Validate build inputs"]["run"]], cwd=repo,
+                              env=env, capture_output=True, text=True)
+    if not succeeds:
+        assert validate.returncode != 0
         assert not arguments.exists()
+        return
+    assert validate.returncode == 0, validate.stderr
+    build_run = subprocess.run(["bash", "-c", steps["Build the pinned DEV validator image"]["run"]],
+                               cwd=repo, env=env, capture_output=True, text=True)
+    assert build_run.returncode == 0, build_run.stderr
+    args = json.loads(arguments.read_text())
+    assert args[:10] == ["--initial", "validation-worker", "--revision", revision, "--region", "ap-south-1",
+                         "--expected-account", ACCOUNT, "--artifact-bucket", "dev-artifacts"]
+    assert json.loads(Path(args[11]).read_text()) == {
+        "validation-worker": f"{ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/navigan/dev-migration-validator",
+    }
+    assert "Validator image digest: sha256:" + "f" * 64 in build_run.stdout
+
+
+def test_validator_cache_lookup_does_not_require_unrestricted_bucket_listing():
+    key = "registry/validation-worker/recipe.json"
+    calls = []
+
+    def list_objects(**kwargs):
+        calls.append(kwargs)
+        return {"Contents": [{"Key": key + ".bak"}]}
+
+    s3 = SimpleNamespace(list_objects_v2=list_objects)
+    assert common.get_optional(s3, "dev-artifacts", key, ACCOUNT, prefix_scoped=True) is None
+    assert calls == [{"Bucket": "dev-artifacts", "Prefix": key, "MaxKeys": 1, "ExpectedBucketOwner": ACCOUNT}]
+
+
+def test_hosted_validator_role_is_restricted_to_main_and_dev_build_paths():
+    tool = common.load("tested_validator_role", common.ROOT / "scripts/provision-dev-validator-build-role.py")
+    provider = f"arn:aws:iam::{tool.ACCOUNT}:oidc-provider/{tool.ISSUER}"
+    trust = tool.trust_policy(provider)["Statement"][0]
+    assert trust["Principal"] == {"Federated": provider}
+    assert trust["Condition"]["StringEquals"] == {
+        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        "token.actions.githubusercontent.com:sub": "repo:shankamal@32197732/Navigan@1358289391:ref:refs/heads/main",
+    }
+    rules = tool.build_policy("dev-artifacts")["Statement"]
+    assert [rule["Action"] for rule in rules if rule["Resource"] == "*"] == ["ecr:GetAuthorizationToken"]
+    by_action = {action: rule for rule in rules for action in
+                 ([rule["Action"]] if isinstance(rule["Action"], str) else rule["Action"])}
+    assert by_action["ecr:PutImage"]["Resource"].endswith(":repository/navigan/dev-migration-validator")
+    assert by_action["s3:ListBucket"]["Condition"] == {"StringLike": {"s3:prefix": "registry/validation-worker/*"}}
+    assert set(by_action["s3:PutObject"]["Resource"]) == {
+        f"arn:aws:s3:::dev-artifacts/{prefix}/validation-worker/*" for prefix in ("build-locks", "registry", "releases")
+    }
+    assert by_action["s3:DeleteObjectVersion"]["Resource"] == "arn:aws:s3:::dev-artifacts/build-locks/validation-worker/*"
 
 
 def test_default_deployment_never_requests_a_browser_token(monkeypatch):

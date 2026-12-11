@@ -197,11 +197,12 @@ def template_url(item, region):
             + "?versionId=" + urllib.parse.quote(item["versionId"], safe=""))
 
 
-def verify_registry(session, bucket, account, region):
+def verify_registry(session, bucket, account, region, *, check_bucket_head=True):
     require(session.client("sts").get_caller_identity()["Account"] == account, "Unexpected AWS account.")
     require(region == session.region_name, "Unexpected AWS region.")
     s3 = session.client("s3")
-    s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
+    if check_bucket_head:
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=account)
     location = s3.get_bucket_location(Bucket=bucket, ExpectedBucketOwner=account).get("LocationConstraint") or "us-east-1"
     require(location == region, "Artifact bucket region differs.")
     require(s3.get_bucket_versioning(Bucket=bucket, ExpectedBucketOwner=account).get("Status") == "Enabled",
@@ -224,7 +225,12 @@ def pages(client, operation, key, **arguments):
             return result
 
 
-def get_optional(s3, bucket, key, account):
+def get_optional(s3, bucket, key, account, *, prefix_scoped=False):
+    if prefix_scoped:
+        # A missing GetObject is ambiguous without unrestricted ListBucket permission.
+        existing = s3.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1, ExpectedBucketOwner=account)
+        if not any(row["Key"] == key for row in existing.get("Contents", [])):
+            return None
     try:
         response = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account)
     except Exception as error:
