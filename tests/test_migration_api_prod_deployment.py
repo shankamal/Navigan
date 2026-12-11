@@ -479,3 +479,133 @@ def test_collector_transition_postcheck_requires_both_packages_and_preserved_sch
             release.verify_collector_transition(session, path)
     else:
         release.verify_collector_transition(session, path)
+
+
+def test_scoped_validator_template_updates_only_code_and_keeps_dispatch_disabled():
+    before = original()
+    properties = before["Resources"]["MigrationFunction"]["Properties"]
+    properties["Environment"]["Variables"][release.VALIDATOR_FLAGS[0]] = "false"
+    code = {"S3Bucket": "prod", "S3Key": "candidate", "S3ObjectVersion": "version"}
+    expected = copy.deepcopy(before)
+    expected["Resources"]["MigrationFunction"]["Properties"]["Code"] = code
+    assert release.scoped_validator_template(before, code) == expected
+    assert properties["Code"] != code
+
+
+@pytest.mark.parametrize("flag", (*release.VALIDATOR_FLAGS, "MIGRATION_EKS_ADMISSION_TARGET_ID"))
+def test_scoped_validator_foundation_rejects_active_dispatch_or_fixed_target(flag):
+    before = original()
+    before["Resources"]["MigrationFunction"]["Properties"]["Environment"]["Variables"][flag] = "true"
+    with pytest.raises(RuntimeError, match="requires disabled dispatch"):
+        release.scoped_validator_template(before, {"S3Bucket": "candidate"})
+
+
+def test_scoped_validator_packaging_preserves_unrelated_members(tmp_path):
+    old = tmp_path / "prod.zip"
+    modules = set(release.SCOPED_VALIDATOR_MODULES) - {"validation_registrations"}
+    untouched = {
+        release.PREFIX + "image_worker.py": b"existing collector",
+        release.PREFIX + "__pycache__/image_worker.cpython-312.pyc": b"collector bytecode",
+        "navigan/shared/handler.py": b"existing dependency",
+    }
+    with zipfile.ZipFile(old, "w") as archive:
+        for name, content in untouched.items():
+            archive.writestr(name, content)
+        for module in modules:
+            archive.writestr(release.PREFIX + module + ".py", b"old source")
+            archive.writestr(release.PREFIX + "__pycache__/" + module + ".cpython-312.pyc", b"old bytecode")
+    with zipfile.ZipFile(release.package_scoped_validator(old, tmp_path)) as package:
+        names = set(untouched) | {release.PREFIX + module + ".py" for module in release.SCOPED_VALIDATOR_MODULES}
+        assert set(package.namelist()) == names
+        for name, content in untouched.items():
+            assert package.read(name) == content
+        for name in names - set(untouched):
+            assert package.read(name) == (ROOT / "src" / name).read_bytes()
+
+
+@pytest.mark.parametrize("failure", [None, "missing", "drift", "gap", "login"])
+def test_scoped_validator_database_checks_ledger_and_role_prerequisites(failure):
+    session = Mock()
+    cluster = f"arn:aws:rds:{release.REGION}:{release.ACCOUNT}:cluster:aws-infra-platform-db"
+    session.client.return_value.describe_db_clusters.return_value = {
+        "DBClusters": [{"DBClusterArn": cluster, "HttpEndpointEnabled": True}],
+    }
+    names = release.SCOPED_VALIDATOR_MIGRATIONS
+    checksums = {
+        name: hashlib.sha256((ROOT / "database/migrations" / name).read_text().encode()).hexdigest()
+        for name in names
+    }
+    ledger = {name: checksums[name] for name in names[:2]}
+    roles = {release.SCOPED_VALIDATOR_ROLES[0]: failure == "login"}
+    if failure == "missing":
+        ledger.pop(names[0])
+    elif failure == "drift":
+        ledger[names[1]] = "changed"
+    elif failure == "gap":
+        ledger[names[3]] = checksums[names[3]]
+    session.client.return_value.execute_statement.return_value = {
+        "formattedRecords": json.dumps([{"database": "navigan", "ledger": json.dumps(ledger), "roles": roles}]),
+    }
+    if failure:
+        expected = {"missing": "prerequisite", "drift": "checksum drift", "gap": "ledger has a gap", "login": "NOLOGIN"}
+        with pytest.raises(RuntimeError, match=expected[failure]):
+            release.scoped_validator_database(session, "secret-reference")
+    else:
+        plan = release.scoped_validator_database(session, "secret-reference")
+        assert plan == {
+            "database": "navigan", "migrations": checksums, "pending": list(names[2:]),
+            "missingGroupRoles": [release.SCOPED_VALIDATOR_ROLES[1]],
+        }
+        request = session.client.return_value.execute_statement.call_args.kwargs
+        assert request["database"] == "navigan"
+        assert request["sql"].startswith("SELECT")
+    session.client.return_value.begin_transaction.assert_not_called()
+
+
+def test_scoped_validator_change_set_excludes_route_and_policy_updates():
+    changes = [
+        resource("MigrationFunction", "AWS::Lambda::Function"),
+        resource(release.POLICY, "AWS::IAM::Policy"),
+    ]
+    with pytest.raises(RuntimeError, match="only the MigrationFunction code"):
+        release.inspect_plan(ChangeSets(child=changes), "root", function_only=True)
+
+
+@pytest.mark.parametrize("blocked", ["pending", "missingGroupRoles", None])
+def test_scoped_validator_execution_requires_database_foundation(monkeypatch, tmp_path, blocked):
+    path, plan = collector_transition_plan(tmp_path)
+    plan.pop("collectorTransition")
+    plan["originalCodeSha256"] = release.SCOPED_VALIDATOR_API_BASELINE
+    baseline = {"migrations": {"036.sql": "reviewed"}, "pending": ["036.sql"], "missingGroupRoles": []}
+    plan["scopedValidatorFoundation"] = {"sourceRevision": "commit", "database": baseline}
+    path.write_text(json.dumps(plan))
+    env = {"MIGRATION_WORKSPACE_LAYOUT_VERSION": "2", "DB_NAME": "navigan", "DB_SECRET_ARN": "ref",
+           "MIGRATION_SOURCE_FIRST_ENABLED": "true", "MIGRATION_WORKSPACE_BUCKET": "workspace"}
+    current = {"FunctionArn": f"arn:aws:lambda:{release.REGION}:{release.ACCOUNT}:function:{plan['function']}",
+               "RevisionId": "old-api", "CodeSha256": release.SCOPED_VALIDATOR_API_BASELINE,
+               "Environment": {"Variables": env}}
+    updated = {**current, "CodeSha256": "new-package", "LastUpdateStatus": "Successful"}
+    cfn = Mock()
+    cfn.describe_stacks.return_value = {"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "LastUpdatedTime": "before"}]}
+    clients = {"sts": SimpleNamespace(get_caller_identity=lambda: {"Account": release.ACCOUNT}),
+               "cloudformation": cfn, "lambda": SimpleNamespace(get_function_configuration=Mock(side_effect=[current, updated]))}
+    session = SimpleNamespace(client=clients.__getitem__)
+    monkeypatch.setattr(release, "inspect_plan", lambda *args, **kwargs: (["root"], []))
+    monkeypatch.setattr(release, "check_checkout", Mock())
+    monkeypatch.setattr(release, "checkout_revision", lambda: "commit")
+    readback = {**baseline, "pending": [], "missingGroupRoles": []}
+    if blocked:
+        readback[blocked] = ["outstanding prerequisite"]
+    monkeypatch.setattr(release, "scoped_validator_database", lambda *args: readback)
+    verify_artifact = Mock()
+    monkeypatch.setattr(release, "verify_reviewed_artifact", verify_artifact)
+    monkeypatch.setattr(release, "verify_layout_ready", Mock())
+
+    if blocked:
+        with pytest.raises(RuntimeError, match="database plan"):
+            release.execute(session, path)
+        cfn.execute_change_set.assert_not_called()
+    else:
+        release.execute(session, path)
+        verify_artifact.assert_called_once_with(session, cfn, plan, ["root"])
+        cfn.execute_change_set.assert_called_once_with(ChangeSetName=plan["changeSet"])

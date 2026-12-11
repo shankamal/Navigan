@@ -1,5 +1,11 @@
 # Navigan current state
 
+## 11 December 2026 production scoped validator preparation
+
+- Recorded the verified RetailFlow guided preview, hosted validator build, PROD API and database baseline, private EKS access gaps and lessons for managed cluster creation and existing-cluster enrollment in [Migration target onboarding findings](docs/NAVIGAN_MIGRATION_TARGET_ONBOARDING_FINDINGS.md).
+- Implemented local PROD release preparation on `fix/prod-scoped-validator-preparation` from verified GitHub `main` at `46a356fc73ed08c07d9e2fea0b141cb18e7464eb`. The candidate checks prerequisite migration checksums and the reviewed Layout v2 collector baseline, reports the scoped migration and role plan, and prepares only the API package update with dispatch disabled. Publication, live release preparation, deployment and executor readiness remain pending.
+- Local verification passed 266 targeted tests across the production migration release and guards, registration and release execution. Ruff syntax and undefined-name checks and Git whitespace checks passed. The broader non-integration suite was stopped by automatic review after it attempted cloud instance-metadata access. Disposable PostgreSQL and production end-to-end validation were outside the completed checks.
+
 ## PR #46 Migration API release preparation
 
 - PR #46 merged at `89c20455ad6a286431af4b22763d6282bbe97b5e` after the Python/PostgreSQL and DEV selective release plan workflows passed.
