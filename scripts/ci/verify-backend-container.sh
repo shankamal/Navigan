@@ -34,11 +34,11 @@ if [[ "$task_ready" != true ]]; then
 fi
 echo "Temporary PostgreSQL is TCP-ready; starting backend checks."
 git_history_args=()
+validation_revision=${NAVIGAN_VALIDATION_REVISION:-}
 if [[ -n "${NAVIGAN_VALIDATION_GIT_PACK:-}" || -n "${NAVIGAN_VALIDATION_REVISION:-}" ]]; then
   test -f "${NAVIGAN_VALIDATION_GIT_PACK:-}"
-  [[ "${NAVIGAN_VALIDATION_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]
-  git_history_args=(--mount "type=bind,src=$NAVIGAN_VALIDATION_GIT_PACK,dst=/validation-history.pack,readonly"
-    --env "NAVIGAN_VALIDATION_REVISION=$NAVIGAN_VALIDATION_REVISION")
+  [[ "$validation_revision" =~ ^[0-9a-f]{40}$ ]]
+  git_history_args=(--mount "type=bind,src=$NAVIGAN_VALIDATION_GIT_PACK,dst=/validation-history.pack,readonly")
 fi
 docker run --rm --network "$task_network" \
   --mount "type=bind,src=$PWD,dst=/input,readonly" \
@@ -53,12 +53,13 @@ docker run --rm --network "$task_network" \
     apt-get update -qq && apt-get install --yes --no-install-recommends git postgresql-client >/dev/null
     # Only trust the isolated copy; cp -a retains the host checkout ownership.
     git config --global --add safe.directory /tmp/source
-    if [ -n "${NAVIGAN_VALIDATION_REVISION:-}" ]; then
+    # The revision is a shell argument so nested checks do not inherit release metadata.
+    if [ -n "$1" ]; then
       test ! -e .git
       git init -q
       git index-pack --stdin < /validation-history.pack >/dev/null
-      git reset --quiet --mixed "$NAVIGAN_VALIDATION_REVISION"
-      test "$(git rev-parse HEAD)" = "$NAVIGAN_VALIDATION_REVISION"
+      git reset --quiet --mixed "$1"
+      test "$(git rev-parse HEAD)" = "$1"
       git diff --quiet --exit-code HEAD --
     fi
     python -m pip install --disable-pip-version-check -e ".[dev]"
@@ -72,4 +73,4 @@ docker run --rm --network "$task_network" \
     cmp docs/openapi.json /input/docs/openapi.json
     cmp docs/environment-openapi.json /input/docs/environment-openapi.json
     python -m ruff check src tests scripts --select E9,F63,F7,F82
-  '
+  ' navigan-backend-checks "$validation_revision"
