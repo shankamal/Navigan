@@ -609,3 +609,174 @@ def test_scoped_validator_execution_requires_database_foundation(monkeypatch, tm
         release.execute(session, path)
         verify_artifact.assert_called_once_with(session, cfn, plan, ["root"])
         cfn.execute_change_set.assert_called_once_with(ChangeSetName=plan["changeSet"])
+
+
+def test_activation_template_changes_only_registry_dispatch_flags():
+    before = original()
+    config = before["Resources"]["MigrationFunction"]["Properties"]
+    config["Environment"]["Variables"]["MIGRATION_RUNTIME_VALIDATION_ENABLED"] = "false"
+    expected = copy.deepcopy(before)
+    expected["Resources"]["MigrationFunction"]["Properties"]["Environment"]["Variables"].update(
+        dict.fromkeys(release.VALIDATOR_FLAGS, "true")
+    )
+    assert release.scoped_activation_template(before) == expected
+    assert config["Environment"]["Variables"]["MIGRATION_RUNTIME_VALIDATION_ENABLED"] == "false"
+
+
+def test_activation_route_check_rejects_missing_and_unowned_routes():
+    routes = [{"RouteKey": key, "AuthorizationType": "JWT", **reference()}
+              for key in release.VALIDATION_ROUTES]
+    release.verify_activation_routes(routes, reference())
+    with pytest.raises(RuntimeError, match="validation route"):
+        release.verify_activation_routes(routes[:-1], reference())
+    routes[-1]["Target"] = "integrations/wrong"
+    with pytest.raises(RuntimeError, match="validation route"):
+        release.verify_activation_routes(routes, reference())
+
+
+@pytest.mark.parametrize("change", [None, "extra", "stale", "namespace", "target", "legacy"])
+def test_activation_requires_one_ready_scoped_registration(change):
+    target_id = "CLU-" + "a" * 32
+    row = {"target_cluster_id": target_id, "adapter": "EKS", "revision": 4,
+           "binding_digest": "b" * 64, "namespaces": "{retailflow}", "ready": True}
+    rows = [row]
+    client = Mock()
+    if change == "extra":
+        rows.append({**row, "target_cluster_id": "CLU-" + "c" * 32})
+    elif change:
+        fields = {"stale": ("ready", False), "namespace": ("namespaces", "{retailflow,other}"),
+                  "target": ("target_cluster_id", "CLU-" + "c" * 32), "legacy": ("binding_digest", None)}
+        key, value = fields[change]
+        row[key] = value
+    client.execute_statement.return_value = {"formattedRecords": json.dumps(rows)}
+    session = SimpleNamespace(client=lambda service: client)
+    if change:
+        with pytest.raises(RuntimeError, match="(enabled registration|scoped heartbeat)"):
+            release.activation_registration(session, "secret-reference", target_id, "retailflow")
+    else:
+        assert release.activation_registration(session, "secret-reference", target_id, "retailflow") == {
+            "targetId": target_id, "namespace": "retailflow", "revision": 4, "bindingDigest": "b" * 64,
+        }
+    assert client.execute_statement.call_args.kwargs["database"] == "navigan"
+    client.begin_transaction.assert_not_called()
+
+
+def activation_fixture():
+    baseline = {
+        "format": 1, "account": release.ACCOUNT, "region": release.REGION, "workspaceLayoutVersion": "2",
+        "function": release.PARENT + "-MigrationFunction",
+        "originalCodeSha256": release.SCOPED_VALIDATOR_API_BASELINE, "newCodeSha256": "reviewed",
+        "scopedValidatorFoundation": {"database": {"migrations": {"037.sql": "checksum"}}},
+    }
+    env = {"DB_NAME": "navigan", "MIGRATION_WORKSPACE_LAYOUT_VERSION": "2",
+           "MIGRATION_TARGET_PREPARATION_ENABLED": "true", "DB_SECRET_ARN": "ref",
+           "MIGRATION_SOURCE_FIRST_ENABLED": "true", "MIGRATION_WORKSPACE_BUCKET": "workspace"}
+    current = {"FunctionName": baseline["function"], "RevisionId": "expected",
+               "FunctionArn": f"arn:aws:lambda:{release.REGION}:{release.ACCOUNT}:function:{baseline['function']}",
+               "CodeSha256": "reviewed", "Environment": {"Variables": env}}
+    return baseline, current
+
+
+def test_activation_rejects_a_different_package_or_active_legacy_target():
+    baseline, current = activation_fixture()
+    assert release.verify_activation_baseline(current, baseline) == current["Environment"]["Variables"]
+    with pytest.raises(RuntimeError, match="reviewed scoped foundation"):
+        release.verify_activation_baseline({**current, "CodeSha256": "unexpected"}, baseline)
+    current["Environment"]["Variables"]["MIGRATION_EKS_ADMISSION_TARGET_ID"] = "CLU-" + "a" * 32
+    with pytest.raises(RuntimeError, match="no fixed target"):
+        release.verify_activation_baseline(current, baseline)
+
+
+@pytest.mark.parametrize("registration_changed", [False, True])
+def test_activation_execution_rechecks_readiness_before_mutation(monkeypatch, tmp_path, registration_changed):
+    path, plan = collector_transition_plan(tmp_path)
+    plan.pop("collectorTransition")
+    baseline, current = activation_fixture()
+    plan.update(function=current["FunctionName"], revision=current["RevisionId"],
+                originalCodeSha256="reviewed", newCodeSha256="reviewed")
+    database = {"migrations": {"037.sql": "checksum"}, "pending": [], "missingGroupRoles": []}
+    registration = {"targetId": "CLU-" + "a" * 32, "namespace": "retailflow", "revision": 4}
+    plan["scopedValidatorActivation"] = {
+        "sourceRevision": "commit", "foundation": baseline, "database": database, "registration": registration,
+    }
+    path.write_text(json.dumps(plan))
+    env = {**current["Environment"]["Variables"], **dict.fromkeys(release.VALIDATOR_FLAGS, "true")}
+    next_config = {**current, "LastUpdateStatus": "Successful", "Environment": {"Variables": env}}
+    cfn = Mock()
+    cfn.describe_stacks.return_value = {"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "LastUpdatedTime": "before"}]}
+    clients = {"sts": SimpleNamespace(get_caller_identity=lambda: {"Account": release.ACCOUNT}),
+               "cloudformation": cfn, "lambda": SimpleNamespace(get_function_configuration=Mock(side_effect=[current, next_config]))}
+    session = SimpleNamespace(client=clients.__getitem__)
+    monkeypatch.setattr(release, "inspect_plan", lambda *args, **kwargs: (["root"], []))
+    monkeypatch.setattr(release, "check_checkout", Mock())
+    monkeypatch.setattr(release, "checkout_revision", lambda: "commit")
+    monkeypatch.setattr(release.storage, "preflight", lambda s: {"function": current["FunctionName"]})
+    routes = [{"RouteKey": key, "AuthorizationType": "JWT", **reference()} for key in release.VALIDATION_ROUTES]
+    monkeypatch.setattr(release, "runtime", lambda *args: ({}, current, "api", reference(), routes, {}, {}, {}))
+    monkeypatch.setattr(release, "scoped_validator_database", lambda *args: database)
+    monkeypatch.setattr(release, "activation_registration", lambda *args: {
+        **registration, "revision": 5 if registration_changed else 4,
+    })
+    monkeypatch.setattr(release, "verify_reviewed_artifact", Mock())
+    monkeypatch.setattr(release, "verify_layout_ready", Mock())
+
+    if registration_changed:
+        with pytest.raises(RuntimeError, match="Pilot registration changed"):
+            release.execute(session, path)
+        cfn.execute_change_set.assert_not_called()
+    else:
+        release.execute(session, path)
+        cfn.execute_change_set.assert_called_once_with(ChangeSetName=plan["changeSet"])
+
+
+def test_prepare_activation_uploads_templates_without_repackaging_code(monkeypatch, tmp_path):
+    baseline, current = activation_fixture()
+    foundation_path = tmp_path / "foundation.json"
+    foundation_path.write_text(json.dumps(baseline))
+    target_id = "CLU-" + "a" * 32
+    monkeypatch.setattr(sys, "argv", ["release", "--scoped-validator-activation", str(foundation_path),
+                                     "--pilot-target-id", target_id, "--pilot-namespace", "retailflow", "--prepare"])
+    directory = tmp_path / "prepared"
+    directory.mkdir()
+    monkeypatch.setattr(release.tempfile, "mkdtemp", lambda **kwargs: str(directory))
+    monkeypatch.setattr(release, "check_checkout", Mock())
+    monkeypatch.setattr(release, "checkout_revision", lambda: "reviewed-source")
+    monkeypatch.setattr(release.storage, "preflight", lambda s: {"function": current["FunctionName"]})
+    monkeypatch.setattr(release.storage, "verify_storage", lambda *a: workspace())
+    child = original()
+    child["Resources"]["MigrationFunction"]["Properties"]["Environment"]["Variables"] = current["Environment"]["Variables"]
+    parent = {"Resources": {"MigrationManagement": {
+        "Type": "AWS::CloudFormation::Stack", "Properties": {"TemplateURL": "old"},
+    }}}
+    routes = [{"RouteKey": route, "AuthorizationType": "JWT", **reference()} for route in release.VALIDATION_ROUTES]
+    monkeypatch.setattr(release, "runtime", lambda *args: (
+        {"CreationTime": "before"}, current, "api", reference(), routes,
+        current["Environment"]["Variables"], parent, child,
+    ))
+    database = {"migrations": {"037.sql": "checksum"}, "pending": [], "missingGroupRoles": []}
+    monkeypatch.setattr(release, "scoped_validator_database", lambda *a: database)
+    registration = {"targetId": target_id, "namespace": "retailflow", "revision": 1, "bindingDigest": "b" * 64}
+    monkeypatch.setattr(release, "activation_registration", lambda *args: registration)
+    monkeypatch.setattr(release, "verify_layout_ready", Mock())
+    monkeypatch.setattr(release, "package_api", Mock(side_effect=AssertionError("Activation repackaged code")))
+    cfn = Mock()
+    cfn.create_change_set.return_value = {"Id": "activation-change-set"}
+    monkeypatch.setattr(release.boto3, "Session", lambda **kwargs: SimpleNamespace(client=lambda name: cfn))
+    monkeypatch.setattr(release, "inspect_plan", lambda client, change_set, *, function_only: (
+        [resource("MigrationManagement", "AWS::CloudFormation::Stack")],
+        [resource("MigrationFunction", "AWS::Lambda::Function")],
+    ))
+    uploads = {}
+
+    def upload(session, bucket, directory, name, content):
+        uploads[name] = json.loads(content)
+        return {}, "https://templates/" + name
+
+    monkeypatch.setattr(release, "upload", upload)
+    assert release.main() == 0
+    plan = json.loads((directory / "release-plan.json").read_text())
+    assert set(uploads) == {"migration-template.json", "parent-template.json"}
+    assert uploads["migration-template.json"] == release.scoped_activation_template(child)
+    assert plan["originalCodeSha256"] == plan["newCodeSha256"] == "reviewed"
+    assert plan["scopedValidatorActivation"]["registration"] == registration
+    cfn.execute_change_set.assert_not_called()

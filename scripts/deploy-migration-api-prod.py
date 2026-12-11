@@ -305,6 +305,74 @@ def scoped_validator_template(original, code):
     return result
 
 
+def scoped_activation_template(original):
+    result = copy.deepcopy(original)
+    function = result["Resources"]["MigrationFunction"]
+    require(function.get("Type") == "AWS::Lambda::Function", "Expected the deployed MigrationFunction")
+    variables = function["Properties"]["Environment"]["Variables"]
+    require_validator_dispatch_disabled(variables)
+    variables.update(dict.fromkeys(VALIDATOR_FLAGS, "true"))
+    return result
+
+
+def verify_activation_routes(routes, reference):
+    by_key = {route["RouteKey"]: route for route in routes}
+    for key in VALIDATION_ROUTES:
+        actual = by_key.get(key, {})
+        require(
+            actual.get("AuthorizationType") == "JWT"
+            and actual.get("AuthorizerId") == reference.get("AuthorizerId")
+            and actual.get("AuthorizationScopes", []) == reference.get("AuthorizationScopes", [])
+            and actual.get("Target") == reference.get("Target"),
+            "Missing or unexpectedly protected production validation route: " + key,
+        )
+
+
+def activation_registration(session, secret_arn, target_id, namespace):
+    rows = json.loads(session.client("rds-data").execute_statement(
+        resourceArn=f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:aws-infra-platform-db",
+        secretArn=secret_arn, database="navigan", formatRecordsAs="JSON",
+        sql="""SELECT r.target_cluster_id, r.adapter, r.revision, r.binding_digest,
+                  r.allowed_namespaces::text AS namespaces, r.approved_at <= clock_timestamp()
+                  AND r.readiness_expires_at > clock_timestamp()
+                  AND r.heartbeat_expires_at > clock_timestamp()
+                  AND c.status = 'ACTIVE' AND c.platform = r.adapter
+                  AND c.customer_id = r.customer_id AND c.environment_id = r.environment_id
+                  AND c.environment_approved_version = r.environment_approved_version
+                  AND COALESCE(c.workflow->>'ownershipStatus', '') <> 'ARCHIVED'
+                  AND r.worker_login IS NOT NULL
+                  AND r.cluster_arn IS NOT NULL AND r.worker_role_arn IS NOT NULL AS ready
+               FROM migration_management.target_validator_registrations r
+               JOIN cluster_management.clusters c ON c.cluster_id = r.target_cluster_id
+               WHERE r.status = 'ENABLED'""",
+    )["formattedRecords"])
+    require(len(rows) == 1, "Pilot activation requires exactly one enabled registration")
+    row = rows[0]
+    require(row.get("target_cluster_id") == target_id and row.get("adapter") == "EKS"
+            and row.get("namespaces") == "{" + namespace + "}" and row.get("ready") is True
+            and re.fullmatch(r"[a-f0-9]{64}", row.get("binding_digest") or ""),
+            "The reviewed pilot target, namespace and fresh scoped heartbeat are required")
+    return {"targetId": target_id, "namespace": namespace, "revision": row["revision"],
+            "bindingDigest": row["binding_digest"]}
+
+
+def verify_activation_baseline(config, foundation):
+    require(foundation.get("format") == 1
+            and foundation.get("account") == ACCOUNT and foundation.get("region") == REGION
+            and foundation.get("workspaceLayoutVersion") == "2"
+            and foundation.get("originalCodeSha256") == SCOPED_VALIDATOR_API_BASELINE
+            and "scopedValidatorFoundation" in foundation
+            and foundation.get("function") == config.get("FunctionName")
+            and foundation.get("newCodeSha256") == config.get("CodeSha256"),
+            "Live API package does not match the reviewed scoped foundation release")
+    env = config.get("Environment", {}).get("Variables", {})
+    require_validator_dispatch_disabled(env)
+    require(env.get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2"
+            and env.get("MIGRATION_TARGET_PREPARATION_ENABLED") == "true"
+            and env.get("DB_NAME") == "navigan", "Production validator foundation configuration differs")
+    return env
+
+
 def package_scoped_validator(original, directory):
     replacements = {}
     for module in SCOPED_VALIDATOR_MODULES:
@@ -582,6 +650,11 @@ def verify_reviewed_artifact(session, cfn, plan, root_changes):
         "MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2",
         "Prepared workspace layout must remain v2")
     code = properties["Code"]
+    if "scopedValidatorActivation" in plan:
+        current_template = body(cfn.get_template(
+            StackName=child["StackId"], TemplateStage="Processed")["TemplateBody"])
+        require(scoped_activation_template(current_template) == template,
+                "Prepared activation changes only validator dispatch flags")
     if "scopedValidatorFoundation" in plan:
         current_template = body(cfn.get_template(
             StackName=child["StackId"], TemplateStage="Processed")["TemplateBody"])
@@ -613,10 +686,34 @@ def execute(session, path):
     current = session.client("lambda").get_function_configuration(FunctionName=plan["function"])
     require(current["FunctionArn"].startswith(f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{PARENT}-"), "Unexpected Lambda target")
     require(current["RevisionId"] == plan["revision"] and current["CodeSha256"] == plan["originalCodeSha256"], "Production API changed since preparation")
+    activation = plan.get("scopedValidatorActivation")
     root_changes, _ = (inspect_plan(cfn, plan["changeSet"], function_only=True)
-                       if "scopedValidatorFoundation" in plan else inspect_plan(cfn, plan["changeSet"]))
+                       if activation or "scopedValidatorFoundation" in plan else inspect_plan(cfn, plan["changeSet"]))
     transition = plan.get("collectorTransition")
-    if "scopedValidatorFoundation" in plan:
+    if activation:
+        require(not transition and "scopedValidatorFoundation" not in plan
+                and "admissionTargetId" not in plan, "Conflicting validator release modes")
+        check_checkout(scoped_validator=True)
+        require(activation["sourceRevision"] == checkout_revision()
+                and plan["newCodeSha256"] == plan["originalCodeSha256"],
+                "Activation checkout or reviewed code differs")
+        settings = storage.preflight(session)
+        require(settings["function"] == plan["function"], "Unexpected activation function")
+        _, config, _, reference, routes, _, _, _ = runtime(session, settings)
+        require(config["RevisionId"] == current["RevisionId"], "Production API changed during preflight")
+        env = verify_activation_baseline(config, activation["foundation"])
+        verify_activation_routes(routes, reference)
+        database = scoped_validator_database(session, env["DB_SECRET_ARN"])
+        require(database == activation["database"] and not database["pending"]
+                and not database["missingGroupRoles"], "Production database changed since activation preparation")
+        registration = activation["registration"]
+        require(activation_registration(session, env["DB_SECRET_ARN"], registration["targetId"],
+                                        registration["namespace"]) == registration,
+                "Pilot registration changed since activation preparation")
+        verify_reviewed_artifact(session, cfn, plan, root_changes)
+        verify_layout_ready(session, expected_collector_sha=scoped_validator_collector_sha())
+        expected_activation_env = {**env, **dict.fromkeys(VALIDATOR_FLAGS, "true")}
+    elif "scopedValidatorFoundation" in plan:
         check_checkout(scoped_validator=True)
         require(plan["scopedValidatorFoundation"]["sourceRevision"] == checkout_revision(),
                 "Scoped validator release checkout changed since preparation")
@@ -662,6 +759,8 @@ def execute(session, path):
             and env.get("MIGRATION_WORKSPACE_BUCKET") == plan["workspaceBucket"], "Production API configuration verification failed")
     if plan.get('workspaceLayoutVersion') is not None:
         require(env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')==plan['workspaceLayoutVersion'],'Deployed workspace layout does not match release plan')
+    if activation:
+        require(env == expected_activation_env, "Deployed registry activation flags do not match the plan")
     if "scopedValidatorFoundation" in plan:
         require_validator_dispatch_disabled(env)
     if plan.get("admissionTargetId"):
@@ -679,6 +778,10 @@ def main():
     parser.add_argument("--admission-target-id", help="Registered CLU ID covered by the reviewed PROD validator release")
     parser.add_argument("--scoped-validator-foundation", action="store_true",
                         help="Review PROD validator prerequisites or prepare an API change set with dispatch disabled")
+    parser.add_argument("--scoped-validator-activation", type=Path, metavar="FOUNDATION_PLAN",
+                        help="Review or prepare the production registry activation using the deployed foundation plan")
+    parser.add_argument("--pilot-target-id", help="Reviewed registered target for activation")
+    parser.add_argument("--pilot-namespace", help="Single reviewed workload namespace for activation")
     parser.add_argument("--collector-transition", action="store_true", help="Pin live collector baselines during layout v2 preparation")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true")
@@ -693,6 +796,16 @@ def main():
             args.execute, args.verify_collector_transition, args.collector_transition,
             args.admission_target_id, args.workspace_layout_version)):
         parser.error("--scoped-validator-foundation requires the existing layout and disabled admission")
+    if args.scoped_validator_activation:
+        if any((args.execute, args.verify_collector_transition, args.collector_transition,
+                args.scoped_validator_foundation, args.admission_target_id, args.workspace_layout_version)):
+            parser.error("Scoped activation requires the existing production foundation configuration")
+        if (not re.fullmatch(r"CLU-[a-f0-9]{32}", args.pilot_target_id or "")
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.pilot_namespace or "")
+                or args.pilot_namespace.startswith("kube-") or args.pilot_namespace == "default"):
+            parser.error("Scoped activation requires a registered pilot target and workload namespace")
+    elif args.pilot_target_id or args.pilot_namespace:
+        parser.error("Pilot selectors require --scoped-validator-activation")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
     if args.execute:
         execute(session, args.execute)
@@ -700,7 +813,7 @@ def main():
     if args.verify_collector_transition:
         verify_collector_transition(session, args.verify_collector_transition)
         return 0
-    if args.scoped_validator_foundation:
+    if args.scoped_validator_foundation or args.scoped_validator_activation:
         check_checkout(scoped_validator=True)
     else:
         check_checkout()
@@ -727,8 +840,27 @@ def main():
         database = scoped_validator_database(session, env["DB_SECRET_ARN"])
         verify_layout_ready(session, expected_collector_sha=scoped_validator_collector_sha())
         print("Scoped validator database plan: " + json.dumps(database))
+    activation = None
+    if args.scoped_validator_activation:
+        foundation = json.loads(args.scoped_validator_activation.read_text())
+        env = verify_activation_baseline(config, foundation)
+        verify_activation_routes(routes, reference)
+        database = scoped_validator_database(session, env["DB_SECRET_ARN"])
+        require(not database["pending"] and not database["missingGroupRoles"]
+                and database["migrations"] == foundation["scopedValidatorFoundation"]["database"]["migrations"],
+                "Production database foundation is incomplete or differs from the reviewed release")
+        registration = activation_registration(session, env["DB_SECRET_ARN"],
+                                               args.pilot_target_id, args.pilot_namespace)
+        verify_layout_ready(session, expected_collector_sha=scoped_validator_collector_sha())
+        foundation_keys = ("format", "account", "region", "workspaceLayoutVersion", "originalCodeSha256",
+                           "newCodeSha256", "function", "scopedValidatorFoundation")
+        activation = {"sourceRevision": checkout_revision(), "registration": registration,
+                      "database": database, "foundation": {key: foundation[key] for key in foundation_keys}}
+        print("Reviewed scoped validator registration: " + json.dumps(registration))
     placeholder = {"S3Bucket": "preflight"}
-    if args.scoped_validator_foundation:
+    if activation:
+        scoped_activation_template(child)
+    elif args.scoped_validator_foundation:
         scoped_validator_template(child, placeholder)
     else:
         policy = policy_document(session, env)
@@ -748,18 +880,24 @@ def main():
     print("Private rollback/release record: " + str(directory), flush=True)
     for name, value in (("parent-original-template.json", root), ("migration-original-template.json", child), ("MigrationFunction-original-configuration.json", config)):
         (directory / name).write_text(json.dumps(value, indent=2))
-    deployed = session.client("lambda").get_function(FunctionName=settings["function"])
-    require(deployed["Configuration"]["RevisionId"] == config["RevisionId"], "API changed before package download")
-    original = directory / "MigrationFunction-original.zip"
-    with urllib.request.urlopen(deployed["Code"]["Location"], timeout=60) as response, original.open("wb") as stream:
-        shutil.copyfileobj(response, stream)
-    require(base64.b64encode(hashlib.sha256(original.read_bytes()).digest()).decode() == config["CodeSha256"], "Downloaded original package checksum mismatch")
-    package = (package_scoped_validator(original, directory) if args.scoped_validator_foundation
-               else package_api(original, directory))
-    transition = prepare_collector_transition(session, original, package) if args.collector_transition else None
-    code, _ = upload(session, workspace, directory, "migration-api.zip", package.read_bytes())
-    updated_child = (scoped_validator_template(child, code) if args.scoped_validator_foundation
-                     else child_template(child, config, api, reference, routes, env, workspace, code, policy))
+    transition = None
+    if activation:
+        updated_child = scoped_activation_template(child)
+        new_checksum = config["CodeSha256"]
+    else:
+        deployed = session.client("lambda").get_function(FunctionName=settings["function"])
+        require(deployed["Configuration"]["RevisionId"] == config["RevisionId"], "API changed before package download")
+        original = directory / "MigrationFunction-original.zip"
+        with urllib.request.urlopen(deployed["Code"]["Location"], timeout=60) as response, original.open("wb") as stream:
+            shutil.copyfileobj(response, stream)
+        require(base64.b64encode(hashlib.sha256(original.read_bytes()).digest()).decode() == config["CodeSha256"], "Downloaded original package checksum mismatch")
+        package = (package_scoped_validator(original, directory) if args.scoped_validator_foundation
+                   else package_api(original, directory))
+        transition = prepare_collector_transition(session, original, package) if args.collector_transition else None
+        code, _ = upload(session, workspace, directory, "migration-api.zip", package.read_bytes())
+        updated_child = (scoped_validator_template(child, code) if args.scoped_validator_foundation
+                         else child_template(child, config, api, reference, routes, env, workspace, code, policy))
+        new_checksum = base64.b64encode(hashlib.sha256(package.read_bytes()).digest()).decode()
     _, child_url = upload(session, workspace, directory, "migration-template.json", json.dumps(updated_child).encode())
     updated_root = parent_template(root, child_url)
     _, root_url = upload(session, workspace, directory, "parent-template.json", json.dumps(updated_root).encode())
@@ -775,12 +913,14 @@ def main():
     print("Prepared change set: " + identifier, flush=True)
     cfn.get_waiter("change_set_create_complete").wait(ChangeSetName=identifier, WaiterConfig={"Delay": 5, "MaxAttempts": 180})
     root_changes, child_changes = (inspect_plan(cfn, identifier, function_only=True)
-                                   if args.scoped_validator_foundation else inspect_plan(cfn, identifier))
+                                   if activation or args.scoped_validator_foundation else inspect_plan(cfn, identifier))
     plan = {"format": 1, "account": ACCOUNT, "region": REGION, "changeSet": identifier, "parentStamp": stamp(parent),
             "function": settings["function"], "revision": config["RevisionId"], "originalCodeSha256": config["CodeSha256"],
-            "newCodeSha256": base64.b64encode(hashlib.sha256(package.read_bytes()).digest()).decode(),
+            "newCodeSha256": new_checksum,
             "workspaceBucket": workspace["WorkspaceBucketName"], "rootChanges": root_changes, "migrationChanges": child_changes,
             "workspaceLayoutVersion":env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')}
+    if activation:
+        plan["scopedValidatorActivation"] = activation
     if args.scoped_validator_foundation:
         plan["scopedValidatorFoundation"] = {"sourceRevision": checkout_revision(), "database": database}
     if args.admission_target_id:

@@ -2,7 +2,9 @@
 
 ## Current action
 
-Prepare the shared PROD validator foundation for the selected private RetailFlow target `dbs-sims-clus2`. The production preflight, release preparation and requirements for new and existing cluster onboarding are recorded in [Migration target onboarding findings](docs/NAVIGAN_MIGRATION_TARGET_ONBOARDING_FINDINGS.md). Review the release preparation candidate before publication. The previous offline preview remains the RetailFlow checkpoint and UI redesign is paused.
+Review the [migration reference architecture](../migration/migration-reference-architecture.md). All migration targets are Navigan-managed and can be existing or newly provisioned clusters. The PROD foundation is deployed with live dispatch disabled. RetailFlow offline draft `VAL-07f5acba650c4263957113cc8d307d57` passed on `dbs-sims-clus2`. Review the [RetailFlow live admission pilot](../migration/retailflow-live-admission-pilot.md) and the implementation candidate on `feature/retailflow-validator-pilot-preparation`. The bootstrap renderer and scoped activation release control passed targeted checks. Review publication separately. The approved private bootstrap identity is still unverified. The network relay worked, and approved Kubernetes identity and dry-run enforcement remain pending. Keep the existing worker idle until the onboarding and activation plan is reviewed.
+
+## Earlier checkpoints
 
 Review and approve publication of `fix/migration-publication-export-api-only-release`. PR #46 is merged. Its unexecuted production plan at `/var/tmp/navigan-pr46-release.KtPoHt/navigan-prod-migration-api-q69rhy0o/release-plan.json` matches the verified two-module ZIP difference and the running layout-v2 collector baseline. After the checksum entry merges, use that saved plan with the merged helper after separate production execution approval.
 
