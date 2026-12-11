@@ -1,5 +1,21 @@
 # Navigan current state
 
+## 11 December 2026 RetailFlow validator pilot implementation candidate
+
+- User approved preparing the implementation for review. The candidate on `feature/retailflow-validator-pilot-preparation` adds a local renderer for the review-only validator guard, exact namespace RBAC, and proposed EKS access entry. The renderer requires a separately reviewed task role and makes no cloud or cluster calls.
+- The PROD release helper can preflight or prepare a configuration-only registry activation change set. It requires the verified deployed foundation, the existing protected routes, the approved database ledger, and exactly one enabled target registration with current evidence for the requested namespace. Execution rechecks the approved registration, Lambda code and template scope. The live release and bootstrap identity are unverified and the service stays idle pending independent production approvals.
+- Verified 283 targeted Python tests, Ruff syntax and undefined-name checks, Git whitespace checks, and a local review-only rendering exercise. No live Kubernetes test or production release was performed.
+
+## 11 December 2026 RetailFlow live admission plan prepared
+
+- The user approved preparing one authenticated target admission dry run. The [pilot plan](../migration/retailflow-live-admission-pilot.md) reuses the native server renderer, ECS validator and independent approval workflow. Offline drafts retain a report. Private live task inputs are saved when the live admission plan is prepared. Use the reviewed export and fresh evidence for the new live draft.
+- The next review covers the authorized private bootstrap operation, scoped EKS runtime identity and admission guard, validator image and task revision, and PROD registry activation release control. The installed foundation remains dispatch-disabled and the worker stays idle pending separate approvals.
+
+## 11 December 2026 migration reference architecture
+
+- User requested a robust migration architecture across cluster types and clarified that destinations can be existing or future Navigan-managed clusters. The [migration reference architecture](../migration/migration-reference-architecture.md) defines one migration workflow, the common target readiness contract, adapter capabilities, workload portability checks, and separate admission, staging, cutover and rollback evidence.
+- RetailFlow production offline smoke passed with `VAL-07f5acba650c4263957113cc8d307d57`. The existing worker remains idle. The private relay reached the EKS API, and the tested user was rejected by Kubernetes authentication. The first live milestone is one scoped admission dry run through an approved private execution path. Preserve the system-utilities repository boundary. Architecture review and production activation are separate.
+
 ## 11 December 2026 production scoped validator preparation
 
 - Recorded the verified RetailFlow guided preview, hosted validator build, PROD API and database baseline, private EKS access gaps and lessons for managed cluster creation and existing-cluster enrollment in [Migration target onboarding findings](docs/NAVIGAN_MIGRATION_TARGET_ONBOARDING_FINDINGS.md).

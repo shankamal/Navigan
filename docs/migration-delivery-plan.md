@@ -1,5 +1,7 @@
 # Self-managed Kubernetes to EKS migration delivery
 
+See the [migration reference architecture](migration/migration-reference-architecture.md) for the current workflow and evidence gates for existing and future Navigan-managed targets.
+
 First pilot: selected RetailFlow workloads and confirmed dependencies. Full-cluster migration remains a separate mode in the same workflow. Production deployment is not part of this increment.
 
 ## Delivery tracker
