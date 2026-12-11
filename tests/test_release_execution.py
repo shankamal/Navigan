@@ -847,6 +847,39 @@ def test_backend_validation_passes_the_running_build_interpreter(tmp_path, monke
     assert calls[0][1]["env"]["PATH"] == os.environ["PATH"]
 
 
+def test_release_validation_restores_pinned_git_history_to_archived_source(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(directory, *args, **kwargs):
+        return subprocess.check_output(["git", "-C", str(directory), *args], **kwargs).decode().strip()
+
+    git(repo, "init", "-q")
+    source_file = repo / "fixture.txt"
+    for text in ("historical fixture", "pinned source"):
+        source_file.write_text(text + "\n")
+        git(repo, "add", "fixture.txt")
+        git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", text)
+    pinned, historical = git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^")
+    source_file.write_text("uncommitted\n")
+    monkeypatch.setattr(common, "ROOT", repo)
+
+    archive = tmp_path / "archive"
+    build.export_source(pinned, archive)
+    env = build.validation_git_environment(pinned, tmp_path)
+    assert env["NAVIGAN_VALIDATION_REVISION"] == pinned
+    assert not (archive / ".git").exists()
+    workspace = tmp_path / "checks"
+    shutil.copytree(archive, workspace)
+    git(workspace, "init", "-q")
+    git(workspace, "index-pack", "--stdin", input=Path(env["NAVIGAN_VALIDATION_GIT_PACK"]).read_bytes())
+    git(workspace, "reset", "--quiet", "--mixed", pinned)
+    assert git(workspace, "status", "--porcelain") == ""
+    assert git(workspace, "show", historical + ":fixture.txt") == "historical fixture"
+    assert (archive / "fixture.txt").read_text() == "pinned source\n"
+    assert not (archive / ".git").exists()
+
+
 @pytest.mark.parametrize("becomes_ready", [True, False])
 def test_backend_waits_for_final_postgres_tcp_listener(tmp_path, becomes_ready):
     tools = tmp_path / "probe-tools"
