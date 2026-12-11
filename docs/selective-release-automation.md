@@ -142,15 +142,17 @@ Optional authenticated checks can use a fresh protected `DEV_RELEASE_SMOKE_TOKEN
 stages need the protected `DEV_MIGRATION_DATABASE_URL`. Do not log either value.
 Build and deploy runs must use the same persistent private configuration/state.
 
-For a validator-only release, choose `build-validator` from `main` and supply
-the exact reviewed main commit in `validator_revision`. Leave `enroll` blank.
-Set `repositories.validation-worker` to the approved DEV validator ECR URI
-in the private runner config. The DEV release role needs existing artifact
-bucket access and permission to push to that repository. The action runs the
-usual backend checks and image smoke test, then saves
-`state/validation-worker-manifest.json` alongside the runner config and publishes
-the versioned release manifest. The validator step does not receive the DEV
-migration database connection or the optional authenticated smoke token.
+For a validator-only release, choose `build-validator` from `main`, provide a
+reviewed `validator_revision`, and leave `enroll` blank. Provide the ARN of
+the dedicated `navigan-dev-validator-gha` role and the existing DEV artifact
+bucket. An authorized IAM operator can provision the role using
+`python scripts/provision-dev-validator-build-role.py --config <private-dev-config>`.
+Use the verified validator build config for account and bucket checks. The GitHub-hosted job uses the exact main-branch OIDC subject and runs
+backend validation and image smoke checks before pushing to
+`navigan/dev-migration-validator`. It publishes its digest and a versioned
+manifest under `releases/validation-worker/`. Cache and lock access is
+restricted to `registry/validation-worker/` and
+`build-locks/validation-worker/`. DEV deployment uses the private runner.
 
 
 No runner, OIDC role, bucket or repository is created by these commands/workflows.
