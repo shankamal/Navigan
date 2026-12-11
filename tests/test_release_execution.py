@@ -736,6 +736,53 @@ def test_production_is_not_a_workflow_or_runner_action():
     assert '"prod"' not in runner
 
 
+@pytest.mark.parametrize("revision_input,enroll,succeeds", [
+    ("pinned", "", True),
+    ("main", "", False),
+    ("pinned", "backend", False),
+    ("a" * 40, "", False),
+])
+def test_validator_runner_action_is_pinned_and_build_only(tmp_path, revision_input, enroll, succeeds):
+    workflow = common.yaml_document((common.ROOT / ".github/workflows/dev-release.yml").read_text())
+    job = workflow["jobs"]["dev-release"]
+    assert job["if"] == "inputs.action != 'build-validator' || github.ref == 'refs/heads/main'"
+    step = next(step for step in job["steps"] if step.get("name") == "Build the pinned DEV validator image")
+    assert step["if"] == "inputs.action == 'build-validator'" and "secrets." not in str(step)
+    deployment = next(step for step in job["steps"] if step.get("name") == "Run the selected DEV action")
+    assert deployment["if"] == "inputs.action != 'build-validator'"
+
+    repo = tmp_path / "source"
+    (repo / "scripts").mkdir(parents=True)
+    stub = repo / "scripts/build.sh"
+    stub.write_text("""#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$BUILD_ARGUMENTS"
+""")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "scripts/build.sh"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "Pinned build"], cwd=repo, check=True)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    config_path = tmp_path / "dev.json"
+    config_path.write_text("{}")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/validation-worker-manifest.json").write_text(json.dumps({
+        "sourceRevision": revision, "components": {"validation-worker": {"sha256": "f" * 64}},
+    }))
+    arguments = tmp_path / "build-arguments"
+    env = {**os.environ, "RELEASE_CONFIG": str(config_path), "ENROLL": enroll,
+           "VALIDATOR_REVISION": revision if revision_input == "pinned" else revision_input,
+           "BUILD_ARGUMENTS": str(arguments), "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]}
+    run = subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
+    if succeeds:
+        assert run.returncode == 0, run.stderr
+        assert arguments.read_text().splitlines() == ["dev", "--validator-image", "--config", str(config_path)]
+        assert "Validator image digest: sha256:" + "f" * 64 in run.stdout
+    else:
+        assert run.returncode != 0
+        assert not arguments.exists()
+
+
 def test_default_deployment_never_requests_a_browser_token(monkeypatch):
     monkeypatch.delenv("NAVIGAN_DEV_SMOKE_TOKEN", raising=False)
     monkeypatch.setattr("builtins.input", lambda *args: pytest.fail("No interactive credential collection"))
