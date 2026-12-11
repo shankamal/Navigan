@@ -12,7 +12,7 @@ Review plan, 11 December 2026. Approval covers preparation of this plan. Each pr
 | Offline comparison | `VAL-07f5acba650c4263957113cc8d307d57`, 17 rendered definitions, two controller-managed claims, six image publication requests |
 | Production prerequisites | Database 036 and 037 and the API foundation are deployed. Live admission and registry dispatch are disabled. |
 | Existing worker | ECS validator service is idle at zero tasks. Its current task points at a collector image. Its task role has no EKS access entry. |
-| Verified network evidence | The approved application-node SSM relay reached the private EKS API. The current WSL identity was rejected by Kubernetes authentication. Reachability from the ECS validator runtime remains unverified. |
+| Verified network evidence | The managed CodeBuild installer reached and authenticated to the private EKS API. Reachability from the ECS validator runtime remains unverified. |
 
 The pilot goal is one authenticated Kubernetes server-side admission dry run. Keep staging, traffic changes, data movement and workload deployment as later gates. Image publication requests and controller-managed claim mappings in the offline preview are planning evidence.
 
@@ -26,9 +26,9 @@ The offline result exposes a report. Navigan stores private rendered task inputs
 
 | Gate | Action and evidence required |
 | --- | --- |
-| **1. Approve the managed setup path** | Use a reviewed private platform bootstrap operation to inspect and reconcile the target configuration. The existing CodeBuild installer is for connector installation. A fixed, reviewed migration-prerequisite action within Navigan's managed provisioning flow is the proposed path if the existing operation lacks that capability. Verify the actual supported operation and the dedicated service identity before any write. |
+| **1. Approve the managed setup path** | The existing CodeBuild installer completed the read-only inspection. Review and release the fixed bootstrap operation, then approve its run for the registered target and reviewed namespace. |
 | **2. Prepare the scoped worker** | Review promotion or pull authorization for the built validator digest `sha256:95142f659bf338e045add555a96e84f7b1e1197e0132900d657fd4f04dba1c4f`. Prepare a validator task revision, the dedicated database login and task identity, and private connectivity. Keep service desired count at zero while preparing. |
-| **3. Verify Kubernetes safeguards** | Verify the exact target, the `retailflow` namespace, and the namespace binding. Map the dedicated worker role to the validator group, with access limited to the approved workload kinds and required evidence reads. Verify the matching fail-closed dry-run admission policy and binding. The policy must be in effect before the worker can issue workload requests. Review any namespace creation separately. |
+| **3. Verify Kubernetes safeguards** | Verify the exact target, the `retailflow` namespace, the fail-closed dry-run policy and binding, and the scoped RBAC. Once the bootstrap receipt has been reviewed, obtain separate approval to map the dedicated worker role to the validator group. Verify effective access and safeguards for that identity before the worker can issue workload requests. |
 | **4. Prove readiness and enable the pilot** | Enroll only the reviewed target and namespace. Attest from the worker network and verify the fresh heartbeat. Use a reviewed PROD registry activation release. The current PROD foundation release helper stages disabled dispatch, and its fixed-target option uses the legacy path. Review the missing registry activation release control and verify the registration scope before enabling dispatch. |
 | **5. Run one approved validation** | Refresh target evidence, create the live draft, and review the per-resource scope. Submit and obtain independent approval. Run one admission job. The worker sends namespaced create requests with `dryRun=All` and strict field validation. Capture accepted, rejected and blocked results and verify no workload changes persisted. |
 
@@ -51,6 +51,14 @@ python scripts/inspect-validator-prerequisites-prod.py --profile navigan \
 ```
 
 A result of `reviewedBuildspecInstalled: false` requires a separate review of the installed and proposed CodeBuild source definitions and an approved installer release. Once the reviewed definition is installed and a production inspection is approved, run the same launcher with `--start --request-id <approved-request-id>`. The request uses the existing installation payload field and the fixed project buildspec. The launcher refuses to start a build with a different definition. Use the returned build ID to review its CloudWatch evidence. Report missing or mismatched objects before proposing any reconciliation.
+
+The PROD Prototype inspection `NaviganClusterInstaller:f80abe76-c563-41e5-b649-c7ac38cd7828` completed for `dbs-sims-clus2`. It reported an absent `retailflow` namespace and absent validator guard and RBAC objects.
+
+## Managed private bootstrap
+
+The bootstrap candidate creates the exact workload namespace when absent, reads back the dry-run policy and its completed type check, verifies the denying binding, and then creates and verifies the scoped roles and bindings. It reuses matching objects and stops on drift. An interrupted run may leave matching objects in place. Inspect the failure before resuming with a new approved request ID.
+
+Use the launcher with `--bootstrap` for the read-only preflight. The bootstrap uses the separate `NAVIGAN_VALIDATOR_BOOTSTRAP` input, which the routine connector caller's environment-override policy excludes. Before the first write, verify the installed buildspec and live caller permissions. After execution approval, add `--start --request-id <approved-request-id>` and retain the build receipt. `BOOTSTRAP_COMPLETED` verifies the named objects' live configuration. Effective authorization and dry-run behavior for the worker identity require their own pilot evidence.
 
 ## Completion and stop conditions
 

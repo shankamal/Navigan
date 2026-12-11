@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preflight the managed private validator inspection, or start an approved inspection."""
+"""Preflight or start a separately approved managed private validator operation."""
 
 import argparse
 import json
@@ -13,6 +13,9 @@ REGION = "ap-south-1"
 PARENT = "navigan-custmanagement-cfnstk"
 PROJECT = "NaviganClusterInstaller"
 ROLE = f"arn:aws:iam::{ACCOUNT}:role/NaviganClusterInstallerRole"
+INSPECT = "inspect-migration-validator"
+BOOTSTRAP = "bootstrap-migration-validator"
+BOOTSTRAP_INPUT = "NAVIGAN_VALIDATOR_BOOTSTRAP"
 ROOT = Path(__file__).resolve().parents[1]
 BUILDSPECS = (
     ROOT / "infrastructure/bootstrap/aws-connector-installer-v1.0.0/buildspec.yml",
@@ -55,7 +58,8 @@ def registered_target(session, target_id):
     return target["cluster_name"]
 
 
-def preflight(session, target_id, namespace):
+def preflight(session, target_id, namespace, operation=INSPECT):
+    require(operation in (INSPECT, BOOTSTRAP), "Choose a supported validator operation")
     require(re.fullmatch(r"CLU-[a-f0-9]{32}", target_id), "Use the registered cluster ID")
     require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace)
             and not namespace.startswith("kube-") and namespace != "default",
@@ -78,7 +82,10 @@ def preflight(session, target_id, namespace):
             and project["environment"]["privilegedMode"] is False,
             "Installer project identity, network, or configuration differs from the reviewed scope")
 
-    payload = {"operation": "inspect-migration-validator", "schemaVersion": "1.0",
+    require(all(entry["name"] != BOOTSTRAP_INPUT
+                for entry in project["environment"].get("environmentVariables", [])),
+            "The bootstrap input must be supplied per approved build")
+    payload = {"operation": operation, "schemaVersion": "1.0",
                "clusterId": target_id, "clusterArn": expected_arn, "namespace": namespace}
     installed = project["source"].get("buildspec")
     return payload, any(installed == path.read_text() for path in BUILDSPECS)
@@ -89,21 +96,24 @@ def main():
     parser.add_argument("--profile", default="navigan")
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--namespace", required=True)
-    parser.add_argument("--start", action="store_true", help="Start the installed, separately approved read-only action")
+    parser.add_argument("--bootstrap", action="store_true",
+                        help="Choose the namespace, dry-run guard and scoped RBAC setup operation")
+    parser.add_argument("--start", action="store_true", help="Start the separately approved operation")
     parser.add_argument("--request-id", help="Stable CodeBuild idempotency token for an approved start")
     args = parser.parse_args()
     if args.start != bool(args.request_id):
         parser.error("--start and --request-id must be supplied together")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
-    payload, installed = preflight(session, args.target_id, args.namespace)
+    operation = BOOTSTRAP if args.bootstrap else INSPECT
+    payload, installed = preflight(session, args.target_id, args.namespace, operation)
     print(json.dumps({"project": PROJECT, "reviewedBuildspecInstalled": installed, **payload}), flush=True)
     if args.start:
-        require(installed, "Deploy the reviewed installer buildspec before starting an inspection")
+        require(installed, "Deploy the reviewed installer buildspec before starting the operation")
         result = session.client("codebuild").start_build(
             projectName=PROJECT,
             idempotencyToken=args.request_id,
             environmentVariablesOverride=[{
-                "name": "NAVIGAN_CONNECTOR_INSTALLATION",
+                "name": BOOTSTRAP_INPUT if args.bootstrap else "NAVIGAN_CONNECTOR_INSTALLATION",
                 "value": json.dumps(payload, sort_keys=True, separators=(",", ":")),
                 "type": "PLAINTEXT",
             }],

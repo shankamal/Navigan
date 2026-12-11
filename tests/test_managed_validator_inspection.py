@@ -1,4 +1,4 @@
-"""Exercise the fixed installer inspection without AWS or cluster access."""
+"""Exercise the managed installer validator operations without AWS or cluster access."""
 
 import json
 import os
@@ -123,16 +123,22 @@ def test_invalid_inspection_never_falls_into_installation(fake_tools, payload):
     assert not log.exists()
 
 
+@pytest.mark.parametrize("bootstrap", [False, True])
 @pytest.mark.parametrize("start,installed", [(False, False), (False, True), (True, False), (True, True)])
-def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, start, installed):
+def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, start, installed, bootstrap):
     main = SCRIPT["main"]
     launch = main.__globals__
     codebuild = Mock()
     codebuild.start_build.return_value = {"build": {"id": "inspection:build"}}
     session = SimpleNamespace(client=lambda service: codebuild)
     monkeypatch.setattr(launch["boto3"], "Session", lambda **kwargs: session)
-    monkeypatch.setitem(launch, "preflight", lambda *args: (PAYLOAD, installed))
+
+    payload = BOOTSTRAP_PAYLOAD if bootstrap else PAYLOAD
+    preflight = Mock(return_value=(payload, installed))
+    monkeypatch.setitem(launch, "preflight", preflight)
     flags = ["--start", "--request-id", "retailflow-inspection"] if start else []
+    if bootstrap:
+        flags.append("--bootstrap")
     monkeypatch.setattr(sys, "argv", ["inspect", "--target-id", CLUSTER_ID, "--namespace", "retailflow", *flags])
     if start and not installed:
         with pytest.raises(RuntimeError, match="reviewed installer buildspec"):
@@ -143,10 +149,11 @@ def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, s
         request = codebuild.start_build.call_args.kwargs
         assert set(request) == {"projectName", "idempotencyToken", "environmentVariablesOverride"}
         override, = request["environmentVariablesOverride"]
-        assert override["name"] == "NAVIGAN_CONNECTOR_INSTALLATION"
-        assert json.loads(override["value"]) == PAYLOAD
+        assert override["name"] == (SCRIPT["BOOTSTRAP_INPUT"] if bootstrap else "NAVIGAN_CONNECTOR_INSTALLATION")
+        assert json.loads(override["value"]) == payload
     else:
         codebuild.start_build.assert_not_called()
+    preflight.assert_called_once_with(session, CLUSTER_ID, "retailflow", payload["operation"])
 
 
 def test_both_installer_variants_use_identical_inspection_commands():
@@ -191,3 +198,133 @@ def test_preflight_resolves_canonical_target_and_private_project(installed, wron
     else:
         assert preflight(session, CLUSTER_ID, "retailflow") == (PAYLOAD, installed)
     codebuild.start_build.assert_not_called()
+
+
+BOOTSTRAP_PAYLOAD = {**PAYLOAD, "operation": SCRIPT["BOOTSTRAP"]}
+
+
+@pytest.fixture
+def bootstrap_tools(fake_tools, tmp_path):
+    log, env = fake_tools
+    state = tmp_path / "objects"
+    state.mkdir()
+    fixture = Path(env["KUBE_FIXTURE"])
+    executable(fixture, f"#!{sys.executable}\n" + """\
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+state = Path(os.environ["KUBE_STATE"])
+if "create" in args:
+    doc = json.load(sys.stdin)
+    metadata = doc["metadata"]
+    key = f'{doc["kind"].lower()}-{metadata["name"]}'
+    path = state / f"{key}.json"
+    with path.open("x") as stream:
+        json.dump(doc, stream)
+    label = f"create {key}"
+else:
+    kind, name = args[args.index("get") + 1:][:2]
+    key = f"{kind}-{name}"
+    label = f"get {key}"
+    path = state / f"{key}.json"
+    if path.exists():
+        doc = json.loads(path.read_text())
+        doc["metadata"]["uid"] = "example"
+        if kind == "namespace":
+            doc["status"] = {"phase": "Active"}
+        if kind == "validatingadmissionpolicy":
+            doc["metadata"]["generation"] = 1
+            match = doc["spec"]["matchConstraints"]
+            match.update(matchPolicy="Equivalent", namespaceSelector={}, objectSelector={})
+            for rule in match["resourceRules"]:
+                rule["scope"] = "*"
+            warnings = [{"warning": "bad expression"}] if os.getenv("POLICY_WARNING") else []
+            doc["status"] = {"observedGeneration": 1, "typeChecking": {"expressionWarnings": warnings}}
+        if kind == "validatingadmissionpolicybinding":
+            doc["spec"]["matchResources"] = {"namespaceSelector": {}}
+        print(json.dumps(doc))
+with Path(os.environ["CALLS"]).open("a") as stream:
+    stream.write(f"kube {label}\\n")
+""")
+    del env["NAVIGAN_CONNECTOR_INSTALLATION"]
+    env[SCRIPT["BOOTSTRAP_INPUT"]] = json.dumps(BOOTSTRAP_PAYLOAD)
+    env["KUBE_STATE"] = str(state)
+    return log, env, state
+
+
+@pytest.mark.parametrize("buildspec", BUILDSPECS)
+def test_bootstrap_creates_reviewed_objects_in_order_and_reuses_them(bootstrap_tools, buildspec):
+    log, env, state = bootstrap_tools
+    result = subprocess.run(["bash", "-c", command(buildspec)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout.splitlines()[-1])
+    assert output == {
+        "operation": "bootstrap-migration-validator", "status": "BOOTSTRAP_COMPLETED",
+        "clusterId": CLUSTER_ID, "clusterArn": CLUSTER_ARN, "namespace": "retailflow",
+        "namespaceActive": True, "guardConfigurationVerified": True, "scopedRbacVerified": True,
+    }
+    renderer = runpy.run_path(str(ROOT / "scripts/prepare-validator-bootstrap.py"))
+    _, manifests = renderer["render"](
+        "retailflow", CLUSTER_ARN, "arn:aws:iam::905418045935:role/test-worker",
+    )
+    namespace = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "retailflow"}}
+    expected = {
+        f'{doc["kind"].lower()}-{doc["metadata"]["name"]}': doc
+        for doc in [namespace, *manifests]
+    }
+    assert {path.stem: json.loads(path.read_text()) for path in state.glob("*.json")} == expected
+    calls = log.read_text().splitlines()
+    assert [call for call in calls if call.startswith("kube create ")] == [
+        f"kube create {key}" for key in expected
+    ]
+    assert manifests[0]["spec"]["matchConstraints"]["resourceRules"][0]["resources"] == ["*/*"]
+    binding = "validatingadmissionpolicybinding-navigan-admission-validator-dry-run"
+    binding_created = calls.index(f"kube create {binding}")
+    binding_verified = calls.index(f"kube get {binding}", binding_created)
+    assert binding_verified < calls.index("kube create clusterrole-navigan-admission-validator")
+    log.unlink()
+    result = subprocess.run(["bash", "-c", command(buildspec)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "kube create" not in log.read_text()
+
+
+@pytest.mark.parametrize("warning", [False, True])
+def test_bootstrap_stops_before_rbac_on_guard_drift_or_typechecking_warning(bootstrap_tools, warning):
+    log, env, state = bootstrap_tools
+    if warning:
+        env["POLICY_WARNING"] = "1"
+    else:
+        (state / "validatingadmissionpolicy-navigan-admission-validator-dry-run.json").write_text(json.dumps({
+            "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+            "metadata": {"name": "navigan-admission-validator-dry-run"},
+            "spec": {"failurePolicy": "Ignore", "matchConstraints": {"resourceRules": []}},
+        }))
+    result = subprocess.run(["bash", "-c", command(BUILDSPECS[0])], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    expected = "type-checking warnings" if warning else "differs from the reviewed definition"
+    assert expected in result.stderr
+    assert "kube create clusterrole-" not in log.read_text()
+    assert "kube create rolebinding-" not in log.read_text()
+
+
+@pytest.mark.parametrize("bootstrap_input, connector_input", [
+    (None, BOOTSTRAP_PAYLOAD),
+    (BOOTSTRAP_PAYLOAD, PAYLOAD),
+    ({**BOOTSTRAP_PAYLOAD, "namespace": "kube-system"}, None),
+    ({**BOOTSTRAP_PAYLOAD, "manifests": ["arbitrary"]}, None),
+    (PAYLOAD, None),
+])
+def test_bootstrap_rejects_wrong_input_and_unreviewed_payload(bootstrap_tools, bootstrap_input, connector_input):
+    log, env, _ = bootstrap_tools
+    for name, payload in ((SCRIPT["BOOTSTRAP_INPUT"], bootstrap_input),
+                          ("NAVIGAN_CONNECTOR_INSTALLATION", connector_input)):
+        if payload is None:
+            env.pop(name, None)
+        else:
+            env[name] = json.dumps(payload)
+    result = subprocess.run(["bash", "-c", command(BUILDSPECS[0])], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert not log.exists()

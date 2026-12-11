@@ -4,12 +4,19 @@ phases:
     commands:
       - |
         set -eu
-        PAYLOAD="$NAVIGAN_CONNECTOR_INSTALLATION"
-        OPERATION="$(printf '%s' "$PAYLOAD" | jq -er 'if has("operation") then .operation | strings else "install-connector" end')"
-        if [ "$OPERATION" = "inspect-migration-validator" ]; then
-          printf '%s' "$PAYLOAD" | jq -e '
+        if [ -n "${NAVIGAN_VALIDATOR_BOOTSTRAP:-}" ]; then
+          test -z "${NAVIGAN_CONNECTOR_INSTALLATION:-}"
+          PAYLOAD="$NAVIGAN_VALIDATOR_BOOTSTRAP"
+          OPERATION="bootstrap-migration-validator"
+        else
+          PAYLOAD="$NAVIGAN_CONNECTOR_INSTALLATION"
+          OPERATION="$(printf '%s' "$PAYLOAD" | jq -er 'if has("operation") then .operation | strings else "install-connector" end')"
+          test "$OPERATION" != "bootstrap-migration-validator"
+        fi
+        if [ "$OPERATION" = "inspect-migration-validator" ] || [ "$OPERATION" = "bootstrap-migration-validator" ]; then
+          printf '%s' "$PAYLOAD" | jq -e --arg operation "$OPERATION" '
             (keys == ["clusterArn", "clusterId", "namespace", "operation", "schemaVersion"])
-            and .schemaVersion == "1.0"
+            and .schemaVersion == "1.0" and .operation == $operation
             and (.clusterId | test("^CLU-[a-f0-9]{32}$"))
             and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))
             and (.namespace | (startswith("kube-") or . == "default") | not)
@@ -46,6 +53,167 @@ phases:
           GUARD=navigan-admission-validator-dry-run
           VALIDATOR_GROUP=navigan-admission-validator
           READER="$VALIDATOR_GROUP-read-$NAMESPACE"
+          if [ "$OPERATION" = "bootstrap-migration-validator" ]; then
+            # Canonical guard and RBAC from prepare-validator-bootstrap.py.
+            MANIFESTS="$(jq -c --arg namespace "$NAMESPACE" '
+              map(
+                if .kind == "RoleBinding" then .metadata.namespace = $namespace
+                elif .metadata.name == "navigan-admission-validator-read-NAMESPACE" then
+                  .metadata.name = ("navigan-admission-validator-read-" + $namespace)
+                  | if .kind == "ClusterRole" then .rules[0].resourceNames = [$namespace]
+                    else .roleRef.name = .metadata.name end
+                else . end
+              )
+            ' <<'MANIFESTS_JSON'
+        [
+          {
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicy",
+            "metadata": {"name": "navigan-admission-validator-dry-run"},
+            "spec": {
+              "failurePolicy": "Fail",
+              "matchConstraints": {"resourceRules": [{"apiGroups": ["*"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE", "DELETE", "CONNECT"], "resources": ["*/*"]}]},
+              "matchConditions": [{"name": "navigan-validator", "expression": "'navigan-admission-validator' in request.userInfo.groups"}],
+              "validations": [{"expression": "request.operation == 'CREATE' && has(request.dryRun) && request.dryRun", "message": "The Navigan validator may only perform admission dry-run creates."}]
+            }
+          },
+          {
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": {"name": "navigan-admission-validator-dry-run"},
+            "spec": {"policyName": "navigan-admission-validator-dry-run", "validationActions": ["Deny"]}
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": "navigan-admission-validator"},
+            "rules": [
+              {"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["list"]},
+              {"apiGroups": [""], "resources": ["configmaps", "serviceaccounts", "services", "persistentvolumeclaims"], "verbs": ["create"]},
+              {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["create"]},
+              {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["create"]},
+              {"apiGroups": ["networking.k8s.io"], "resources": ["ingresses", "networkpolicies"], "verbs": ["create"]},
+              {"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["roles", "rolebindings"], "verbs": ["create"]},
+              {"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["create"]},
+              {"apiGroups": ["policy"], "resources": ["poddisruptionbudgets"], "verbs": ["create"]}
+            ]
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": "navigan-admission-validator-read-NAMESPACE"},
+            "rules": [
+              {"apiGroups": [""], "resources": ["namespaces"], "resourceNames": ["namespace-placeholder"], "verbs": ["get"]}
+            ]
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": "navigan-admission-validator-read-NAMESPACE"},
+            "subjects": [{"kind": "Group", "name": "navigan-admission-validator", "apiGroup": "rbac.authorization.k8s.io"}],
+            "roleRef": {"kind": "ClusterRole", "name": "navigan-admission-validator-read-NAMESPACE", "apiGroup": "rbac.authorization.k8s.io"}
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {"name": "navigan-admission-validator", "namespace": "namespace-placeholder"},
+            "subjects": [{"kind": "Group", "name": "navigan-admission-validator", "apiGroup": "rbac.authorization.k8s.io"}],
+            "roleRef": {"kind": "ClusterRole", "name": "navigan-admission-validator", "apiGroup": "rbac.authorization.k8s.io"}
+          }
+        ]
+        MANIFESTS_JSON
+            )"
+
+            create_object() {
+              printf '%s\n' "$1" | "$INSPECTION_DIR/kubectl" --kubeconfig "$INSPECTION_DIR/kubeconfig" \
+                --request-timeout=10s create -f - -o name >&2
+            }
+
+            verify_object() {
+              printf '%s\n' "$1" | jq -e --argjson expected "$2" '
+                def selectors:
+                  del(.namespaceSelector | select(. == {}))
+                  | del(.objectSelector | select(. == {}));
+                def canonical:
+                  if .kind == "ValidatingAdmissionPolicy" then
+                    .spec.matchConstraints |= (
+                      selectors | .matchPolicy //= "Equivalent" | .resourceRules[].scope //= "*"
+                    )
+                  elif .kind == "ValidatingAdmissionPolicyBinding" then
+                    if .spec.matchResources != null then
+                      .spec.matchResources |= (selectors | del(.matchPolicy | select(. == "Equivalent")))
+                      | del(.spec.matchResources | select(. == {}))
+                    else . end
+                  else . end
+                  | .metadata |= {name, namespace}
+                  | del(.status);
+                (.metadata.deletionTimestamp == null)
+                and canonical == ($expected | canonical)
+              ' >/dev/null || {
+                printf 'Live object differs from the reviewed definition: %s\n' "$3" >&2
+                return 1
+              }
+            }
+
+            ensure_object() {
+              local expected actual
+              expected="$(printf '%s\n' "$MANIFESTS" | jq -ce ".[$1]")"
+              shift
+              actual="$(inspect_object "$@")"
+              if [ -z "$actual" ]; then
+                create_object "$expected"
+                actual="$(inspect_object "$@")"
+              fi
+              test -n "$actual"
+              verify_object "$actual" "$expected" "$*"
+            }
+
+            NAMESPACE_OBJECT="$(inspect_object get namespace "$NAMESPACE")"
+            if [ -z "$NAMESPACE_OBJECT" ]; then
+              create_object "$(jq -cn --arg ns "$NAMESPACE" '{apiVersion:"v1",kind:"Namespace",metadata:{name:$ns}}')"
+              NAMESPACE_OBJECT="$(inspect_object get namespace "$NAMESPACE")"
+            fi
+            test -n "$NAMESPACE_OBJECT"
+            printf '%s\n' "$NAMESPACE_OBJECT" | jq -e --arg ns "$NAMESPACE" '
+              .metadata.name == $ns and .metadata.deletionTimestamp == null and .status.phase == "Active"
+            ' >/dev/null || { echo "Target namespace is unavailable or terminating" >&2; exit 1; }
+
+            ensure_object 0 get validatingadmissionpolicy "$GUARD"
+            GUARD_EXPECTED="$(printf '%s\n' "$MANIFESTS" | jq -ce '.[0]')"
+            for attempt in $(seq 1 15); do
+              actual="$(inspect_object get validatingadmissionpolicy "$GUARD")"
+              test -n "$actual"
+              verify_object "$actual" "$GUARD_EXPECTED" "$GUARD"
+              if printf '%s\n' "$actual" | jq -e '
+                .metadata.generation > 0 and .status.observedGeneration == .metadata.generation
+                and (.status.typeChecking | type == "object")
+              ' >/dev/null; then
+                break
+              fi
+              if [ "$attempt" -eq 15 ]; then
+                echo "Admission policy type checking did not complete" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+            printf '%s\n' "$actual" | jq -e '
+              (.status.typeChecking.expressionWarnings // []) == []
+            ' >/dev/null || { echo "Admission policy has type-checking warnings" >&2; exit 1; }
+            ensure_object 1 get validatingadmissionpolicybinding "$GUARD"
+
+            ensure_object 2 get clusterrole "$VALIDATOR_GROUP"
+            ensure_object 3 get clusterrole "$READER"
+            ensure_object 4 get clusterrolebinding "$READER"
+            ensure_object 5 -n "$NAMESPACE" get rolebinding "$VALIDATOR_GROUP"
+
+            jq -cn --arg clusterId "$CLUSTER_ID" --arg clusterArn "$CLUSTER_ARN" --arg namespace "$NAMESPACE" '
+              {operation:"bootstrap-migration-validator",status:"BOOTSTRAP_COMPLETED",clusterId:$clusterId,
+                clusterArn:$clusterArn,namespace:$namespace,namespaceActive:true,guardConfigurationVerified:true,
+                scopedRbacVerified:true}
+            '
+            exit 0
+          fi
+
           NAMESPACE_OBJECT="$(inspect_object get namespace "$NAMESPACE")"
           GUARD_POLICY="$(inspect_object get validatingadmissionpolicy "$GUARD")"
           GUARD_BINDING="$(inspect_object get validatingadmissionpolicybinding "$GUARD")"
