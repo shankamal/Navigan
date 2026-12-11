@@ -142,6 +142,17 @@ Optional authenticated checks can use a fresh protected `DEV_RELEASE_SMOKE_TOKEN
 stages need the protected `DEV_MIGRATION_DATABASE_URL`. Do not log either value.
 Build and deploy runs must use the same persistent private configuration/state.
 
+For a validator-only release, choose `build-validator` from `main` and supply
+the exact reviewed main commit in `validator_revision`. Leave `enroll` blank.
+Set `repositories.validation-worker` to the approved DEV validator ECR URI
+in the private runner config. The DEV release role needs existing artifact
+bucket access and permission to push to that repository. The action runs the
+usual backend checks and image smoke test, then saves
+`state/validation-worker-manifest.json` alongside the runner config and publishes
+the versioned release manifest. The validator step does not receive the DEV
+migration database connection or the optional authenticated smoke token.
+
+
 No runner, OIDC role, bucket or repository is created by these commands/workflows.
 GitHub runner/environment setup has not been performed here. Manual dispatch needs
 the workflow definition on the default branch; the local Bash commands work from
