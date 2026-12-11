@@ -2,37 +2,105 @@ version: 0.2
 phases:
   build:
     commands:
-      - set -eu
-      - PAYLOAD="$NAVIGAN_CONNECTOR_INSTALLATION"
-      - CLUSTER_ID="$(printf '%s' "$PAYLOAD" | jq -r '.clusterId')"
-      - CLUSTER_NAME="$(printf '%s' "$PAYLOAD" | jq -r '.clusterName')"
-      - CONNECTOR_ID="$(printf '%s' "$PAYLOAD" | jq -r '.connectorId')"
-      - SECRET_ARN="$(printf '%s' "$PAYLOAD" | jq -r '.connectorSecretArn')"
-      - API_BASE_URL="$(printf '%s' "$PAYLOAD" | jq -r '.apiBaseUrl')"
-      - SYSTEM_REPO_URL="$(printf '%s' "$PAYLOAD" | jq -r '.systemRepositoryUrl')"
-      - SYSTEM_REPO_REVISION="$(printf '%s' "$PAYLOAD" | jq -r '.systemRepositoryRevision')"
-      - test "$(printf '%s' "$PAYLOAD" | jq -r '.schemaVersion')" = "1.0"
-      - printf '%s' "$CLUSTER_ID" | grep -Eq '^CLU-[a-f0-9]{32}$'
-      - printf '%s' "$CLUSTER_NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$'
-      - printf '%s' "$CONNECTOR_ID" | grep -Eq '^KCC-[a-f0-9]{32}$'
-      - printf '%s' "$API_BASE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9/_-]+)?$'
-      - printf '%s' "$SYSTEM_REPO_URL" | grep -Eq '^https://github.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
-      - printf '%s' "$SYSTEM_REPO_REVISION" | grep -Eq '^[A-Za-z0-9._/-]{1,200}$'
-      - HELM_VERSION=3.22.0
-      - HELM_ARCHIVE="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
-      - curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output "/tmp/${HELM_ARCHIVE}" "https://get.helm.sh/${HELM_ARCHIVE}"
-      - curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output "/tmp/${HELM_ARCHIVE}.sha256sum" "https://get.helm.sh/${HELM_ARCHIVE}.sha256sum"
-      - cd /tmp && sha256sum --check "${HELM_ARCHIVE}.sha256sum" && cd -
-      - tar -xzf "/tmp/${HELM_ARCHIVE}" -C /tmp
-      - install -m 0755 /tmp/linux-amd64/helm /tmp/helm
-      - /tmp/helm version --short
-      - KUBERNETES_VERSION="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query 'cluster.version' --output text)"
-      - curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl"
-      - curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl.sha256 "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl.sha256"
-      - echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum --check
-      - chmod 0700 /tmp/kubectl
-      - aws eks update-kubeconfig --name "$CLUSTER_NAME" --kubeconfig /tmp/navigan-kubeconfig
       - |
+        set -eu
+        PAYLOAD="$NAVIGAN_CONNECTOR_INSTALLATION"
+        OPERATION="$(printf '%s' "$PAYLOAD" | jq -er 'if has("operation") then .operation | strings else "install-connector" end')"
+        if [ "$OPERATION" = "inspect-migration-validator" ]; then
+          printf '%s' "$PAYLOAD" | jq -e '
+            (keys == ["clusterArn", "clusterId", "namespace", "operation", "schemaVersion"])
+            and .schemaVersion == "1.0"
+            and (.clusterId | test("^CLU-[a-f0-9]{32}$"))
+            and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))
+            and (.namespace | (startswith("kube-") or . == "default") | not)
+            and (.clusterArn | test("^arn:aws:eks:[a-z0-9-]+:[0-9]{12}:cluster/[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"))
+          ' >/dev/null
+          CLUSTER_ARN="$(printf '%s' "$PAYLOAD" | jq -r '.clusterArn')"
+          CLUSTER_ID="$(printf '%s' "$PAYLOAD" | jq -r '.clusterId')"
+          NAMESPACE="$(printf '%s' "$PAYLOAD" | jq -r '.namespace')"
+          REGION="$(printf '%s' "$CLUSTER_ARN" | cut -d: -f4)"
+          ACCOUNT="$(printf '%s' "$CLUSTER_ARN" | cut -d: -f5)"
+          CLUSTER_NAME="${CLUSTER_ARN##*/}"
+          test "$REGION" = "${AWS_DEFAULT_REGION:?CodeBuild region is required}"
+          test "$ACCOUNT" = "$(aws sts get-caller-identity --query Account --output text)"
+          TARGET="$(aws eks describe-cluster --region "$REGION" --name "$CLUSTER_NAME" --output json \
+            --query 'cluster.{arn:arn,status:status,version:version,private:resourcesVpcConfig.endpointPrivateAccess,public:resourcesVpcConfig.endpointPublicAccess}')"
+          printf '%s' "$TARGET" | jq -e --arg arn "$CLUSTER_ARN" '
+            .arn == $arn and .status == "ACTIVE" and .private == true and .public == false
+            and (.version | test("^[0-9]+[.][0-9]+$"))
+          ' >/dev/null
+          KUBERNETES_VERSION="$(printf '%s' "$TARGET" | jq -r '.version')"
+          INSPECTION_DIR="$(mktemp -d)"
+          trap 'rm -f "$INSPECTION_DIR/kubectl" "$INSPECTION_DIR/kubectl.sha256" "$INSPECTION_DIR/kubeconfig"; rmdir "$INSPECTION_DIR"' EXIT
+          curl --fail --silent --show-error --location --http1.1 --retry 2 --max-time 60 --output "$INSPECTION_DIR/kubectl" "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl"
+          curl --fail --silent --show-error --location --http1.1 --retry 2 --max-time 60 --output "$INSPECTION_DIR/kubectl.sha256" "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl.sha256"
+          printf '%s  %s\n' "$(cat "$INSPECTION_DIR/kubectl.sha256")" "$INSPECTION_DIR/kubectl" | sha256sum --check
+          chmod 0700 "$INSPECTION_DIR/kubectl"
+          aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER_NAME" --kubeconfig "$INSPECTION_DIR/kubeconfig" >/dev/null
+
+          inspect_object() {
+            "$INSPECTION_DIR/kubectl" --kubeconfig "$INSPECTION_DIR/kubeconfig" \
+              --request-timeout=10s "$@" --ignore-not-found -o json
+          }
+
+          GUARD=navigan-admission-validator-dry-run
+          VALIDATOR_GROUP=navigan-admission-validator
+          READER="$VALIDATOR_GROUP-read-$NAMESPACE"
+          NAMESPACE_OBJECT="$(inspect_object get namespace "$NAMESPACE")"
+          GUARD_POLICY="$(inspect_object get validatingadmissionpolicy "$GUARD")"
+          GUARD_BINDING="$(inspect_object get validatingadmissionpolicybinding "$GUARD")"
+          VALIDATOR_ROLE="$(inspect_object get clusterrole "$VALIDATOR_GROUP")"
+          NAMESPACE_READER="$(inspect_object get clusterrole "$READER")"
+          READER_BINDING="$(inspect_object get clusterrolebinding "$READER")"
+          NAMESPACE_BINDINGS='[]'
+          if [ -n "$NAMESPACE_OBJECT" ]; then
+            NAMESPACE_BINDINGS="$(inspect_object -n "$NAMESPACE" get rolebindings | jq -c --arg group "$VALIDATOR_GROUP" '
+              [.items[] | select(any(.subjects[]?; .kind == "Group" and .name == $group))
+               | {name: .metadata.name, roleRef, subjects}]
+            ')"
+          fi
+          jq -cn --arg clusterId "$CLUSTER_ID" --arg clusterArn "$CLUSTER_ARN" --arg namespace "$NAMESPACE" \
+            --argjson ns "${NAMESPACE_OBJECT:-null}" --argjson policy "${GUARD_POLICY:-null}" \
+            --argjson binding "${GUARD_BINDING:-null}" --argjson role "${VALIDATOR_ROLE:-null}" \
+            --argjson reader "${NAMESPACE_READER:-null}" --argjson readerBinding "${READER_BINDING:-null}" \
+            --argjson namespaceBindings "$NAMESPACE_BINDINGS" \
+            '{operation:"inspect-migration-validator",status:"INSPECTION_COMPLETED",clusterId:$clusterId,
+              clusterArn:$clusterArn,namespace:$namespace,namespacePresent:($ns != null),
+              admissionPolicy:$policy.spec,admissionPolicyTypeChecking:$policy.status.typeChecking,
+              admissionBinding:$binding.spec,validatorRules:$role.rules,namespaceReaderRules:$reader.rules,
+              namespaceReaderBinding:($readerBinding | if . == null then null else {roleRef,subjects} end),
+              namespaceValidatorBindings:$namespaceBindings}'
+          exit 0
+        fi
+        test "$OPERATION" = "install-connector"
+        CLUSTER_ID="$(printf '%s' "$PAYLOAD" | jq -r '.clusterId')"
+        CLUSTER_NAME="$(printf '%s' "$PAYLOAD" | jq -r '.clusterName')"
+        CONNECTOR_ID="$(printf '%s' "$PAYLOAD" | jq -r '.connectorId')"
+        SECRET_ARN="$(printf '%s' "$PAYLOAD" | jq -r '.connectorSecretArn')"
+        API_BASE_URL="$(printf '%s' "$PAYLOAD" | jq -r '.apiBaseUrl')"
+        SYSTEM_REPO_URL="$(printf '%s' "$PAYLOAD" | jq -r '.systemRepositoryUrl')"
+        SYSTEM_REPO_REVISION="$(printf '%s' "$PAYLOAD" | jq -r '.systemRepositoryRevision')"
+        test "$(printf '%s' "$PAYLOAD" | jq -r '.schemaVersion')" = "1.0"
+        printf '%s' "$CLUSTER_ID" | grep -Eq '^CLU-[a-f0-9]{32}$'
+        printf '%s' "$CLUSTER_NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$'
+        printf '%s' "$CONNECTOR_ID" | grep -Eq '^KCC-[a-f0-9]{32}$'
+        printf '%s' "$API_BASE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9/_-]+)?$'
+        printf '%s' "$SYSTEM_REPO_URL" | grep -Eq '^https://github.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+        printf '%s' "$SYSTEM_REPO_REVISION" | grep -Eq '^[A-Za-z0-9._/-]{1,200}$'
+        HELM_VERSION=3.22.0
+        HELM_ARCHIVE="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+        curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output "/tmp/${HELM_ARCHIVE}" "https://get.helm.sh/${HELM_ARCHIVE}"
+        curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output "/tmp/${HELM_ARCHIVE}.sha256sum" "https://get.helm.sh/${HELM_ARCHIVE}.sha256sum"
+        cd /tmp && sha256sum --check "${HELM_ARCHIVE}.sha256sum" && cd -
+        tar -xzf "/tmp/${HELM_ARCHIVE}" -C /tmp
+        install -m 0755 /tmp/linux-amd64/helm /tmp/helm
+        /tmp/helm version --short
+        KUBERNETES_VERSION="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query 'cluster.version' --output text)"
+        curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl"
+        curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl.sha256 "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl.sha256"
+        echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum --check
+        chmod 0700 /tmp/kubectl
+        aws eks update-kubeconfig --name "$CLUSTER_NAME" --kubeconfig /tmp/navigan-kubeconfig
         READY_SYSTEM_NODES=$(
           /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig get nodes \
             -l navigan.io/platform-services=true -o json |
@@ -43,7 +111,7 @@ phases:
           /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig get nodes -o wide
           exit 1
         fi
-      - |
+
         /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n kube-system \
           patch deployment coredns --type strategic --patch '{
             "spec": {
@@ -70,17 +138,17 @@ phases:
             get pods -l k8s-app=kube-dns -o wide || true
           exit 1
         fi
-      - install -m 0600 /dev/null /tmp/bootstrap-credentials
-      - aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text > /tmp/bootstrap-credentials
-      - install -m 0600 /dev/null /tmp/connector-token
-      - jq -rj '.connectorToken' /tmp/bootstrap-credentials > /tmp/connector-token
-      - install -m 0600 /dev/null /tmp/github-token
-      - jq -rj '.githubToken' /tmp/bootstrap-credentials > /tmp/github-token
-      - test -s /tmp/github-token
-      - /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace navigan-system --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
-      - /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace argocd --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
-      - /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system create secret generic navigan-cluster-connector --from-file=token=/tmp/connector-token --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
-      - |
+
+        install -m 0600 /dev/null /tmp/bootstrap-credentials
+        aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text > /tmp/bootstrap-credentials
+        install -m 0600 /dev/null /tmp/connector-token
+        jq -rj '.connectorToken' /tmp/bootstrap-credentials > /tmp/connector-token
+        install -m 0600 /dev/null /tmp/github-token
+        jq -rj '.githubToken' /tmp/bootstrap-credentials > /tmp/github-token
+        test -s /tmp/github-token
+        /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace navigan-system --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
+        /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace argocd --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
+        /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system create secret generic navigan-cluster-connector --from-file=token=/tmp/connector-token --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
         /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n argocd create secret generic navigan-system-repository \
           --from-literal=type=git \
           --from-literal=url="$SYSTEM_REPO_URL" \
@@ -90,7 +158,7 @@ phases:
         /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig label --local -f - \
           argocd.argoproj.io/secret-type=repository -o yaml |
         /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
-      - |
+
         cat >/tmp/argocd-values.yaml <<YAML
         global:
           nodeSelector:
@@ -119,10 +187,10 @@ phases:
         notifications:
           enabled: false
         YAML
-      - /tmp/helm repo add argo https://argoproj.github.io/argo-helm
-      - /tmp/helm repo update argo
-      - /tmp/helm --kubeconfig /tmp/navigan-kubeconfig upgrade --install argocd argo/argo-cd --version 10.9.0 --namespace argocd --values /tmp/argocd-values.yaml --wait --timeout 15m
-      - |
+
+        /tmp/helm repo add argo https://argoproj.github.io/argo-helm
+        /tmp/helm repo update argo
+        /tmp/helm --kubeconfig /tmp/navigan-kubeconfig upgrade --install argocd argo/argo-cd --version 10.9.0 --namespace argocd --values /tmp/argocd-values.yaml --wait --timeout 15m
         /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f - <<YAML
         apiVersion: argoproj.io/v1alpha1
         kind: Application
@@ -152,7 +220,7 @@ phases:
               - PruneLast=true
               - ServerSideApply=true
         YAML
-      - |
+
         for attempt in $(seq 1 120); do
           if /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system \
             get deployment navigan-cluster-connector >/dev/null 2>&1; then
@@ -175,6 +243,7 @@ phases:
           /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system get pods -o wide || true
           exit 1
         fi
-      - aws secretsmanager delete-secret --secret-id "$SECRET_ARN" --force-delete-without-recovery
+
+        aws secretsmanager delete-secret --secret-id "$SECRET_ARN" --force-delete-without-recovery
     finally:
       - rm -rf /tmp/bootstrap-credentials /tmp/connector-token /tmp/github-token /tmp/navigan-kubeconfig /tmp/kubectl /tmp/kubectl.sha256 /tmp/argocd-values.yaml /tmp/helm /tmp/helm-v*-linux-amd64.tar.gz /tmp/helm-v*-linux-amd64.tar.gz.sha256sum /tmp/linux-amd64

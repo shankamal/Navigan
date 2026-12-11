@@ -39,6 +39,19 @@ The offline result exposes a report. Navigan stores private rendered task inputs
 - Keep the approved pilot as the only enabled registration while the PROD dispatch flags are active for this proof. The registry flags are service-wide. The API and worker enforce each target's registered scope. Further enrollment and continuing dispatch require their own review.
 - The exact authorized private bootstrap operation and worker identities still need verification in production. Use these review artifacts to plan the changes. Applying the artifacts, changing AWS access, starting the worker, and enabling dispatch are distinct production steps.
 
+## Managed private inspection
+
+The review candidate adds a fixed inspection operation to both maintained installer buildspecs. It uses the existing CodeBuild project and its private EKS service identity. The inspection path accepts the registered target and approved namespace, reads the named Kubernetes objects, emits a sanitized summary, and exits before connector installation. The outcome reports configuration presence and content. It does not attest dry-run enforcement for the actual validator identity.
+
+From a clean reviewed checkout, use the launcher without `--start` to verify the production registry, private endpoint, installer role and VPC, and whether the exact reviewed buildspec is installed.
+
+```bash
+python scripts/inspect-validator-prerequisites-prod.py --profile navigan \
+  --target-id CLU-ab5d1625584e4c7197112c7c590698ae --namespace retailflow
+```
+
+A result of `reviewedBuildspecInstalled: false` requires a separate review of the installed and proposed CodeBuild source definitions and an approved installer release. Once the reviewed definition is installed and a production inspection is approved, run the same launcher with `--start --request-id <approved-request-id>`. The request uses the existing installation payload field and the fixed project buildspec. The launcher refuses to start a build with a different definition. Use the returned build ID to review its CloudWatch evidence. Report missing or mismatched objects before proposing any reconciliation.
+
 ## Completion and stop conditions
 
 - Record the live plan ID, job ID, target ID, approved namespace, package digest, executor registration revision, and sanitized admission results. Mark rejected or blocked resources with an actionable reason. Track runtime and storage evidence in the later staging gate.
