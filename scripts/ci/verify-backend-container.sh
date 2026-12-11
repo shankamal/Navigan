@@ -50,7 +50,7 @@ docker run --rm --network "$task_network" \
     set -eu
     cp -a /input /tmp/source
     cd /tmp/source
-    apt-get update -qq && apt-get install --yes --no-install-recommends git postgresql-client >/dev/null
+    apt-get update -qq && apt-get install --yes --no-install-recommends git jq postgresql-client >/dev/null
     # Only trust the isolated copy; cp -a retains the host checkout ownership.
     git config --global --add safe.directory /tmp/source
     # The revision is a shell argument so nested checks do not inherit release metadata.

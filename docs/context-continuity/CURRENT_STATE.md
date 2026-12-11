@@ -1,5 +1,9 @@
 # Navigan current state
 
+## Managed validator inspection CI follow-up
+
+- PR #62 backend CI reported 3,018 passing tests and four failures in the new inspection shell tests. All four failed because the isolated Python test container omitted `jq`, which the installer buildspec uses. The fix adds `jq` to that container's existing package installation. Production buildspecs and the inspection tests remain the same.
+
 ## 11 December 2026 managed validator inspection candidate
 
 - PR #61 was merged at `496fc979525b531be5e70eda7b48fb7d6a162b2a`. WSL confirmed the `NaviganClusterInstaller` project uses the installer service role and resides in the same private VPC as `dbs-sims-clus2`.
