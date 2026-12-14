@@ -36,6 +36,8 @@ import {
 } from "./service";
 import { ArtifactWorkspacePanel } from "./artifact-workspace-panel";
 import { RuntimeValidationPanel } from "./runtime-validation-panel";
+import { TargetCompatibilityEvidence } from "./target-compatibility-evidence";
+import targetView from "./target-compatibility-workspace.module.css";
 import { MigrationActions } from "./migration-actions";
 import { AssociatedResourcesTable } from "./associated-resources-table";
 import flow from "./migration-experience.module.css";
@@ -49,6 +51,9 @@ import {
   selectedApplicationScope,
 } from "./source-migration-scope";
 import styles from "./source-migration-workspace.module.css";
+
+const SCOPE_SAVED_NOTICE =
+  "Migration scope saved. Only selected application workloads and observed dependencies are included.";
 
 function statusLabel(value: string) {
   const text = value.replaceAll("_", " ").toLowerCase();
@@ -113,6 +118,8 @@ export function SourceMigrationWorkspace({
   const canEdit =
     hasPermission(identity, "migration.edit") &&
     ["ASSESSMENT_READY", "REJECTED"].includes(migration.status);
+  const canApprove = hasPermission(identity, "migration.approve");
+  const reviewerView = canApprove && !canEdit;
   const scope = useMemo(
     () => selectedApplicationScope(inventory.resources, selected),
     [inventory.resources, selected],
@@ -283,9 +290,7 @@ export function SourceMigrationWorkspace({
       setMigration(result);
       setDirty(false);
       setCompatibility(null);
-      setNotice(
-        "Migration scope saved. Only selected application workloads and observed dependencies are included.",
-      );
+      setNotice(SCOPE_SAVED_NOTICE);
       void cache.invalidateQueries({ queryKey: ["migrations"] });
       if (continueToTarget) {
         setScopeView("artifacts");
@@ -407,7 +412,13 @@ export function SourceMigrationWorkspace({
               ? "Target & compatibility"
               : "Review migration"
         }
-        description="Choose applications, prepare source artifacts, then assess the destination."
+        description={
+          step === 4
+            ? reviewerView
+              ? "Review submitted target evidence and decide whether to approve the admission plan."
+              : "Assess the destination and run admission validation for the saved scope."
+            : "Choose applications, prepare source artifacts, then assess the destination."
+        }
         icon={<Boxes size={20} />}
       />
       <MigrationWorkflow
@@ -425,44 +436,46 @@ export function SourceMigrationWorkspace({
         }
         onSelect={setStep}
       />
-      <section className={styles.context} aria-label="Migration context">
-        <div>
-          <small>ASSESSMENT</small>
-          <strong>{migration.name}</strong>
-        </div>
-        <div>
-          <small>CUSTOMER</small>
-          <strong>
-            {String(
-              migration.customerName ??
-                source.data?.customerName ??
-                migration.customerId,
-            )}
-          </strong>
-        </div>
-        <div>
-          <small>SOURCE CLUSTER</small>
-          <strong>
-            {source.data?.name ??
-              String(
-                migration.sourceConfiguration.sourceClusterId ??
-                  "Source cluster",
+      {step !== 4 && (
+        <section className={styles.context} aria-label="Migration context">
+          <div>
+            <small>ASSESSMENT</small>
+            <strong>{migration.name}</strong>
+          </div>
+          <div>
+            <small>CUSTOMER</small>
+            <strong>
+              {String(
+                migration.customerName ??
+                  source.data?.customerName ??
+                  migration.customerId,
               )}
-          </strong>
-          <span>
-            {source.data?.distribution ?? "Kubernetes"} ·{" "}
-            {inventory.sourceKubernetesVersion}
-          </span>
-        </div>
-        <div>
-          <small>MIGRATION SCOPE</small>
-          <strong>
-            {scope.workloads.length} workloads · {scope.namespaces.length}{" "}
-            namespaces
-          </strong>
-          <span>{scope.dependencies.length} associated resources</span>
-        </div>
-      </section>
+            </strong>
+          </div>
+          <div>
+            <small>SOURCE CLUSTER</small>
+            <strong>
+              {source.data?.name ??
+                String(
+                  migration.sourceConfiguration.sourceClusterId ??
+                    "Source cluster",
+                )}
+            </strong>
+            <span>
+              {source.data?.distribution ?? "Kubernetes"} ·{" "}
+              {inventory.sourceKubernetesVersion}
+            </span>
+          </div>
+          <div>
+            <small>MIGRATION SCOPE</small>
+            <strong>
+              {scope.workloads.length} workloads · {scope.namespaces.length}{" "}
+              namespaces
+            </strong>
+            <span>{scope.dependencies.length} associated resources</span>
+          </div>
+        </section>
+      )}
       {error && (
         <p className={styles.error} role="alert">
           {error}
@@ -476,12 +489,12 @@ export function SourceMigrationWorkspace({
           </button>
         </p>
       )}
-      {notice && (
+      {notice && (step !== 4 || notice !== SCOPE_SAVED_NOTICE) && (
         <p className={styles.notice} role="status">
           {notice}
         </p>
       )}
-      {!canEdit && (
+      {step !== 4 && !canEdit && (
         <p className={styles.info}>
           This assessment is read-only for your account or workflow status.
         </p>
@@ -874,99 +887,245 @@ export function SourceMigrationWorkspace({
         </>
       )}
       {step === 4 && (
-        <section className={styles.panel}>
-          <span className={styles.eyebrow}>
-            STEP 3 · TARGET & COMPATIBILITY
-          </span>
-          <h2>Choose a Navigan-managed destination</h2>
-          <p>
-            Compare only the saved application scope: {scope.workloads.length}{" "}
-            workloads and {scope.dependencies.length} associated resources.
-          </p>
-          <div className={styles.providers}>
-            <span>EKS · Available</span>
-            <span>AKS · Adapter pending</span>
-            <span>GKE · Adapter pending</span>
-            <span>OpenShift · Adapter pending</span>
-          </div>
-          <label className={styles.field}>
-            Target cluster *
-            <select
-              value={targetId}
-              disabled={
-                busy || !canEdit || targets.isPending || targets.isError
-              }
-              onChange={(e) => {
-                setTargetId(e.target.value);
-                setCompatibility(null);
-                setNotice("");
-              }}
+        <section
+          className={targetView.stage}
+          aria-label={
+            reviewerView
+              ? "Platform Architect review"
+              : canEdit
+                ? "Cloud Engineer target workspace"
+                : "Target compatibility evidence"
+          }
+          data-reviewer={reviewerView}
+        >
+          <header className={targetView.hero}>
+            <div>
+              <p className={targetView.role}>
+                {reviewerView
+                  ? "Platform Architect"
+                  : canEdit
+                    ? "Cloud Engineer"
+                    : "Target review"}
+              </p>
+              <h2>{migration.name}</h2>
+            </div>
+            <dl className={targetView.metrics} aria-label="Target scope">
+              <div>
+                <dt>Workloads</dt>
+                <dd>{scope.workloads.length}</dd>
+              </div>
+              <div>
+                <dt>Associated resources</dt>
+                <dd>{scope.dependencies.length}</dd>
+              </div>
+              <div>
+                <dt>Storage claims</dt>
+                <dd>{pvcs.length}</dd>
+              </div>
+            </dl>
+          </header>
+          <div className={targetView.board}>
+            <aside
+              className={targetView.sidebar}
+              aria-label="Migration and destination"
             >
-              <option value="">
-                Select an active cluster for this customer
-              </option>
-              {targets.data?.map((c) => (
-                <option key={c.clusterId} value={c.clusterId}>
-                  {c.clusterName} · {c.environmentName ?? c.environmentId}
-                </option>
-              ))}
-            </select>
-          </label>
-          {targets.isPending && (
-            <p role="status">Loading active customer clusters…</p>
-          )}
-          {targets.isError && (
-            <p role="alert">
-              Unable to load target clusters.{" "}
-              <button onClick={() => void targets.refetch()}>
-                Retry targets
-              </button>
-            </p>
-          )}
-          {targets.data?.length === 0 && (
-            <p>No active EKS targets are registered for this customer.</p>
-          )}
-          {savedScope &&
-            !dirty &&
-            targetId &&
-            targetId === migration.targetConfiguration?.clusterId &&
-            identity && (
-              <RuntimeValidationPanel
-                key={JSON.stringify([exportScope, targetId, saved?.resources])}
-                actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
-                migrationId={migration.migrationId}
-                version={migration.version}
-                targetId={targetId}
-                canEdit={canEdit}
-                canApprove={hasPermission(identity, "migration.approve")}
-                migrationName={migration.name}
-                targetName={String(
-                  migration.targetConfiguration.clusterName ?? targetId,
+              <section className={targetView.card}>
+                <h3>Migration scope</h3>
+                <dl className={targetView.metadata}>
+                  <div>
+                    <dt>Customer</dt>
+                    <dd>
+                      {String(
+                        migration.customerName ??
+                          source.data?.customerName ??
+                          migration.customerId,
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Source cluster</dt>
+                    <dd>
+                      {source.data?.name ??
+                        String(
+                          migration.sourceConfiguration.sourceClusterId ??
+                            "Unavailable",
+                        )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Namespaces</dt>
+                    <dd>{scope.namespaces.join(", ") || "None selected"}</dd>
+                  </div>
+                </dl>
+              </section>
+              <section className={targetView.card}>
+                <h3>
+                  {canEdit
+                    ? "Choose a Navigan-managed destination"
+                    : "Registered destination"}
+                </h3>
+                {canEdit ? (
+                  <>
+                    <label className={styles.field}>
+                      Target cluster *
+                      <select
+                        value={targetId}
+                        disabled={
+                          busy ||
+                          !canEdit ||
+                          targets.isPending ||
+                          targets.isError
+                        }
+                        onChange={(e) => {
+                          setTargetId(e.target.value);
+                          setCompatibility(null);
+                          setNotice("");
+                        }}
+                      >
+                        <option value="">
+                          Select an active cluster for this customer
+                        </option>
+                        {targets.data?.map((c) => (
+                          <option key={c.clusterId} value={c.clusterId}>
+                            {c.clusterName} ·{" "}
+                            {c.environmentName ?? c.environmentId}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {targets.isPending && (
+                      <p role="status">Loading active customer clusters…</p>
+                    )}
+                    {targets.isError && (
+                      <p role="alert">
+                        Unable to load target clusters.{" "}
+                        <button onClick={() => void targets.refetch()}>
+                          Retry targets
+                        </button>
+                      </p>
+                    )}
+                    {targets.data?.length === 0 && (
+                      <p>
+                        No active EKS targets are registered for this customer.
+                      </p>
+                    )}
+
+                    <button
+                      className={flow.primary}
+                      disabled={
+                        busy ||
+                        !targetId ||
+                        !savedScope ||
+                        dirty ||
+                        !targets.data?.some(
+                          (cluster) => cluster.clusterId === targetId,
+                        )
+                      }
+                      onClick={() => void assessTarget()}
+                    >
+                      {busy
+                        ? "Assessing selected scope…"
+                        : "Assess target compatibility"}
+                    </button>
+                    <p className={targetView.hint}>
+                      Assess before creating a draft. Reassessment after
+                      submission can require a new approval.
+                    </p>
+                  </>
+                ) : (
+                  <dl className={targetView.metadata}>
+                    <div>
+                      <dt>Target cluster</dt>
+                      <dd>
+                        {String(
+                          migration.targetConfiguration.clusterName ??
+                            (targetId || "Awaiting selection"),
+                        )}
+                      </dd>
+                    </div>
+                    {targetId && (
+                      <div>
+                        <dt>Platform</dt>
+                        <dd>{String(migration.targetPlatform ?? "EKS")}</dd>
+                      </div>
+                    )}
+                  </dl>
                 )}
-                namespaces={scope.namespaces}
-                workloadCount={scope.workloads.length}
-                claimCount={pvcs.length}
-                assessmentReady={Boolean(currentCompatibility)}
-                storageReviewPending={
-                  mappableClaims.filter(
-                    (claim) =>
-                      !savedMappings.some(
-                        (mapping) =>
-                          mapping.namespace === claim.namespace &&
-                          mapping.sourceClaim === claim.name &&
-                          mapping.status === "REVIEWED",
-                      ),
-                  ).length
-                }
-                sessionExport={
-                  sessionExport?.scope === exportScope
-                    ? sessionExport
-                    : undefined
-                }
-              />
-            )}
-          {targetId && mappableClaims.length > 0 && (
-            <>
+              </section>
+            </aside>
+            <div className={targetView.main}>
+              {savedScope &&
+                !dirty &&
+                targetId &&
+                targetId === migration.targetConfiguration?.clusterId &&
+                identity && (
+                  <RuntimeValidationPanel
+                    key={JSON.stringify([
+                      exportScope,
+                      targetId,
+                      saved?.resources,
+                    ])}
+                    actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
+                    migrationId={migration.migrationId}
+                    version={migration.version}
+                    targetId={targetId}
+                    canEdit={canEdit}
+                    canApprove={canApprove}
+                    embedded
+                    targetName={String(
+                      migration.targetConfiguration.clusterName ?? targetId,
+                    )}
+                    namespaces={scope.namespaces}
+                    workloadCount={scope.workloads.length}
+                    claimCount={pvcs.length}
+                    assessmentReady={Boolean(currentCompatibility)}
+                    storageReviewPending={
+                      mappableClaims.filter(
+                        (claim) =>
+                          !savedMappings.some(
+                            (mapping) =>
+                              mapping.namespace === claim.namespace &&
+                              mapping.sourceClaim === claim.name &&
+                              mapping.status === "REVIEWED",
+                          ),
+                      ).length
+                    }
+                    sessionExport={
+                      sessionExport?.scope === exportScope
+                        ? sessionExport
+                        : undefined
+                    }
+                  />
+                )}
+
+              {(!savedScope ||
+                dirty ||
+                !targetId ||
+                targetId !== migration.targetConfiguration?.clusterId ||
+                !identity) && (
+                <section
+                  className={targetView.card}
+                  aria-label="Admission validation"
+                >
+                  <h3>
+                    {reviewerView
+                      ? "Admission plan review"
+                      : "Admission validation"}
+                  </h3>
+                  <p>
+                    {reviewerView
+                      ? "Waiting for the Cloud Engineer to submit a plan for this target."
+                      : "Assess the saved destination to prepare an admission plan."}
+                  </p>
+                </section>
+              )}
+            </div>
+          </div>
+          {canEdit && targetId && mappableClaims.length > 0 && (
+            <section
+              className={targetView.card}
+              aria-label="Storage mapping review"
+            >
               <fieldset
                 id="target-storage-mappings"
                 className={styles.deployment}
@@ -1061,12 +1220,34 @@ export function SourceMigrationWorkspace({
                   ))}
                 </datalist>
               </fieldset>
-              <p>
-                Assess target compatibility saves proposed mappings. Confirm
-                each mapping after reviewing its evidence, then prepare the
-                target preview.
-              </p>
-            </>
+            </section>
+          )}
+
+          {!canEdit && savedMappings.length > 0 && (
+            <section
+              className={targetView.card}
+              aria-label="Reviewed storage mappings"
+            >
+              <h3>Saved storage mappings</h3>
+              <ul className={targetView.storageSummary}>
+                {savedMappings.map((mapping) => (
+                  <li
+                    key={JSON.stringify([
+                      mapping.namespace,
+                      mapping.sourceClaim,
+                    ])}
+                  >
+                    <strong>
+                      {mapping.namespace}/{mapping.sourceClaim}
+                    </strong>
+                    <span>
+                      {mapping.targetStorageClass} ·{" "}
+                      {statusLabel(mapping.status)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {storedCompatibility.isError && !compatibility && (
             <p role="alert" className={styles.error}>
@@ -1077,60 +1258,7 @@ export function SourceMigrationWorkspace({
             </p>
           )}
           {currentCompatibility && (
-            <div
-              className={styles.compatibility}
-              aria-label="Selected scope compatibility"
-            >
-              <h3>
-                {statusLabel(currentCompatibility.decision.path)}
-                {currentCompatibility.decision.reason ? " · " : ""}
-                {currentCompatibility.decision.reason}
-              </h3>
-              <p>
-                {currentCompatibility.coverageComplete
-                  ? "Reported coverage complete"
-                  : "Evidence coverage is incomplete; migration readiness has not been established."}
-              </p>
-              <div className={styles.tableScroll}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Selected resource</th>
-                      <th>Kind</th>
-                      <th>Status</th>
-                      <th>Required checks</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {currentCompatibility.resourceEvaluations?.map((r) => (
-                      <tr key={scopeKey(r.resource)}>
-                        <td>
-                          {r.resource.namespace}/{r.resource.name}
-                        </td>
-                        <td>{r.resource.kind}</td>
-                        <td>{r.status}</td>
-                        <td>
-                          {r.checks
-                            .map(
-                              (c) =>
-                                `${c.capability}: ${c.status} — ${c.reason}`,
-                            )
-                            .join("; ")}
-                        </td>
-                      </tr>
-                    ))}
-                    {!currentCompatibility.resourceEvaluations?.length && (
-                      <tr>
-                        <td colSpan={4}>
-                          No per-resource checks were returned. Review evidence
-                          coverage before approval.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <TargetCompatibilityEvidence evidence={currentCompatibility} />
           )}
           <MigrationActions
             back={
@@ -1138,28 +1266,7 @@ export function SourceMigrationWorkspace({
                 <ArrowLeft size={16} /> Back to migration scope
               </button>
             }
-            status={
-              currentCompatibility
-                ? "Review the reported compatibility before approval."
-                : "Choose a destination and assess the saved workload scope."
-            }
           >
-            <button
-              className={flow.primary}
-              disabled={
-                !canEdit ||
-                busy ||
-                !targetId ||
-                !savedScope ||
-                dirty ||
-                !targets.data?.some((c) => c.clusterId === targetId)
-              }
-              onClick={() => void assessTarget()}
-            >
-              {busy
-                ? "Assessing selected scope…"
-                : "Assess target compatibility"}
-            </button>
             {currentCompatibility && (
               <button className={flow.primary} onClick={() => setStep(5)}>
                 Review scope &amp; readiness <ArrowRight size={16} />
