@@ -2,9 +2,9 @@
 
 ## Current action
 
-Review the local `fix/validation-inventory-refresh` candidate, based on `20a4cd2`. It allows a newer, fresh observation from the same connector when the projected target evidence matches the sealed assessment. It retains the original plan binding and rejects changed target evidence. Obtain approval before publishing the branch. Merge and PROD Prototype release require their own approvals.
+Review the local `feature/migration-target-role-views` candidate, based on merged PR #65. The approved design uses concept D for the Cloud Engineer and concept C for the Platform Architect in the source-first **Target & compatibility** step. My Work, login and the other migration steps are outside this change. Obtain approval to publish the branch for review. Merge and PROD Prototype rollout remain separate.
 
-After the approved scoped Migration API rollout, verify current dispatch configuration, ECS worker state, private EKS dry-run access and registration heartbeat on `dbs-sims-clus2`. The prior readiness attestation expired. Renew it through the existing approval and attestation workflow. Create a fresh RetailFlow draft, submit it, obtain independent approval of its exact digest and execute one admission dry run. Record per-resource results and verify that no workload objects were persisted. Track staging, data handling and cutover under their own migration gates.
+After an approved rollout, verify dispatch configuration and worker readiness and smoke-test the Engineer-to-Architect handoff using a fresh RetailFlow plan for `dbs-sims-clus2`. Verify that historical plans offer no execution action and that expiry and context changes have actionable feedback. Obtain independent approval of the exact current plan and separate authorization to queue one server-side admission dry run. Capture per-resource results and verify that no workload objects persist. The live dry run is pending.
 
 ## Previous checkpoint
 
