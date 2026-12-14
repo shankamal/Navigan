@@ -118,6 +118,36 @@ def test_archive_is_reproducible_and_rejects_symlinks_and_duplicates():
         common.unzip(common.deterministic_zip({"x": b"123"}), maximum=2)
 
 
+def test_frontend_artifact_smoke_uses_task_user_and_checks_public_download(monkeypatch, tmp_path):
+    commands = []
+    requests = []
+
+    def run(command, *args, **kwargs):
+        commands.append(command)
+
+    def output(command, **kwargs):
+        return b"127.0.0.1:3001" if command[1] == "port" else b"sha256:fixture"
+
+    def http(url):
+        requests.append(url)
+        label = "dev" if len(commands) == 1 else "prod"
+        return json.dumps({
+            "oidcClientId": label + "fixtureclient",
+            "appUrl": f"https://{label}.example.invalid",
+        }).encode()
+
+    monkeypatch.setattr(build.common, "run", run)
+    monkeypatch.setattr(build.subprocess, "check_output", output)
+    monkeypatch.setattr(build.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(build, "http", http)
+
+    proof = build.image_runtime_check("frontend:fixture", tmp_path, {}, user="1000")
+
+    assert proof["passed"] and len(commands) == 2
+    assert all(command[command.index("--user") + 1] == "1000" for command in commands)
+    assert requests.count("http://127.0.0.1:3001/downloads/navigan-aws-customer-bootstrap.zip") == 2
+
+
 def test_content_address_reuses_exact_version_and_verifies_bytes():
     s3 = MemoryS3()
     one = common.put_content(s3, "fixture-artifacts", "objects/a", b"same", ACCOUNT)

@@ -446,13 +446,14 @@ def test_portable_build_tests_one_image_before_publishing(monkeypatch, tmp_path,
     monkeypatch.setattr(release, "runtime_digests", lambda *a: [DIGEST])
     if verification_failure:
         with pytest.raises(RuntimeError, match="Portability check failed"):
-            release.build_image(SimpleNamespace(client=lambda name: ecr), tmp_path, "a" * 40, prod_public())
+            release.build_image(SimpleNamespace(client=lambda name: ecr), tmp_path, "a" * 40, prod_public(), "1000")
         assert not any(command[:2] == ["docker", "push"] for command in calls)
         return
-    image, _ = release.build_image(SimpleNamespace(client=lambda name: ecr), tmp_path, "a" * 40, prod_public())
+    image, _ = release.build_image(SimpleNamespace(client=lambda name: ecr), tmp_path, "a" * 40, prod_public(), "1000")
     build = next(command for command in calls if command[:3] == ["docker", "buildx", "build"])
     assert "--build-arg" not in build
     verification = next(i for i, command in enumerate(calls) if "--image" in command)
+    assert "--user=1000" in calls[verification]
     push = next(i for i, command in enumerate(calls) if command[:2] == ["docker", "push"])
     assert verification < push and image == IMAGE
 

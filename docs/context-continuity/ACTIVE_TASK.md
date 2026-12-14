@@ -2,6 +2,10 @@
 
 ## Current action
 
+Review the local `fix/frontend-public-runtime-permissions` recovery candidate, based on PR #66 merge commit `70cdf6e`. The PROD Prototype Migration API is already deployed and verified. ECS rolled frontend candidate `:97` back to the stable `:96` service because Next.js could not read `/app/public/downloads`. Obtain approval to publish the frontend recovery branch. After merge, prepare and verify a replacement frontend image under the ECS runtime UID before requesting approval for its rollout. Use the existing Migration API deployment receipt.
+
+## Previous rollout checkpoint
+
 Review the local `feature/migration-target-role-views` candidate, based on merged PR #65. The approved design uses concept D for the Cloud Engineer and concept C for the Platform Architect in the source-first **Target & compatibility** step. My Work, login and the other migration steps are outside this change. Obtain approval to publish the branch for review. Merge and PROD Prototype rollout remain separate.
 
 After an approved rollout, verify dispatch configuration and worker readiness and smoke-test the Engineer-to-Architect handoff using a fresh RetailFlow plan for `dbs-sims-clus2`. Verify that historical plans offer no execution action and that expiry and context changes have actionable feedback. Obtain independent approval of the exact current plan and separate authorization to queue one server-side admission dry run. Capture per-resource results and verify that no workload objects persist. The live dry run is pending.

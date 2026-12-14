@@ -312,7 +312,7 @@ def runtime_digests(ecr, digest):
     return accepted
 
 
-def build_image(session, directory, revision, public):
+def build_image(session, directory, revision, public, runtime_user=None):
     subprocess.check_call(["docker", "info"], stdout=subprocess.DEVNULL)
     subprocess.check_call(["docker", "buildx", "version"], stdout=subprocess.DEVNULL)
     archive = directory / "committed-frontend.tar"
@@ -343,8 +343,10 @@ def build_image(session, directory, revision, public):
         subprocess.check_call(command, env=docker_env)
         if portable:
             print("Checking the same image with DEV and PROD fixture settings...", flush=True)
-            subprocess.check_call([sys.executable, str(ROOT / "scripts/verify-frontend-artifact.py"), "--image", image],
-                                  cwd=ROOT, env=docker_env)
+            verify = [sys.executable, str(ROOT / "scripts/verify-frontend-artifact.py"), "--image", image]
+            if runtime_user:
+                verify.append("--user=" + runtime_user)
+            subprocess.check_call(verify, cwd=ROOT, env=docker_env)
         (directory / "built-image.json").write_text(json.dumps({"imageTag": image, "revision": revision, "publicConfig": public}, indent=2))
         print("Built image: " + image, flush=True)
         try:
@@ -450,7 +452,7 @@ def main():
     print("Private frontend release record: " + str(directory), flush=True)
     (directory / "original-task.json").write_text(json.dumps(described, indent=2, default=aws_record_default))
     (directory / "public-build-config.json").write_text(json.dumps(public, indent=2))
-    image, digests = build_image(session, directory, revision, public)
+    image, digests = build_image(session, directory, revision, public, container(original).get("user"))
     candidate = candidate_request(original, image, public if portable else None)
     (directory / "candidate-task-request.json").write_text(json.dumps(candidate, indent=2))
     ecs = session.client("ecs")

@@ -11,7 +11,8 @@ COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
 # Environment-specific browser settings are supplied to the running container.
 # The same image is promoted; /api/runtime-config exposes only a public allowlist.
-RUN npm run build
+# ECS runs the image under a different non-root UID than the image owner.
+RUN chmod -R a+rX public && npm run build
 
 FROM gcr.io/distroless/nodejs22-debian13:nonroot AS runtime
 WORKDIR /app

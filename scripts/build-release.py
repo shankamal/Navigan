@@ -173,16 +173,19 @@ def docker_auth(session, directory, account, region):
     return env
 
 
-def image_runtime_check(image, directory, env):
+def image_runtime_check(image, directory, env, user=None):
     """Start the exact same local image twice with different public runtime values."""
     identity = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], env=env).decode().strip()
     for label in ("dev", "prod"):
         name = "navigan-portability-" + uuid.uuid4().hex[:12]
-        command = ["docker", "run", "--detach", "--name", name, "--publish", "127.0.0.1::3000",
+        command = ["docker", "run", "--detach", "--name", name]
+        if user:
+            command.extend(["--user", user])
+        command.extend(["--publish", "127.0.0.1::3000",
                    "--env", f"NAVIGAN_PUBLIC_OIDC_AUTHORITY=https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_{label}Fixture",
                    "--env", "NAVIGAN_PUBLIC_OIDC_CLIENT_ID=" + label + "fixtureclient",
                    "--env", "NAVIGAN_PUBLIC_APP_URL=https://" + label + ".example.invalid",
-                   "--env", "NAVIGAN_API_ORIGIN=https://api-dev.example.invalid", "--env", "NAVIGAN_API_BASE_PATH=/api/v1", image]
+                   "--env", "NAVIGAN_API_ORIGIN=https://api-dev.example.invalid", "--env", "NAVIGAN_API_BASE_PATH=/api/v1", image])
         try:
             common.run(command, directory, directory / "portability.log", env=env)
             port = subprocess.check_output(["docker", "port", name, "3000/tcp"], env=env).decode().strip()
@@ -199,6 +202,8 @@ def image_runtime_check(image, directory, env):
                     and config["appUrl"] == "https://" + label + ".example.invalid", "Image retained baked environment values.")
             http("http://" + port + "/healthz")
             http("http://" + port + "/login")
+            if user:
+                http("http://" + port + "/downloads/navigan-aws-customer-bootstrap.zip")
             actual = subprocess.check_output(["docker", "inspect", name, "--format", "{{.Image}}"], env=env).decode().strip()
             require(actual == identity, "Portability test used a different image.")
         finally:
