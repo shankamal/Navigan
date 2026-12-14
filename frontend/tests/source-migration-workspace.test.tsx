@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { apiClient } from "@/shared/api/client";
+import * as runtime from "@/shared/config/runtime-config";
 import { SourceMigrationWorkspace } from "@/modules/migration-management/source-migration-workspace";
 vi.mock("@/modules/migration-management/deployment-evidence-service", () => ({
   deploymentDiscovery: {
@@ -32,12 +33,14 @@ const api = vi.hoisted(() => ({
   analyzeTarget: vi.fn(),
   compatibility: vi.fn(),
   canEdit: true,
+  canApprove: false,
 }));
 vi.mock("@/shared/auth/auth-provider", () => ({
   useAuth: () => ({ identity: {} }),
 }));
 vi.mock("@/shared/auth/permissions", () => ({
-  hasPermission: () => api.canEdit,
+  hasPermission: (_identity: unknown, privilege: string) =>
+    privilege === "migration.approve" ? api.canApprove : api.canEdit,
 }));
 vi.mock("@/modules/cluster-management/service", () => ({
   clusters: { list: api.targets },
@@ -97,7 +100,7 @@ const inventory = {
     },
   ],
 };
-function open(sourceInventory = inventory) {
+function open(sourceInventory = inventory, savedMigration = migration) {
   return render(
     <QueryClientProvider
       client={
@@ -105,7 +108,7 @@ function open(sourceInventory = inventory) {
       }
     >
       <SourceMigrationWorkspace
-        migration={migration as never}
+        migration={savedMigration as never}
         assessment={assessment as never}
         inventory={sourceInventory as never}
       />
@@ -115,6 +118,7 @@ function open(sourceInventory = inventory) {
 beforeEach(() => {
   vi.clearAllMocks();
   api.canEdit = true;
+  api.canApprove = false;
   api.source.mockResolvedValue({
     name: "navigan-migration-lab",
     distribution: "kubeadm",
@@ -128,6 +132,138 @@ beforeEach(() => {
     targetConfiguration: body.target ?? {},
   }));
 });
+
+it.each([
+  { role: "Cloud Engineer target workspace", review: false, planCount: 0 },
+  { role: "Platform Architect review", review: true, planCount: 1 },
+])(
+  "renders the full $role with saved target evidence",
+  async ({ role, review, planCount }) => {
+    api.canEdit = !review;
+    api.canApprove = review;
+    const settings = vi.spyOn(runtime, "runtimeConfig").mockImplementation(
+      () =>
+        ({
+          migrationTargetPreparation: true,
+        }) as ReturnType<typeof runtime.runtimeConfig>,
+    );
+    const target = {
+      clusterId: "CLU-db",
+      clusterName: "dbs-sims-clus2",
+      environmentId: "ENV-db",
+      environmentApprovedVersion: 1,
+      customerId: migration.customerId,
+      platform: "EKS",
+      status: "ACTIVE",
+    };
+    api.targets.mockResolvedValue({
+      items: [target],
+      pagination: { totalPages: 1 },
+    });
+    api.compatibility.mockResolvedValue({
+      coverageComplete: false,
+      targetClusterId: target.clusterId,
+      decision: {
+        path: "PENDING_EVIDENCE",
+        reason: "Workload readiness needs evidence.",
+      },
+      resourceEvaluations: [
+        {
+          resource: workload("payment-api"),
+          status: "PENDING_EVIDENCE",
+          checks: [
+            {
+              capability: "Admission",
+              status: "PENDING_EVIDENCE",
+              reason: "Verify on the target.",
+            },
+          ],
+        },
+      ],
+    });
+    const plan = {
+      planId: "VAL-submitted",
+      migrationId: migration.migrationId,
+      version: 2,
+      status: "SUBMITTED",
+      planDigest: "test-digest",
+      executionReady: false,
+      admissionAction: "approve",
+      context: {
+        migrationVersion: migration.version,
+        targetClusterId: target.clusterId,
+        workspaceId: "AWS-fixture",
+        preparationBlockers: [],
+      },
+    };
+    const get = vi.spyOn(apiClient, "get").mockImplementation(async (path) => ({
+      data: path.endsWith("/artifact-workspaces")
+        ? { workspaces: [] }
+        : {
+            migrationId: migration.migrationId,
+            items: planCount ? [plan] : [],
+          },
+    }));
+    try {
+      open(inventory, {
+        ...migration,
+        targetConfiguration: target,
+        planningDraft: {
+          schemaVersion: 1,
+          workflow: "SOURCE_FIRST",
+          assessmentVersion: assessment.assessmentVersion,
+          inventoryDigest: inventory.inventoryDigest,
+          selectedNamespaces: ["payments"],
+          resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
+        },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: /Target & compatibility/ }),
+      );
+      const stage = screen.getByRole("region", { name: role });
+      expect(
+        within(stage).getByRole("heading", { name: migration.name }),
+      ).toBeVisible();
+      expect(within(stage).getByLabelText("Target scope")).toBeVisible();
+      const checks = await within(stage).findByText("Per-resource checks (1)");
+      expect(checks.parentElement).not.toHaveAttribute("open");
+      fireEvent.click(checks);
+      const resource = within(stage).getByText("payment-api");
+      fireEvent.click(resource);
+      expect(within(stage).getByText("Verify on the target.")).toBeVisible();
+      if (review) {
+        expect(
+          await within(stage).findByRole("button", {
+            name: "Approve admission plan",
+          }),
+        ).toBeVisible();
+        expect(
+          within(stage).queryByRole("combobox", { name: "Target cluster *" }),
+        ).not.toBeInTheDocument();
+        expect(
+          within(stage).queryByRole("button", {
+            name: "Assess target compatibility",
+          }),
+        ).not.toBeInTheDocument();
+      } else {
+        expect(
+          await within(stage).findByRole("heading", {
+            name: "Prepare admission plan",
+          }),
+        ).toBeVisible();
+        expect(
+          within(stage).getByRole("button", {
+            name: "Assess target compatibility",
+          }),
+        ).toBeEnabled();
+      }
+      expect(api.update).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      settings.mockRestore();
+    }
+  },
+);
 it("uses the five-stage migration flow after source creation and never auto-selects all workloads in a namespace", async () => {
   open();
   const flow = screen.getByRole("list", { name: "Migration workflow" });

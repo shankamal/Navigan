@@ -2,7 +2,9 @@
 
 ## Current action
 
-Review the local `fix/frontend-public-runtime-permissions` recovery candidate, based on PR #66 merge commit `70cdf6e`. The PROD Prototype Migration API is already deployed and verified. ECS rolled frontend candidate `:97` back to the stable `:96` service because Next.js could not read `/app/public/downloads`. Obtain approval to publish the frontend recovery branch. After merge, prepare and verify a replacement frontend image under the ECS runtime UID before requesting approval for its rollout. Use the existing Migration API deployment receipt.
+Review the local `fix/target-compatibility-full-layout` candidate. User screenshots of frontend revision `:98` show the original Target & Compatibility page framing around the redesigned admission panel. The correction applies the approved D engineer cockpit and C architect review to the full Target & Compatibility step, including when no current plan exists. Obtain approval to publish for review. Merge and frontend deployment are separate release approvals. No new API deployment is required for this layout correction.
+
+After frontend rollout, smoke-test the complete authenticated step with both roles. Recheck RetailFlow validator readiness if expired. Use one fresh assessment and a new plan bound to `dbs-sims-clus2`, obtain independent approval and authorization for one server-side admission dry run, and record the results and zero persisted workload objects.
 
 ## Previous rollout checkpoint
 

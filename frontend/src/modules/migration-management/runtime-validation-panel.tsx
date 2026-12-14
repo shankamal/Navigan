@@ -330,6 +330,7 @@ export function RuntimeValidationPanel({
   namespaces = [],
   workloadCount,
   claimCount,
+  embedded = false,
 }: {
   migrationId: string;
   version: number;
@@ -344,6 +345,7 @@ export function RuntimeValidationPanel({
   namespaces?: string[];
   workloadCount?: number;
   claimCount?: number;
+  embedded?: boolean;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
@@ -1003,10 +1005,14 @@ export function RuntimeValidationPanel({
 
   return (
     <section
-      className={styles.compatibility}
-      aria-label="Target deployment preparation"
+      className={embedded ? admission.embedded : styles.compatibility}
+      aria-label={
+        architectReview
+          ? "Admission plan review"
+          : "Target deployment preparation"
+      }
     >
-      <h3>{migrationName ?? "Target deployment preparation"}</h3>
+      {!embedded && <h3>{migrationName ?? "Target deployment preparation"}</h3>}
       {!enabled ? (
         <p className={styles.warning}>
           Target deployment preparation is not enabled. Existing compatibility
@@ -1045,11 +1051,20 @@ export function RuntimeValidationPanel({
             </section>
           ) : (
             plans.isSuccess && (
-              <p role="status">
-                {architectReview
-                  ? "No current admission plan is available for review."
-                  : "No current admission plan. Assess the saved target to prepare a draft."}
-              </p>
+              <div className={admission.empty} role="status">
+                <h3>
+                  {architectReview
+                    ? "Awaiting submission"
+                    : "Prepare admission plan"}
+                </h3>
+                <p>
+                  {architectReview
+                    ? "The Cloud Engineer’s submitted plan will appear here for review."
+                    : assessmentReady
+                      ? "Choose the source export and review the mappings to create a draft."
+                      : "Assess the saved target to prepare the admission plan."}
+                </p>
+              </div>
             )
           )}
           {canEdit && assessmentReady && (
