@@ -88,7 +88,6 @@ export function SourceMigrationWorkspace({
       ? migration.planningDraft
       : undefined
   ) as MigrationPlanningDraft | undefined;
-  const [step, setStep] = useState(3);
   const [scopeView, setScopeView] = useState<"selection" | "artifacts">(
     "selection",
   );
@@ -167,6 +166,8 @@ export function SourceMigrationWorkspace({
     saved.inventoryDigest === inventory.inventoryDigest &&
     saved.assessmentVersion === assessment.assessmentVersion &&
     saved.resources.some((r) => !r.dependency && applicationKinds.has(r.kind));
+  const [step, setStep] = useState(() => (savedScope && targetId ? 4 : 3));
+  const scopeAlreadySaved = savedScope && !dirty;
   const source = useQuery({
     queryKey: [
       "workspace-source",
@@ -250,7 +251,16 @@ export function SourceMigrationWorkspace({
       markDirty();
     }
   }
-  async function saveScope(continueToTarget = false) {
+  function openSourceChecks() {
+    setScopeView("artifacts");
+    setFilesStage(1);
+  }
+
+  async function saveScope(continueToFiles = false) {
+    if (scopeAlreadySaved) {
+      if (continueToFiles) openSourceChecks();
+      return;
+    }
     if (!scope.workloads.length) {
       setError(
         "Select at least one application workload. Selecting a namespace does not select its workloads.",
@@ -292,10 +302,7 @@ export function SourceMigrationWorkspace({
       setCompatibility(null);
       setNotice(SCOPE_SAVED_NOTICE);
       void cache.invalidateQueries({ queryKey: ["migrations"] });
-      if (continueToTarget) {
-        setScopeView("artifacts");
-        setFilesStage(1);
-      }
+      if (continueToFiles) openSourceChecks();
     } catch (e) {
       setError(normalizeApiError(e).message);
     } finally {
@@ -510,10 +517,7 @@ export function SourceMigrationWorkspace({
             </button>
             <button
               aria-pressed={scopeView === "artifacts" && filesStage === 1}
-              onClick={() => {
-                setScopeView("artifacts");
-                setFilesStage(1);
-              }}
+              onClick={openSourceChecks}
             >
               2. Check sources
             </button>
@@ -847,7 +851,12 @@ export function SourceMigrationWorkspace({
               </span>
               <button
                 className={styles.secondary}
-                disabled={busy || !canEdit || !scope.workloads.length}
+                disabled={
+                  busy ||
+                  !canEdit ||
+                  !scope.workloads.length ||
+                  scopeAlreadySaved
+                }
                 onClick={() => void saveScope()}
               >
                 <Save size={16} />
@@ -856,10 +865,17 @@ export function SourceMigrationWorkspace({
 
               <button
                 className={flow.primary}
-                disabled={busy || !canEdit || !scope.workloads.length}
+                disabled={
+                  busy ||
+                  (!scopeAlreadySaved && (!canEdit || !scope.workloads.length))
+                }
                 onClick={() => void saveScope(true)}
               >
-                {busy ? "Saving…" : "Save & continue to files"}
+                {busy
+                  ? "Saving…"
+                  : scopeAlreadySaved
+                    ? "Continue to files"
+                    : "Save & continue to files"}
                 <ArrowRight size={16} />
               </button>
             </MigrationActions>

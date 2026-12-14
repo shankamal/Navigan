@@ -85,8 +85,12 @@ def test_planning_persistence_audit_concurrency_and_idempotency():
     assert status == 200 and replay == saved
     status, stale = call("PUT", "/" + identifier, update, 1)
     assert status == 409 and stale["error"]["code"] == "CONCURRENT_UPDATE"
+    unchanged = {**update, "version": 2, "changeReason": "Continue to files"}
+    status, repeated = call("PUT", "/" + identifier, unchanged, 2)
+    assert status == 200 and repeated["version"] == saved["version"]
     status, loaded = call("GET", "/" + identifier)
     assert status == 200 and loaded["planningDraft"] == saved["planningDraft"]
+    assert repeated == loaded
     assert loaded["status"] == "ASSESSMENT_READY" and loaded["executionMode"] == "ASSESSMENT_ONLY"
     with psycopg.connect(os.environ["DATABASE_URL"]) as db:
         assert (

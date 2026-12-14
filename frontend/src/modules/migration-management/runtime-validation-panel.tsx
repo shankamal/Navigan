@@ -200,7 +200,7 @@ const admissionActionLabels = {
 
 const admissionBlockers: Record<string, string> = {
   VALIDATION_CONTEXT_CHANGED:
-    "The migration scope or target changed. Create a new draft for the saved scope.",
+    "This plan belongs to an earlier migration version or a different target. Prepare a new draft for the current scope.",
   VALIDATION_TARGET_EVIDENCE_CHANGED:
     "The saved assessment changed. Create a new draft against the current target evidence.",
   VALIDATION_TARGET_STALE:
@@ -652,9 +652,20 @@ export function RuntimeValidationPanel({
             ? 2
             : 3;
     const action = current ? plan.admissionAction : undefined;
+    const awaitingAdmission = ["SUBMITTED", "APPROVED"].includes(plan.status);
+    const previousContext =
+      plan.context.migrationVersion !== version ||
+      plan.context.targetClusterId !== targetId;
     const blocker =
       plan.admissionReadiness?.blocker ??
+      (awaitingAdmission && previousContext
+        ? "VALIDATION_CONTEXT_CHANGED"
+        : undefined) ??
       plan.context.admissionPreparationBlocker;
+    const blockerMessage = blocker
+      ? (admissionBlockers[blocker] ??
+        `Admission blocked: ${blocker.replaceAll("_", " ").toLowerCase()}.`)
+      : undefined;
     const next =
       {
         DRAFT: architectReview
@@ -774,11 +785,8 @@ export function RuntimeValidationPanel({
                     </div>
                   </dl>
                 )}
-                {blocker && (
-                  <p className={admission.blocker}>
-                    {admissionBlockers[blocker] ??
-                      `Admission blocked: ${blocker.replaceAll("_", " ").toLowerCase()}.`}
-                  </p>
+                {blockerMessage && (
+                  <p className={admission.blocker}>{blockerMessage}</p>
                 )}
                 {actionError?.planId === plan.planId && (
                   <p className={admission.blocker} role="alert">
@@ -845,6 +853,9 @@ export function RuntimeValidationPanel({
               {plan.planId}
             </p>
             <p>Previous plan · retained for reference.</p>
+            {awaitingAdmission && blockerMessage && (
+              <p className={admission.blocker}>{blockerMessage}</p>
+            )}
           </>
         )}
         {admissionResultStatuses.includes(plan.status) && (

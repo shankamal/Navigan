@@ -134,11 +134,33 @@ beforeEach(() => {
 });
 
 it.each([
-  { role: "Cloud Engineer target workspace", review: false, planCount: 0 },
-  { role: "Platform Architect review", review: true, planCount: 1 },
+  {
+    role: "Cloud Engineer target workspace",
+    review: false,
+    action: null,
+    stale: false,
+  },
+  {
+    role: "Cloud Engineer target workspace",
+    review: false,
+    action: "execute",
+    stale: false,
+  },
+  {
+    role: "Platform Architect review",
+    review: true,
+    action: "approve",
+    stale: false,
+  },
+  {
+    role: "Cloud Engineer target workspace",
+    review: false,
+    action: "execute",
+    stale: true,
+  },
 ])(
-  "renders the full $role with saved target evidence",
-  async ({ role, review, planCount }) => {
+  "opens the saved target directly for $role ($action, stale: $stale)",
+  async ({ role, review, action, stale }) => {
     api.canEdit = !review;
     api.canApprove = review;
     const settings = vi.spyOn(runtime, "runtimeConfig").mockImplementation(
@@ -182,15 +204,15 @@ it.each([
       ],
     });
     const plan = {
-      planId: "VAL-submitted",
+      planId: "VAL-handoff",
       migrationId: migration.migrationId,
       version: 2,
-      status: "SUBMITTED",
+      status: action === "execute" ? "APPROVED" : "SUBMITTED",
       planDigest: "test-digest",
       executionReady: false,
-      admissionAction: "approve",
+      admissionAction: action,
       context: {
-        migrationVersion: migration.version,
+        migrationVersion: migration.version - Number(stale),
         targetClusterId: target.clusterId,
         workspaceId: "AWS-fixture",
         preparationBlockers: [],
@@ -201,7 +223,7 @@ it.each([
         ? { workspaces: [] }
         : {
             migrationId: migration.migrationId,
-            items: planCount ? [plan] : [],
+            items: action ? [plan] : [],
           },
     }));
     try {
@@ -217,9 +239,6 @@ it.each([
           resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
         },
       });
-      fireEvent.click(
-        screen.getByRole("button", { name: /Target & compatibility/ }),
-      );
       const stage = screen.getByRole("region", { name: role });
       expect(
         within(stage).getByRole("heading", { name: migration.name }),
@@ -246,17 +265,56 @@ it.each([
           }),
         ).not.toBeInTheDocument();
       } else {
-        expect(
-          await within(stage).findByRole("heading", {
-            name: "Prepare admission plan",
-          }),
-        ).toBeVisible();
+        if (action === "execute" && !stale) {
+          expect(
+            await within(stage).findByRole("button", {
+              name: "Run admission dry-run",
+            }),
+          ).toBeVisible();
+        } else {
+          expect(
+            await within(stage).findByRole("heading", {
+              name: "Prepare admission plan",
+            }),
+          ).toBeVisible();
+        }
         expect(
           within(stage).getByRole("button", {
             name: "Assess target compatibility",
           }),
         ).toBeEnabled();
       }
+      if (stale) {
+        fireEvent.click(within(stage).getByText("Validation history (1)"));
+        expect(
+          within(stage).getByText(/belongs to an earlier migration version/),
+        ).toBeVisible();
+        expect(
+          within(stage).queryByRole("button", {
+            name: "Run admission dry-run",
+          }),
+        ).not.toBeInTheDocument();
+      }
+      if (action)
+        expect(
+          within(stage).getByText(plan.planId, { exact: !stale }),
+        ).toBeVisible();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Back to migration scope" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Save scope draft" }),
+      ).toBeDisabled();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Continue to files" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "2. Check sources" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(
+        screen.getByRole("button", { name: /Target & compatibility/ }),
+      );
+      expect(screen.getByRole("region", { name: role })).toBeVisible();
       expect(api.update).not.toHaveBeenCalled();
     } finally {
       get.mockRestore();

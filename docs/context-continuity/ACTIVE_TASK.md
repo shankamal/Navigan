@@ -2,9 +2,9 @@
 
 ## Current action
 
-Review the local `fix/target-compatibility-full-layout` candidate. User screenshots of frontend revision `:98` show the original Target & Compatibility page framing around the redesigned admission panel. The correction applies the approved D engineer cockpit and C architect review to the full Target & Compatibility step, including when no current plan exists. Obtain approval to publish for review. Merge and frontend deployment are separate release approvals. No new API deployment is required for this layout correction.
+PR #68 merged at `ec345be` and the frontend-only release is deployed as revision `:99`. ECS retained the reviewed digest, health/login checks passed, and the public bootstrap ZIP checksum matched. The PR #66 Migration API remains deployed. Both redesigned role views and the architect's approval were observed in authenticated screenshots. The live RetailFlow dry run is pending.
 
-After frontend rollout, smoke-test the complete authenticated step with both roles. Recheck RetailFlow validator readiness if expired. Use one fresh assessment and a new plan bound to `dbs-sims-clus2`, obtain independent approval and authorization for one server-side admission dry run, and record the results and zero persisted workload objects.
+Review the local `fix/migration-admission-handoff` candidate and obtain approval to publish for review. The correction passed the role navigation and planning persistence checks, including all PostgreSQL integration tests. Obtain separate merge and PROD Prototype release approvals. After the API and frontend rollout, verify the authenticated handoff on one fresh RetailFlow plan for `dbs-sims-clus2`: Suhas submits it, Ashok opens and independently approves the same plan, and Suhas opens it with the same migration revision and the eligible dry-run action. Obtain authorization before queuing one admission dry run. Record its results and verify zero persisted workload objects.
 
 ## Previous rollout checkpoint
 
