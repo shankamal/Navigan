@@ -1,5 +1,12 @@
 # Navigan current state
 
+## 14 December 2026 RetailFlow admission submission correction
+
+- PROD Prototype evidence from the earlier session confirms migrations 036 and 037, the target namespace and dry-run guard bootstrap, the scoped worker database login and EKS access entry, and a successful one-off private EKS dry-run diagnostic. A subsequent receipt showed one running worker with a heartbeat. The seven JWT validation routes and the scoped API activation were verified at release. Current dispatch and worker status require fresh readback.
+- Draft `VAL-eaea53a2132e4f38abc15046e71d7db4` sealed 17 inputs against export `EXP-1a9922b3e97042b49e7d1e70792ce48f`. Submission returned `VALIDATION_CONTEXT_CHANGED` with correlation ID `6c961310-5603-4500-9c8c-e5f095b223ae`. The 14 December SQL readback found the plan still in `DRAFT`, migration version 141 in both records, and a newer observation from the same connector. That readback does not establish the connector revision at the time of the failed submission. The draft and prior readiness attestation have expired.
+- The approved local candidate on `fix/validation-inventory-refresh` compares a newer and fresh observation from the same connector against the projected assessment, ignoring only observation timestamps and the revision. It preserves the original assessment and plan digests throughout submit, approve and execute. Changes to projected evidence, connector identity or executor registration still block the transition. The candidate is pending publication review and has not been deployed.
+- The lifecycle regression reproduces `VALIDATION_CONTEXT_CHANGED` on `20a4cd2` and passes with the candidate. The regression also verifies that changing target storage evidence blocks submission. The candidate passed 3,011 non-integration tests with the test region set to `ap-south-1`. The 27 PostgreSQL integration tests require a disposable database and were excluded from this run.
+
 ## 11 December 2026 managed validator bootstrap candidate
 
 - The PROD Prototype CodeBuild inspection `NaviganClusterInstaller:f80abe76-c563-41e5-b649-c7ac38cd7828` used the reviewed installer buildspec at GitHub main `8b50cc41c84e1d3c3cf8b63ba1b3e3df0ff01996`. The logged result was `INSPECTION_COMPLETED` for `dbs-sims-clus2`, `CLU-ab5d1625584e4c7197112c7c590698ae`, namespace `retailflow`. Namespace, admission policy, binding, and scoped RBAC were absent. This proves the installer identity and private API path. The ECS worker's own connectivity and authorization require separate evidence.
