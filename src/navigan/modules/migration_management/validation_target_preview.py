@@ -94,21 +94,28 @@ def registered_target(service, migration, context, *, refresh_target=False):
     if (previous_revision is None or previous_revision != live_revision
             or snapshot.get('observedAt') != live.get('observedAt')
             or snapshot.get('expiresAt') != live.get('expiresAt')):
-        require(refresh_target and assessed.get('evidenceLevel') == 'CONNECTOR_RUNTIME_INVENTORY'
+        require(assessed.get('evidenceLevel') == 'CONNECTOR_RUNTIME_INVENTORY'
                 and snapshot.get('coverageComplete') is False
                 and type(previous_revision) is int and type(live_revision) is int and live_revision > previous_revision
                 and _freshness(live.get('observedAt'), live.get('expiresAt')) == 'CURRENT',
                 'TARGET_REGISTERED_INVENTORY_CHANGED')
-        # Use this exact connector read for both rendering and the persisted
-        # assessment, so another heartbeat cannot mix revisions in one draft.
         candidate = service._build_target_snapshot(target['cluster_id'], target, live)
-        saved = service.repo.save_target_assessment(
-            migration['migration_id'], target['cluster_id'], candidate,
-        )['assessment']
-        require(saved.get('assessmentVersion') == context['assessmentVersion']
-                and saved.get('targetClusterId') == target['cluster_id'] and saved.get('snapshot') == candidate,
-                'TARGET_REGISTERED_INVENTORY_CHANGED')
-        context['targetInventoryDigest'] = digest(candidate)
+        if refresh_target:
+            # Use the same observation for rendering and the persisted assessment.
+            saved = service.repo.save_target_assessment(
+                migration['migration_id'], target['cluster_id'], candidate,
+            )['assessment']
+            require(saved.get('assessmentVersion') == context['assessmentVersion']
+                    and saved.get('targetClusterId') == target['cluster_id'] and saved.get('snapshot') == candidate,
+                    'TARGET_REGISTERED_INVENTORY_CHANGED')
+            context['targetInventoryDigest'] = digest(candidate)
+        else:
+            # Compare all projected evidence except refresh metadata and keep
+            # the original snapshot bound to the sealed plan.
+            refresh_fields = {'sourceRevision', 'observedAt', 'expiresAt', 'inventoryExpiresAt'}
+            saved_evidence = {key: value for key, value in snapshot.items() if key not in refresh_fields}
+            live_evidence = {key: value for key, value in candidate.items() if key not in refresh_fields}
+            require(digest(saved_evidence) == digest(live_evidence), 'TARGET_REGISTERED_INVENTORY_CHANGED')
     identity = {k:target[k] for k in ('cluster_id','cluster_name','customer_id','environment_id','environment_approved_version','platform')}
     identity['connectorId'] = live['connectorId']
     return identity

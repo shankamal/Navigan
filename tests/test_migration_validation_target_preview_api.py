@@ -150,6 +150,7 @@ def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(mon
         'target_cluster_id': context['targetClusterId'], 'customer_id': context['customerId'],
         'environment_id': context['environmentId'], 'environment_approved_version': 1,
         'adapter': 'EKS', 'revision': 1, 'executor_identity_digest': 'b' * 64,
+        'binding_digest': 'c' * 64,
         'allowed_namespaces': ['other' if registration_state == 'other_namespace' else 'apps'],
         'status': 'ENABLED', 'evidence_current': True,
     }
@@ -202,9 +203,62 @@ def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(mon
     assert all(tp.digest(documents[task.taskId]) == task.inputDigest for task in prepared.tasks)
     assert all('spec' in document and document not in result.values() for document in documents.values())
 
+    if registration_state == 'ready':
+        row = {
+            'plan_id': result['planId'], 'migration_id': result['migrationId'],
+            'context': result['context'], 'context_digest': result['contextDigest'],
+            'prepared_plan': prepared.model_dump(mode='json'), 'plan_digest': result['planDigest'],
+            'version': 1, 'status': 'DRAFT', 'created_by': 'maker',
+            'submitted_by': None, 'approved_by': None, 'approved_plan_digest': None,
+        }
+        service.repo.get_target_assessment.return_value = {
+            'assessment': {
+                'targetClusterId': target['cluster_id'], 'assessmentVersion': context['assessmentVersion'],
+                'evidenceLevel': 'CONNECTOR_RUNTIME_INVENTORY', 'snapshot': snapshot,
+            },
+        }
+        monkeypatch.setattr(vp, 'get_row', lambda *args, **kwargs: row)
+        monkeypatch.setattr(vp, 'current_context', lambda *args: deepcopy(context))
 
-@pytest.mark.parametrize('change', ['connector', 'expired', 'same_revision', 'older_revision', 'complete', 'strict'])
-def test_draft_refresh_rejects_untrusted_inventory_and_strict_recheck(monkeypatch, change):
+        def update(sql, params):
+            if sql.startswith('UPDATE ' + vp.TABLE):
+                row.update(status=params[0], version=row['version'] + 1, submitted_by=params[1],
+                           approved_by=params[2], approved_plan_digest=params[3])
+                return Mock(fetchone=lambda: row)
+            if 'lock_registered_validation_dispatch' in sql:
+                assert params == [row['plan_id'], registered['binding_digest']]
+                return Mock(fetchone=lambda: {'ready': True})
+            return insert(sql, params)
+
+        service.repo.db.execute.side_effect = update
+        live['sourceRevision'] += 1
+        live['resources'] = [{'kind': 'StorageClass', 'name': 'new-class'}]
+        with pytest.raises(ApiError) as error:
+            vp.change(service, row['migration_id'], row['plan_id'], 'submit',
+                      {'version': row['version'], 'planDigest': prepared.plan_digest()})
+        assert error.value.code == 'VALIDATION_CONTEXT_CHANGED'
+        assert row['status'] == 'DRAFT'
+        del live['resources']
+
+        for action, status, actor in (('submit', 'SUBMITTED', 'maker'), ('approve', 'APPROVED', 'reviewer'),
+                                      ('execute', 'QUEUED', 'maker')):
+            service.principal.user_id = service.access.user_id = actor
+            live['sourceRevision'] += 1
+            live['observedAt'] = datetime.now(timezone.utc).isoformat()
+            changed = vp.change(service, row['migration_id'], row['plan_id'], action,
+                                {'version': row['version'], 'planDigest': prepared.plan_digest()})
+            assert changed['status'] == status
+            assert changed['context']['targetInventoryDigest'] == expected_digest
+            assert changed['planDigest'] == prepared.plan_digest()
+        service.repo.save_target_assessment.assert_called_once_with(migration['migration_id'], target['cluster_id'], snapshot)
+        job_writes = [call.args[1] for call in service.repo.db.execute.call_args_list
+                      if call.args[0].startswith('INSERT INTO migration_management.validation_jobs')]
+        assert len(job_writes) == 1
+        assert job_writes[0][1:3] == [row['plan_id'], prepared.plan_digest()]
+
+
+@pytest.mark.parametrize('change', ['connector', 'expired', 'same_revision', 'older_revision', 'complete', 'storage', 'status'])
+def test_refresh_rejects_untrusted_or_materially_changed_inventory(monkeypatch, change):
     service, migration, context, _, _, _, _ = setup(monkeypatch, mock_registration=False)
     _, live, _ = target_inventory_fixture(monkeypatch, service, migration, context)
     if change == 'connector':
@@ -217,9 +271,13 @@ def test_draft_refresh_rejects_untrusted_inventory_and_strict_recheck(monkeypatc
         assessment = service.repo.get_target_assessment.return_value['assessment']
         assessment['snapshot']['coverageComplete'] = True
         context['targetInventoryDigest'] = tp.digest(assessment['snapshot'])
+    elif change == 'storage':
+        live['resources'] = [{'kind': 'StorageClass', 'name': 'another-class'}]
+    elif change == 'status':
+        live['status'] = 'READY'
 
     with pytest.raises(PreparationError, match='TARGET_REGISTERED_INVENTORY_CHANGED'):
-        tp.registered_target(service, migration, context, refresh_target=change != 'strict')
+        tp.registered_target(service, migration, context, refresh_target=change not in {'storage', 'status'})
     service.repo.save_target_assessment.assert_not_called()
 
 
