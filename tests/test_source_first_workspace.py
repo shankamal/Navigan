@@ -138,6 +138,15 @@ def test_target_selection_preserves_source_assessment_scope_and_draft(monkeypatc
     repo.require_planning_configuration.assert_called_with("MIG-db", 4, source, source_only=True)
 
 
+def test_reselecting_identical_target_keeps_approved_plan_version(monkeypatch):
+    monkeypatch.setenv("MIGRATION_SOURCE_FIRST_ENABLED", "true")
+    service, repo, source, _, body, _ = setup_target(monkeypatch)
+    source.update(migration_id="MIG-db", target_configuration=body["target"], target_platform="EKS")
+    result = service.update("MIG-db", body)
+    assert result["version"] == body["version"]
+    repo.save.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "change",
     [

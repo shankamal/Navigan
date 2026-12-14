@@ -64,6 +64,57 @@ def test_exact_plan_digest_required():
     assert vp.transition(row,'submit','maker',row['plan_digest'],NOW)=='SUBMITTED'
 
 
+@pytest.mark.parametrize("state, blocker", [
+    ("fresh", None),
+    ("historical", "VALIDATION_CONTEXT_CHANGED"),
+    ("expired_plan", "VALIDATION_PLAN_EXPIRED"),
+    ("stale_evidence", "VALIDATION_TARGET_STALE"),
+    ("reassessed", "VALIDATION_TARGET_EVIDENCE_CHANGED"),
+    ("worker_unavailable", "VALIDATION_EXECUTOR_UNAVAILABLE"),
+])
+def test_list_only_offers_dry_run_for_current_actionable_plan(monkeypatch, state, blocker):
+    monkeypatch.delenv("MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED", raising=False)
+    monkeypatch.setenv("MIGRATION_RUNTIME_VALIDATION_ENABLED", "true")
+    monkeypatch.setenv("MIGRATION_EKS_ADMISSION_ENABLED", "true")
+    monkeypatch.setenv("MIGRATION_EKS_ADMISSION_TARGET_ID", "CLU-test")
+    migration = {"version": 1, "target_configuration": {"clusterId": "CLU-test"}}
+    snapshot = {
+        "observedAt": (NOW - timedelta(minutes=1)).isoformat(),
+        "inventoryExpiresAt": (NOW + timedelta(minutes=5)).isoformat(),
+    }
+    row = prepared()
+    row.update(status="APPROVED", migration_id=MIG, version=3, context_digest=A,
+               submitted_by="maker", approved_by="reviewer", approved_plan_digest=row["plan_digest"],
+               context={"migrationVersion": 1, "targetClusterId": "CLU-test", "targetPlatform": "EKS",
+                        "targetInventoryDigest": vp.digest(snapshot), "assessmentVersion": 1,
+                        "targetMappingSelection": {}})
+    assessment = {"targetClusterId": "CLU-test", "assessmentVersion": 1, "snapshot": snapshot}
+    if state == "historical":
+        migration["version"] += 1
+    elif state == "expired_plan":
+        row["prepared_plan"]["validUntil"] = (NOW - timedelta(seconds=1)).isoformat()
+    elif state == "stale_evidence":
+        snapshot["inventoryExpiresAt"] = (NOW - timedelta(seconds=1)).isoformat()
+    elif state == "reassessed":
+        snapshot["storageClasses"] = ["other-class"]
+    elif state == "worker_unavailable":
+        monkeypatch.setenv("MIGRATION_EKS_ADMISSION_ENABLED", "false")
+
+    monkeypatch.setattr(vp, "authorize", lambda *args, **kwargs: migration)
+    service = Mock()
+    service.access.has.return_value = True
+    service.repo.get_target_assessment.return_value = {"assessment": assessment}
+    service.repo.db.execute.return_value.fetchall.return_value = [row]
+
+    result, = vp.retrieve(service, MIG)["items"]
+
+    assert result["admissionReadiness"]["blocker"] == blocker
+    assert result["admissionReadiness"]["planExpiresAt"] == row["prepared_plan"]["validUntil"]
+    assert result.get("admissionAction") == (None if blocker else "execute")
+    assert result["status"] == "APPROVED"
+    service.repo.get_target_assessment.assert_called_once_with(MIG)
+
+
 def test_registration_binding_preserves_existing_plan_digests():
     row = prepared()
     plan = ValidationPlan.model_validate_json(vp.json_text(row['prepared_plan']))

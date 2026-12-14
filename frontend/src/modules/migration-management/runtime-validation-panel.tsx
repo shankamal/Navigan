@@ -3,6 +3,13 @@
 import { useState } from "react";
 import { runtimeConfig } from "@/shared/config/runtime-config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CheckCircle2,
+  Clock3,
+  ClipboardCheck,
+  Play,
+  ShieldCheck,
+} from "lucide-react";
 import { z } from "zod";
 import {
   apiClient,
@@ -12,6 +19,7 @@ import {
 } from "@/shared/api/client";
 import styles from "./source-migration-workspace.module.css";
 import flow from "./migration-experience.module.css";
+import admission from "./migration-admission.module.css";
 
 const targetPreviewSchema = z.discriminatedUnion("status", [
   z.object({
@@ -70,6 +78,13 @@ const planSchema = z.object({
   executionReady: z.literal(false),
   planDigest: z.string().nullish(),
   admissionAction: z.enum(["submit", "approve", "execute"]).optional(),
+  admissionReadiness: z
+    .object({
+      planExpiresAt: z.string().nullable(),
+      targetEvidenceExpiresAt: z.string().nullable(),
+      blocker: z.string().nullable(),
+    })
+    .optional(),
   validationRun: z
     .object({
       status: z.string(),
@@ -183,6 +198,44 @@ const admissionActionLabels = {
   execute: "Run admission dry-run",
 };
 
+const admissionBlockers: Record<string, string> = {
+  VALIDATION_CONTEXT_CHANGED:
+    "The migration scope or target changed. Create a new draft for the saved scope.",
+  VALIDATION_TARGET_EVIDENCE_CHANGED:
+    "The saved assessment changed. Create a new draft against the current target evidence.",
+  VALIDATION_TARGET_STALE:
+    "Target evidence expired or is unavailable. Assess the target, then create a new draft.",
+  VALIDATION_PLAN_EXPIRED:
+    "The sealed plan expired. Create and submit a new draft.",
+  VALIDATION_EXECUTOR_EVIDENCE_STALE:
+    "The target validator readiness check or heartbeat expired. Verify the worker before continuing.",
+  VALIDATION_EXECUTOR_NOT_REGISTERED:
+    "No validator is registered for this target.",
+  VALIDATION_EXECUTOR_NOT_ENABLED:
+    "The registered target validator is not enabled.",
+  VALIDATION_EXECUTOR_UNAVAILABLE:
+    "An authorized target validator is unavailable. Check the target registration.",
+  VALIDATION_EXECUTOR_REGISTRATION_CHANGED:
+    "The target validator registration changed. Review the registration and create a new draft.",
+};
+
+function evidenceDeadline(value: string | null | undefined) {
+  if (!value) return "Unavailable";
+  const deadline = new Date(value);
+  if (Number.isNaN(deadline.getTime())) return "Unavailable";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(deadline);
+}
+
+const admissionResultStatuses = [
+  "QUEUED",
+  "COMPLETED",
+  "FAILED",
+  "CLEANUP_REQUIRED",
+];
+
 const schedulingMessages = {
   CANDIDATE_NODES_OBSERVED:
     "Observed nodes match the request floor, selectors and hard taints. Free capacity and actual placement remain unverified.",
@@ -271,6 +324,12 @@ export function RuntimeValidationPanel({
   sessionExport,
   assessmentReady,
   storageReviewPending,
+  canApprove = false,
+  migrationName,
+  targetName = targetId,
+  namespaces = [],
+  workloadCount,
+  claimCount,
 }: {
   migrationId: string;
   version: number;
@@ -279,6 +338,12 @@ export function RuntimeValidationPanel({
   actorKey: string;
   assessmentReady: boolean;
   storageReviewPending: number;
+  canApprove?: boolean;
+  migrationName?: string;
+  targetName?: string;
+  namespaces?: string[];
+  workloadCount?: number;
+  claimCount?: number;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
@@ -342,25 +407,57 @@ export function RuntimeValidationPanel({
   }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState<{
+    planId: string;
+    message: string;
+    correlationId?: string;
+  }>();
+  const architectReview = canApprove && !canEdit;
   const plans = useQuery({
     queryKey: key,
     enabled: enabled && !!actorKey,
     retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.items.some(
+        (plan) =>
+          plan.context.migrationVersion === version &&
+          plan.context.targetClusterId === targetId &&
+          ["SUBMITTED", "APPROVED", "QUEUED"].includes(plan.status),
+      )
+        ? 15_000
+        : false,
     queryFn: async () =>
       parseResponse(
         plansSchema,
         (await apiClient.get(`${base}/validation-plans`)).data,
       ),
   });
+  const currentPlan = plans.data?.items.find(
+    (plan) =>
+      plan.context.migrationVersion === version &&
+      plan.context.targetClusterId === targetId &&
+      !["CANCELLED", "CANCELED"].includes(plan.status),
+  );
+  const history =
+    plans.data?.items.filter((plan) => plan.planId !== currentPlan?.planId) ??
+    [];
+  const currentRunPlanId =
+    currentPlan && admissionResultStatuses.includes(currentPlan.status)
+      ? currentPlan.planId
+      : undefined;
+  const resultPlanId = reviewedPlanId || currentRunPlanId;
   const planDetail = useQuery({
-    queryKey: [...key, "run", reviewedPlanId],
-    enabled: enabled && !!actorKey && !!reviewedPlanId,
+    queryKey: [...key, "run", resultPlanId],
+    enabled: enabled && !!actorKey && !!resultPlanId,
+    refetchInterval:
+      currentPlan?.status === "QUEUED" && resultPlanId === currentRunPlanId
+        ? 5_000
+        : false,
     retry: false,
     queryFn: async () =>
       parseResponse(
         planSchema,
-        (await apiClient.get(`${base}/validation-plans/${reviewedPlanId}`))
-          .data,
+        (await apiClient.get(`${base}/validation-plans/${resultPlanId}`)).data,
       ),
   });
   const workspaces = useQuery({
@@ -498,13 +595,14 @@ export function RuntimeValidationPanel({
     if (
       !enabled ||
       busy ||
+      plan.planId !== currentPlan?.planId ||
       (action === "cancel"
         ? !canEdit || plan.status !== "DRAFT"
         : plan.admissionAction !== action || !plan.planDigest)
     )
       return;
     setBusy(true);
-    setError("");
+    setActionError(undefined);
     try {
       parseResponse(
         planSchema,
@@ -528,210 +626,387 @@ export function RuntimeValidationPanel({
           )
         ).data,
       );
+      if (action === "execute") setReviewedPlanId("");
       await cache.invalidateQueries({ queryKey: key });
     } catch (e) {
-      setError(normalizeApiError(e).message);
+      const failure = normalizeApiError(e);
+      setActionError({
+        planId: plan.planId,
+        message: admissionBlockers[failure.code] ?? failure.message,
+        correlationId: failure.correlationId,
+      });
+      await cache.invalidateQueries({ queryKey: key });
     } finally {
       setBusy(false);
     }
   }
-  const currentPlan = plans.data?.items.find(
-    (plan) =>
-      plan.context.migrationVersion === version &&
-      plan.context.targetClusterId === targetId &&
-      !["CANCELLED", "CANCELED"].includes(plan.status),
-  );
-  const history =
-    plans.data?.items.filter((plan) => plan.planId !== currentPlan?.planId) ??
-    [];
-  const renderPlan = (plan: z.infer<typeof planSchema>) => (
-    <div key={plan.planId}>
-      <p>
-        <strong>{plan.status.replaceAll("_", " ")}</strong> · {plan.planId}
-      </p>
-      {["QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"].includes(
-        plan.status,
-      ) && (
-        <button
-          type="button"
-          onClick={() => {
-            if (reviewedPlanId === plan.planId) {
-              void planDetail.refetch();
-            } else {
-              setReviewedPlanId(plan.planId);
-            }
-          }}
-        >
-          {reviewedPlanId === plan.planId
-            ? "Refresh target validation results"
-            : "View target validation results"}
-        </button>
-      )}
-      {reviewedPlanId === plan.planId && (
-        <section aria-label="Target validation results">
-          {planDetail.isFetching && <p>Loading validation results…</p>}
-          {planDetail.isError && (
-            <p role="alert">{normalizeApiError(planDetail.error).message}</p>
-          )}
-          {planDetail.isSuccess && (
-            <AdmissionResults run={planDetail.data.validationRun} />
-          )}
-        </section>
-      )}
-      {plan.context.migrationVersion !== version ||
-      plan.context.targetClusterId !== targetId ? (
-        <p>Previous scope or target — not current evidence.</p>
-      ) : (
-        <ul>
-          {plan.context.preparationBlockers.map((blocker) => (
-            <li key={blocker}>{blocker.replaceAll("_", " ").toLowerCase()}</li>
-          ))}
-        </ul>
-      )}
-      {plan.context.migrationVersion === version &&
-        plan.context.targetClusterId === targetId &&
-        plan.context.sourcePreparation &&
-        (() => {
-          const report = plan.context.sourcePreparation;
-          const coverage = report.coverage;
-          return (
-            <details open={plan.planId === currentPlan?.planId || undefined}>
-              <summary>
-                Source preparation snapshot · {coverage.admissionShapeVerified}{" "}
-                / {coverage.selectedResources} definitions verified
-              </summary>
-              <p>
-                Export {report.exportId}. Source coverage at draft creation; not
-                a live target readiness decision. Re-create a draft after
-                changes to source mappings or artifacts.
-              </p>
-              <p>
-                {coverage.targetPrerequisiteCount} target prerequisites require
-                separate review.
-              </p>
-              {report.targetPreview &&
-                (report.targetPreview.status ===
-                "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
-                  <p className={styles.warning}>
-                    Target preview blocked:{" "}
-                    {report.targetPreview.reason
-                      .replaceAll("_", " ")
-                      .toLowerCase()}
-                    . {previewNextActions[report.targetPreview.reason]}
+  function renderPlan(plan: z.infer<typeof planSchema>, current = false) {
+    const phase =
+      plan.status === "DRAFT"
+        ? 0
+        : plan.status === "SUBMITTED"
+          ? 1
+          : ["APPROVED", "QUEUED"].includes(plan.status)
+            ? 2
+            : 3;
+    const action = current ? plan.admissionAction : undefined;
+    const blocker =
+      plan.admissionReadiness?.blocker ??
+      plan.context.admissionPreparationBlocker;
+    const next =
+      {
+        DRAFT: architectReview
+          ? "Awaiting submission"
+          : "Prepare the admission plan",
+        SUBMITTED: "Awaiting independent approval",
+        APPROVED: architectReview
+          ? "Approved · Cloud Engineer handoff"
+          : "Approved · dry-run pending",
+        QUEUED: "Admission dry-run queued",
+        COMPLETED: "Admission dry-run completed",
+        FAILED: "Admission dry-run failed",
+        CLEANUP_REQUIRED: "Cleanup required",
+      }[plan.status] ?? "Admission plan";
+    const ActionIcon =
+      action === "execute"
+        ? Play
+        : action === "approve"
+          ? ClipboardCheck
+          : ShieldCheck;
+    const coverage = plan.context.sourcePreparation?.coverage;
+    const offlinePreview = plan.context.sourcePreparation?.targetPreview;
+    const preparationBlockers = plan.context.preparationBlockers.filter(
+      (item) =>
+        !plan.planDigest || item === "RESOURCE_TREATMENT_REVIEW_REQUIRED",
+    );
+    return (
+      <div
+        key={plan.planId}
+        className={current ? admission.plan : admission.historyEntry}
+      >
+        {current ? (
+          <>
+            <div className={admission.planHeader}>
+              <span className={admission.status} data-status={plan.status}>
+                {plan.status.replaceAll("_", " ")}
+              </span>
+              <code>{plan.planId}</code>
+            </div>
+            <div
+              className={admission.planColumns}
+              data-review={architectReview}
+            >
+              <div className={admission.scope}>
+                <h4>{architectReview ? "Submitted scope" : "Plan details"}</h4>
+                <dl>
+                  <div>
+                    <dt>Target cluster</dt>
+                    <dd>{targetName}</dd>
+                  </div>
+                  {namespaces.length > 0 && (
+                    <div>
+                      <dt>Namespaces</dt>
+                      <dd>{namespaces.join(", ")}</dd>
+                    </div>
+                  )}
+                  {workloadCount !== undefined && (
+                    <div>
+                      <dt>Workloads</dt>
+                      <dd>{workloadCount}</dd>
+                    </div>
+                  )}
+                  {claimCount !== undefined && (
+                    <div>
+                      <dt>Storage claims</dt>
+                      <dd>{claimCount}</dd>
+                    </div>
+                  )}
+                  {offlinePreview?.status ===
+                    "OFFLINE_TARGET_PACKAGE_SNAPSHOT" && (
+                    <div>
+                      <dt>Rendered definitions</dt>
+                      <dd>{offlinePreview.report.renderedResourceCount}</dd>
+                    </div>
+                  )}
+                </dl>
+                {architectReview && coverage && (
+                  <p className={admission.scopeNote}>
+                    Source evidence covers {coverage.admissionShapeVerified} of{" "}
+                    {coverage.selectedResources} selected definitions.
+                    {coverage.targetPrerequisiteCount > 0 &&
+                      ` Target prerequisites pending: ${coverage.targetPrerequisiteCount}.`}
                   </p>
-                ) : (
-                  <section>
-                    <h4>Offline target package snapshot</h4>
-                    <p>
-                      {report.targetPreview.report.renderedResourceCount}{" "}
-                      rendered definitions ·{" "}
-                      {report.targetPreview.report.controllerManagedClaimCount}{" "}
-                      controller-managed claims ·{" "}
-                      {report.targetPreview.report.publicationRequestCount}{" "}
-                      image publication requests.
-                    </p>
-                    {(report.targetPreview.report.controllerManagedClaims
-                      ?.length ?? 0) > 0 && (
-                      <>
-                        <p>
-                          These claims are represented by StatefulSet templates.
-                          Target storage still needs runtime verification.
-                        </p>
-                        <ul>
-                          {report.targetPreview.report.controllerManagedClaims?.map(
-                            (claim) => (
-                              <li key={`${claim.namespace}/${claim.name}`}>
-                                {claim.namespace}/{claim.name}
-                              </li>
-                            ),
-                          )}
-                        </ul>
-                      </>
+                )}
+              </div>
+              <div className={admission.actionCard}>
+                <p className={admission.nextLabel}>
+                  {architectReview ? "Approval decision" : "Next action"}
+                </p>
+                <h4>
+                  <ActionIcon size={18} aria-hidden="true" />
+                  {next}
+                </h4>
+                {plan.admissionReadiness && (
+                  <dl className={admission.deadlines}>
+                    <div>
+                      <dt>
+                        <Clock3 size={14} aria-hidden="true" /> Target evidence
+                        expires
+                      </dt>
+                      <dd>
+                        {evidenceDeadline(
+                          plan.admissionReadiness.targetEvidenceExpiresAt,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <Clock3 size={14} aria-hidden="true" /> Sealed plan
+                        expires
+                      </dt>
+                      <dd>
+                        {evidenceDeadline(
+                          plan.admissionReadiness.planExpiresAt,
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
+                {blocker && (
+                  <p className={admission.blocker}>
+                    {admissionBlockers[blocker] ??
+                      `Admission blocked: ${blocker.replaceAll("_", " ").toLowerCase()}.`}
+                  </p>
+                )}
+                {actionError?.planId === plan.planId && (
+                  <p className={admission.blocker} role="alert">
+                    {actionError.message}
+                    {actionError.correlationId && (
+                      <> Reference {actionError.correlationId}.</>
                     )}
-                    <p>
-                      Bound to the registered target at draft creation, not a
-                      live authenticated cluster session.
-                    </p>
-                    <ul>
-                      {Object.entries(
-                        report.targetPreview.report.targetResources.counts,
-                      ).map(([action, count]) => (
-                        <li key={action}>
-                          {action.replaceAll("_", " ").toLowerCase()}: {count}
-                        </li>
-                      ))}
-                    </ul>
-                    <ul>
-                      {report.targetPreview.report.blockers.map((code) => (
-                        <li key={code}>
-                          {code.replaceAll("_", " ").toLowerCase()}
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ))}
-              <ul>
-                {Object.entries(coverage.blockers).map(([code, count]) => (
-                  <li key={code}>
-                    {code.replaceAll("_", " ").toLowerCase()} ({count})
+                  </p>
+                )}
+                {(action || (canEdit && plan.status === "DRAFT")) && (
+                  <div className={admission.actions}>
+                    {action && !blocker && (
+                      <button
+                        className={flow.primary}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void changePlan(plan, action)}
+                      >
+                        {admissionActionLabels[action]}
+                      </button>
+                    )}
+                    {canEdit && plan.status === "DRAFT" && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void changePlan(plan, "cancel")}
+                      >
+                        Cancel draft
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            {!architectReview && (
+              <ol
+                className={admission.progress}
+                aria-label="Admission workflow"
+              >
+                {[
+                  "Prepare plan",
+                  "Independent approval",
+                  "Admission dry-run",
+                  "Results",
+                ].map((label, index) => (
+                  <li
+                    key={label}
+                    aria-current={phase === index ? "step" : undefined}
+                    data-complete={phase > index}
+                  >
+                    {phase > index && (
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                    )}
+                    {label}
                   </li>
                 ))}
-              </ul>
-              <ul>
-                {coverage.resourceFindings
-                  .filter((r) => r.blockers.length > 0)
-                  .map((r) => (
-                    <li
-                      key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
-                    >
-                      {r.kind} {r.namespace ? `${r.namespace}/` : ""}
-                      {r.name}:{" "}
-                      {r.blockers
-                        .map((b) => b.replaceAll("_", " ").toLowerCase())
-                        .join("; ")}
+              </ol>
+            )}
+          </>
+        ) : (
+          <>
+            <p>
+              <strong>{plan.status.replaceAll("_", " ")}</strong> ·{" "}
+              {plan.planId}
+            </p>
+            <p>Previous plan · retained for reference.</p>
+          </>
+        )}
+        {admissionResultStatuses.includes(plan.status) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (resultPlanId === plan.planId) {
+                void planDetail.refetch();
+              } else {
+                setReviewedPlanId(plan.planId);
+              }
+            }}
+          >
+            {resultPlanId === plan.planId
+              ? "Refresh target validation results"
+              : "View target validation results"}
+          </button>
+        )}
+        {resultPlanId === plan.planId && (
+          <section aria-label="Target validation results">
+            {planDetail.isFetching && <p>Loading validation results…</p>}
+            {planDetail.isError && (
+              <p role="alert">{normalizeApiError(planDetail.error).message}</p>
+            )}
+            {planDetail.isSuccess && (
+              <AdmissionResults run={planDetail.data.validationRun} />
+            )}
+          </section>
+        )}
+        {current && preparationBlockers.length > 0 && (
+          <ul className={admission.evidenceList}>
+            {preparationBlockers.map((blocker) => (
+              <li key={blocker}>
+                {blocker.replaceAll("_", " ").toLowerCase()}
+              </li>
+            ))}
+          </ul>
+        )}
+        {current &&
+          plan.context.sourcePreparation &&
+          (() => {
+            const report = plan.context.sourcePreparation;
+            const coverage = report.coverage;
+            return (
+              <details
+                className={admission.evidence}
+                open={architectReview || undefined}
+              >
+                <summary>
+                  {architectReview
+                    ? "Submitted evidence"
+                    : "Source preparation snapshot"}{" "}
+                  · {coverage.admissionShapeVerified} /{" "}
+                  {coverage.selectedResources} definitions verified
+                </summary>
+                <p>
+                  Export {report.exportId}. Source coverage at draft creation;
+                  not a live target readiness decision. Re-create a draft after
+                  changes to source mappings or artifacts.
+                </p>
+                <p>
+                  {coverage.targetPrerequisiteCount} target prerequisites
+                  require separate review.
+                </p>
+                {report.targetPreview &&
+                  (report.targetPreview.status ===
+                  "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
+                    <p className={styles.warning}>
+                      Target preview blocked:{" "}
+                      {report.targetPreview.reason
+                        .replaceAll("_", " ")
+                        .toLowerCase()}
+                      . {previewNextActions[report.targetPreview.reason]}
+                    </p>
+                  ) : (
+                    <section>
+                      <h4>Offline target package snapshot</h4>
+                      <p>
+                        {report.targetPreview.report.renderedResourceCount}{" "}
+                        rendered definitions ·{" "}
+                        {
+                          report.targetPreview.report
+                            .controllerManagedClaimCount
+                        }{" "}
+                        controller-managed claims ·{" "}
+                        {report.targetPreview.report.publicationRequestCount}{" "}
+                        image publication requests.
+                      </p>
+                      {(report.targetPreview.report.controllerManagedClaims
+                        ?.length ?? 0) > 0 && (
+                        <>
+                          <p>
+                            These claims are represented by StatefulSet
+                            templates. Target storage still needs runtime
+                            verification.
+                          </p>
+                          <ul>
+                            {report.targetPreview.report.controllerManagedClaims?.map(
+                              (claim) => (
+                                <li key={`${claim.namespace}/${claim.name}`}>
+                                  {claim.namespace}/{claim.name}
+                                </li>
+                              ),
+                            )}
+                          </ul>
+                        </>
+                      )}
+                      <p>
+                        Bound to the registered target at draft creation, not a
+                        live authenticated cluster session.
+                      </p>
+                      <ul>
+                        {Object.entries(
+                          report.targetPreview.report.targetResources.counts,
+                        ).map(([action, count]) => (
+                          <li key={action}>
+                            {action.replaceAll("_", " ").toLowerCase()}: {count}
+                          </li>
+                        ))}
+                      </ul>
+                      <ul>
+                        {report.targetPreview.report.blockers.map((code) => (
+                          <li key={code}>
+                            {code.replaceAll("_", " ").toLowerCase()}
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                <ul>
+                  {Object.entries(coverage.blockers).map(([code, count]) => (
+                    <li key={code}>
+                      {code.replaceAll("_", " ").toLowerCase()} ({count})
                     </li>
                   ))}
-              </ul>
-            </details>
-          );
-        })()}
-      {canEdit && plan.status === "DRAFT" && (
-        <button disabled={busy} onClick={() => void changePlan(plan, "cancel")}>
-          Cancel draft
-        </button>
-      )}
-      {plan.context.admissionPreparationBlocker && (
-        <p>
-          Admission preparation blocked:{" "}
-          {plan.context.admissionPreparationBlocker
-            .replaceAll("_", " ")
-            .toLowerCase()}
-          .
-        </p>
-      )}
-      {plan.admissionAction && (
-        <button
-          disabled={busy}
-          onClick={() =>
-            plan.admissionAction && void changePlan(plan, plan.admissionAction)
-          }
-        >
-          {admissionActionLabels[plan.admissionAction]}
-        </button>
-      )}
-    </div>
-  );
+                </ul>
+                <ul>
+                  {coverage.resourceFindings
+                    .filter((r) => r.blockers.length > 0)
+                    .map((r) => (
+                      <li
+                        key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
+                      >
+                        {r.kind} {r.namespace ? `${r.namespace}/` : ""}
+                        {r.name}:{" "}
+                        {r.blockers
+                          .map((b) => b.replaceAll("_", " ").toLowerCase())
+                          .join("; ")}
+                      </li>
+                    ))}
+                </ul>
+              </details>
+            );
+          })()}
+      </div>
+    );
+  }
 
   return (
     <section
       className={styles.compatibility}
       aria-label="Target deployment preparation"
     >
-      <h3>Target deployment preparation</h3>
-      <p>
-        Read-only assessment does not establish admission, storage, scheduling,
-        identity, registry or network readiness.
-      </p>
+      <h3>{migrationName ?? "Target deployment preparation"}</h3>
       {!enabled ? (
         <p className={styles.warning}>
           Target deployment preparation is not enabled. Existing compatibility
@@ -739,10 +1014,44 @@ export function RuntimeValidationPanel({
         </p>
       ) : (
         <>
-          <p className={styles.warning}>
-            Draft preparation only. Trusted target rendering and an authorized
-            executor are required before submission or execution.
-          </p>
+          {plans.isPending && <p role="status">Loading validation plans…</p>}
+          {plans.isError && (
+            <p role="alert">
+              {normalizeApiError(plans.error).message}{" "}
+              <button type="button" onClick={() => void plans.refetch()}>
+                Retry
+              </button>
+            </p>
+          )}
+          {actionError && actionError.planId !== currentPlan?.planId && (
+            <p className={admission.blocker} role="alert">
+              {actionError.message}
+              {actionError.correlationId && (
+                <> Reference {actionError.correlationId}.</>
+              )}
+            </p>
+          )}
+          {currentPlan ? (
+            <section
+              className={admission.current}
+              aria-label="Current validation result"
+            >
+              <h4>
+                {architectReview
+                  ? "Admission plan review"
+                  : "Current validation result"}
+              </h4>
+              {renderPlan(currentPlan, true)}
+            </section>
+          ) : (
+            plans.isSuccess && (
+              <p role="status">
+                {architectReview
+                  ? "No current admission plan is available for review."
+                  : "No current admission plan. Assess the saved target to prepare a draft."}
+              </p>
+            )
+          )}
           {canEdit && assessmentReady && (
             <div className={styles.targetGuide}>
               <ol aria-label="Target assessment steps">
@@ -1162,24 +1471,10 @@ export function RuntimeValidationPanel({
             </p>
           )}
           {error && <p role="alert">{error}</p>}
-          {plans.isPending && <p role="status">Loading validation plans…</p>}
-          {plans.isError && (
-            <p role="alert">
-              {normalizeApiError(plans.error).message}{" "}
-              <button onClick={() => void plans.refetch()}>Retry</button>
-            </p>
-          )}
-          {plans.data?.items.length === 0 && <p>No validation drafts yet.</p>}
-          {currentPlan && (
-            <section aria-label="Current validation result">
-              <h4>Current validation result</h4>
-              {renderPlan(currentPlan)}
-            </section>
-          )}
           {history.length > 0 && (
-            <details>
+            <details className={admission.history}>
               <summary>Validation history ({history.length})</summary>
-              {history.map(renderPlan)}
+              {history.map((plan) => renderPlan(plan))}
             </details>
           )}
         </>

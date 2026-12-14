@@ -1154,6 +1154,8 @@ class Service:
                 or registered["status"] != "ACTIVE"
                 or (registered.get("workflow") or {}).get("ownershipStatus") == "ARCHIVED"):
             raise ApiError(409, "TARGET_IDENTITY_MISMATCH", "Choose an active Navigan-managed cluster in this customer's approved environment.")
+        if target == current.get("target_configuration") and target["platform"] == current["target_platform"]:
+            return serialize(current)
         row = copy.deepcopy(current)
         previous_target = (current.get("target_configuration") or {}).get("clusterId")
         if previous_target != target["clusterId"] and draft.get("storageMappings"):

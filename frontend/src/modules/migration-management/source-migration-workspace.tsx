@@ -926,6 +926,45 @@ export function SourceMigrationWorkspace({
           {targets.data?.length === 0 && (
             <p>No active EKS targets are registered for this customer.</p>
           )}
+          {savedScope &&
+            !dirty &&
+            targetId &&
+            targetId === migration.targetConfiguration?.clusterId &&
+            identity && (
+              <RuntimeValidationPanel
+                key={JSON.stringify([exportScope, targetId, saved?.resources])}
+                actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
+                migrationId={migration.migrationId}
+                version={migration.version}
+                targetId={targetId}
+                canEdit={canEdit}
+                canApprove={hasPermission(identity, "migration.approve")}
+                migrationName={migration.name}
+                targetName={String(
+                  migration.targetConfiguration.clusterName ?? targetId,
+                )}
+                namespaces={scope.namespaces}
+                workloadCount={scope.workloads.length}
+                claimCount={pvcs.length}
+                assessmentReady={Boolean(currentCompatibility)}
+                storageReviewPending={
+                  mappableClaims.filter(
+                    (claim) =>
+                      !savedMappings.some(
+                        (mapping) =>
+                          mapping.namespace === claim.namespace &&
+                          mapping.sourceClaim === claim.name &&
+                          mapping.status === "REVIEWED",
+                      ),
+                  ).length
+                }
+                sessionExport={
+                  sessionExport?.scope === exportScope
+                    ? sessionExport
+                    : undefined
+                }
+              />
+            )}
           {targetId && mappableClaims.length > 0 && (
             <>
               <fieldset
@@ -1093,37 +1132,6 @@ export function SourceMigrationWorkspace({
               </div>
             </div>
           )}
-          {savedScope &&
-            !dirty &&
-            targetId &&
-            targetId === migration.targetConfiguration?.clusterId &&
-            identity && (
-              <RuntimeValidationPanel
-                key={JSON.stringify([exportScope, targetId, saved?.resources])}
-                actorKey={`${identity.subject}:${identity.authorizationRevision ?? 0}`}
-                migrationId={migration.migrationId}
-                version={migration.version}
-                targetId={targetId}
-                canEdit={canEdit}
-                assessmentReady={Boolean(currentCompatibility)}
-                storageReviewPending={
-                  mappableClaims.filter(
-                    (claim) =>
-                      !savedMappings.some(
-                        (mapping) =>
-                          mapping.namespace === claim.namespace &&
-                          mapping.sourceClaim === claim.name &&
-                          mapping.status === "REVIEWED",
-                      ),
-                  ).length
-                }
-                sessionExport={
-                  sessionExport?.scope === exportScope
-                    ? sessionExport
-                    : undefined
-                }
-              />
-            )}
           <MigrationActions
             back={
               <button onClick={() => setStep(3)}>

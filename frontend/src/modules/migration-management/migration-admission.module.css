@@ -1,0 +1,187 @@
+.current,
+.plan {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.current > h4 {
+  margin: 0;
+  color: #172a38;
+  font-size: 15px;
+}
+.planHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.planHeader code {
+  color: #33485a;
+  overflow-wrap: anywhere;
+}
+.status {
+  border-radius: 20px;
+  padding: 4px 11px;
+  background: #ebf0f4;
+  color: #314657;
+  font-size: 12px;
+  font-weight: 700;
+}
+.status[data-status="APPROVED"],
+.status[data-status="COMPLETED"] {
+  background: #dceee0;
+  color: #215030;
+}
+.status[data-status="SUBMITTED"],
+.status[data-status="QUEUED"] {
+  background: #e1ecf9;
+  color: #24486d;
+}
+.status[data-status="FAILED"],
+.status[data-status="CLEANUP_REQUIRED"] {
+  background: #ffeddf;
+  color: #773a14;
+}
+.planColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 14px;
+}
+.planColumns[data-review="true"] {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+}
+.scope,
+.actionCard,
+.evidence,
+.history {
+  border: 1px solid #d9e3eb;
+  border-radius: 10px;
+  padding: 13px 16px;
+  background: #fff;
+  min-width: 0;
+}
+.scope {
+  background: #f7f9fb;
+}
+.actionCard {
+  display: grid;
+  gap: 9px;
+  background: #f3f8f3;
+  border-color: #c7ddc9;
+}
+.planColumns[data-review="true"] .actionCard {
+  background: #f1f6fc;
+  border-color: #cedeed;
+}
+.scope h4,
+.actionCard h4 {
+  margin: 0;
+  color: #142b39;
+  font-size: 16px;
+}
+.actionCard h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.actionCard .nextLabel {
+  color: #40576a;
+  font-size: 12px;
+  font-weight: 700;
+}
+.scope dl,
+.deadlines {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.scope dl {
+  margin-top: 9px;
+}
+.scope .scopeNote {
+  margin-top: 10px;
+  border-top: 1px solid #d9e3eb;
+  padding-top: 8px;
+}
+.scope dl > div,
+.deadlines > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.scope dd,
+.deadlines dd {
+  margin: 0;
+  color: #172a38;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.deadlines dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #40576a;
+}
+.deadlines {
+  font-size: 12px;
+}
+.blocker {
+  background: #fff3dc;
+  color: #674112 !important;
+  border: 1px solid #ebd1a3;
+  border-radius: 7px;
+  padding: 9px 11px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.progress {
+  display: flex;
+  list-style: none;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 0;
+  margin: 0;
+  color: #43596a;
+  font-size: 12px;
+}
+.progress li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.progress li[data-complete="true"],
+.progress li[aria-current="step"] {
+  color: #255631;
+}
+.progress li[aria-current="step"] {
+  font-weight: 750;
+}
+.evidence summary,
+.history summary {
+  color: #1f4258;
+  font-weight: 700;
+  cursor: pointer;
+}
+.evidence > :not(summary) {
+  margin-block: 9px 0;
+}
+.historyEntry {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid #d9e3eb;
+}
+.evidenceList {
+  margin-block: 0;
+}
+@media (max-width: 760px) {
+  .planColumns,
+  .planColumns[data-review="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

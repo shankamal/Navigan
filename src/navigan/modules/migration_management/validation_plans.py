@@ -288,6 +288,46 @@ def public(row, access=None, registration=None):
     return result
 
 
+def review_admission(row, response, migration, assessment, registration, registration_blocker):
+    """Describe live prerequisites without reading artifacts or changing a plan."""
+    if row['status'] not in {'DRAFT', 'SUBMITTED', 'APPROVED'}:
+        return response
+    context = row['context']
+    prepared = row.get('prepared_plan') or {}
+    if not prepared:
+        return response
+
+    snapshot = assessment.get('snapshot') or {}
+    assessment_expiry = snapshot.get('inventoryExpiresAt') or snapshot.get('expiresAt')
+    same_evidence = bool(snapshot) and digest(snapshot) == context.get('targetInventoryDigest')
+    plan_expiry = prepared.get('validUntil')
+    target_id = (migration.get('target_configuration') or {}).get('clusterId')
+    blocker = None
+    if context.get('migrationVersion') != migration['version'] or context.get('targetClusterId') != target_id:
+        blocker = 'VALIDATION_CONTEXT_CHANGED'
+    elif _freshness(prepared.get('createdAt'), plan_expiry) != 'CURRENT':
+        blocker = 'VALIDATION_PLAN_EXPIRED'
+    elif (assessment.get('targetClusterId') != target_id
+          or assessment.get('assessmentVersion') != context.get('assessmentVersion')
+          or _freshness(snapshot.get('observedAt'), assessment_expiry) != 'CURRENT'):
+        blocker = 'VALIDATION_TARGET_STALE'
+    elif not same_evidence:
+        blocker = 'VALIDATION_TARGET_EVIDENCE_CHANGED'
+    elif not admission_target(context, registration):
+        blocker = registration_blocker or 'VALIDATION_EXECUTOR_UNAVAILABLE'
+    elif row['status'] == 'APPROVED' and registry_enabled() and not registration.get('binding_digest'):
+        blocker = 'VALIDATION_EXECUTOR_UNAVAILABLE'
+
+    response['admissionReadiness'] = {
+        'planExpiresAt': plan_expiry,
+        'targetEvidenceExpiresAt': assessment_expiry if same_evidence else None,
+        'blocker': blocker,
+    }
+    if blocker:
+        response.pop('admissionAction', None)
+    return response
+
+
 def get_row(db, identifier, plan_id, lock=False):
     row = db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s AND plan_id=%s'
                      + (' FOR UPDATE' if lock else ''), [identifier,plan_id]).fetchone()
@@ -355,10 +395,22 @@ def create(service, identifier, body):
 
 def retrieve(service,identifier,plan_id=None):
     migration = authorize(service,identifier,'get' if plan_id else 'list')
-    registration, _ = current_executor_registration(service, migration)
+    registration, registration_blocker = current_executor_registration(service, migration)
+
+    def with_readiness(rows):
+        assessment = {}
+        if any(row.get('prepared_plan') and row['status'] in {'DRAFT', 'SUBMITTED', 'APPROVED'}
+               for row in rows):
+            assessment = service.repo.get_target_assessment(identifier).get('assessment') or {}
+        return [
+            review_admission(row, public(row, service.access, registration), migration,
+                             assessment, registration, registration_blocker)
+            for row in rows
+        ]
+
     if plan_id:
         row = get_row(service.repo.db, identifier, plan_id)
-        response = public(row, service.access, registration)
+        response, = with_readiness([row])
         if (
             os.environ.get("MIGRATION_RUNTIME_VALIDATION_ENABLED") == "true"
             and row["status"] in {"QUEUED", "COMPLETED", "FAILED", "CLEANUP_REQUIRED"}
@@ -384,7 +436,7 @@ def retrieve(service,identifier,plan_id=None):
                 response["validationRun"] = run
         return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
-    return {'migrationId':identifier,'items':[public(r, service.access, registration) for r in rows]}
+    return {'migrationId':identifier,'items':with_readiness(rows)}
 
 
 def require_prepared(row, supplied_digest, now=None):

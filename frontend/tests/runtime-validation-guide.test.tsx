@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeValidationPanel } from "@/modules/migration-management/runtime-validation-panel";
-import { apiClient } from "@/shared/api/client";
+import { apiClient, ApiError } from "@/shared/api/client";
 
 vi.mock("@/shared/config/runtime-config", () => ({
   runtimeConfig: () => ({ migrationTargetPreparation: true }),
@@ -167,3 +167,97 @@ it("loads the saved export, preselects an authorized image destination and submi
     screen.getByText("Validation history (1)").parentElement,
   ).not.toHaveAttribute("open");
 });
+
+it.each([
+  {
+    name: "engineer",
+    canEdit: true,
+    status: "APPROVED",
+    action: "execute",
+    label: "Run admission dry-run",
+  },
+  {
+    name: "architect",
+    canEdit: false,
+    status: "SUBMITTED",
+    action: "approve",
+    label: "Approve admission plan",
+  },
+])(
+  "shows only the current $name action and explains a rejected transition",
+  async ({ canEdit, status, action, label }) => {
+    const current = {
+      ...plan,
+      status,
+      admissionAction: action,
+      planDigest: "digest",
+      admissionReadiness: {
+        blocker: null,
+        targetEvidenceExpiresAt: "2026-12-14T07:55:00Z",
+        planExpiresAt: "2026-12-14T08:15:00Z",
+      },
+    };
+    vi.spyOn(apiClient, "get").mockImplementation(async (path) => ({
+      data: path.endsWith("/artifact-workspaces")
+        ? { workspaces: [] }
+        : {
+            migrationId: "MIG-demo",
+            items: [
+              current,
+              {
+                ...current,
+                planId: "VAL-old",
+                status: "APPROVED",
+                admissionAction: "execute",
+                context: { ...plan.context, migrationVersion: 6 },
+              },
+            ],
+          },
+    }));
+    const post = vi
+      .spyOn(apiClient, "post")
+      .mockRejectedValue(
+        new ApiError(
+          "Collect fresh target-bound assessment evidence first.",
+          409,
+          "VALIDATION_TARGET_STALE",
+          "request-1",
+        ),
+      );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RuntimeValidationPanel
+          actorKey={canEdit ? "operator" : "reviewer"}
+          migrationId="MIG-demo"
+          version={7}
+          targetId="target"
+          canEdit={canEdit}
+          canApprove={!canEdit}
+          assessmentReady
+          storageReviewPending={0}
+        />
+      </QueryClientProvider>,
+    );
+
+    const section = await screen.findByRole("region", {
+      name: "Current validation result",
+    });
+    expect(within(section).getByText("Target evidence expires")).toBeVisible();
+    expect(within(section).getByText("Sealed plan expires")).toBeVisible();
+    fireEvent.click(screen.getByText("Validation history (1)"));
+    const history = screen.getByText("Validation history (1)").parentElement!;
+    expect(within(history).getByText(/VAL-old/)).toBeVisible();
+    expect(
+      within(history).queryByRole("button", { name: "Run admission dry-run" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(section).getByRole("button", { name: label }));
+    expect(await within(section).findByRole("alert")).toHaveTextContent(
+      "Reference request-1.",
+    );
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][0]).toBe(
+      `/migrations/MIG-demo/validation-plans/VAL-current/${action}`,
+    );
+  },
+);
