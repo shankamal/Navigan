@@ -97,6 +97,23 @@ def test_planning_persists_without_changing_assessment_scope_or_approval(strateg
     assert repo.saved[-1] == ("MIGRATION_PLANNING_UPDATED", "corr-plan", False)
 
 
+def test_unchanged_planning_save_keeps_version_and_skips_audit():
+    repo, service, identifier, body = setup_planning()
+    saved = service.update(identifier, body)
+    writes = list(repo.saved)
+
+    repeated = {
+        **body, "version": saved["version"], "changeReason": "Continue to files",
+    }
+    assert service.update(identifier, repeated) == saved
+    assert repo.saved == writes
+
+    repeated["planningDraft"]["resources"][0]["treatment"] = "RECREATE"
+    changed = service.update(identifier, repeated)
+    assert changed["version"] == saved["version"] + 1
+    assert len(repo.saved) == len(writes) + 1
+
+
 @pytest.mark.parametrize(
     "edit,code",
     [

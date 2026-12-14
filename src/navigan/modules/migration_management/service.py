@@ -1245,6 +1245,8 @@ class Service:
             if item["findingIndex"] >= len(assessment["findings"]):
                 raise ApiError(400, "FINDING_NOT_FOUND", "Select a finding from this assessment.")
         self._review_storage_mappings(identifier, current, draft, inventory)
+        if draft == current.get("planning_draft"):
+            return serialize(current)
         row = copy.deepcopy(current)
         row["planning_draft"] = draft
         row["version"] += 1
