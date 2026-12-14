@@ -1,5 +1,12 @@
 # Navigan current state
 
+## 14 December 2026 frontend rollout recovery
+
+- PR #66 merged at `70cdf6ef0edaf740ccbb2a6a88ba4d0dce95c246`. The PROD Prototype Migration API deployment verified Lambda revision `e8b1f290-7046-486e-bb1c-8c961dada55a`, checksum `NSxtu5OznhhUG/62srfNRG2gs92jeBH692CRXXnczwc=`, unchanged configuration, and seven validation routes. The receipt is in the private operator release record under `/var/tmp/navigan-pr66-release.Q0EJ2INZ`.
+- Frontend ECS rolled candidate `:97` back to `:96`, which was verified at steady state with one running task. Candidate task `f4741a08c5564972b332ed3a28ef2de5` exited with code 1. CloudWatch reported `EACCES` scanning `/app/public/downloads`. Local reproduction using the same data-filtered source archive and `umask 077` yielded mode `0700` on the directory. The image runs as `nonroot` by default, while the frontend ECS task template specifies UID `1000`. The successful pre-release fixture check did not use the ECS runtime user.
+- The local recovery normalizes only the image's public asset access. Candidate preparation now uses the current service task's configured user for the image smoke test, and CI builds from a private archive and verifies startup and a public download as UID `1000`. No ECS service or API changes were made. The replacement image build, frontend deployment, and live RetailFlow dry run remain pending.
+- Local verification reproduced the archive permissions and checked readability after normalization while the outer release directory remained private. All 3,019 backend non-integration tests passed. The 27 PostgreSQL integration tests were excluded locally, and the real container startup check remains for CI because no local Docker daemon was available.
+
 ## 14 December 2026 Target & compatibility role views
 
 - The approved scope is concept D for the Cloud Engineer and concept C for the Platform Architect on **Target & compatibility**. Both roles share the existing plans and approval APIs. My Work and the other migration steps retain their entry points. The new views surface the current plan, scoped evidence, separate evidence and plan deadlines, the next authorized action and error feedback beside the action. Historical entries remain available for review.
