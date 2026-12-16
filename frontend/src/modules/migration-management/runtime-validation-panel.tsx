@@ -817,7 +817,9 @@ export function RuntimeValidationPanel({
             <p>
               Staging deadline: {new Date(stage.expiresAt).toLocaleString()}
             </p>
-            <p>Confirmed creates: {created} / {stage.expectedResources}</p>
+            <p>
+              Confirmed creates: {created} / {stage.expectedResources}
+            </p>
             {current && stage.nextAction === "approve" && (
               <button
                 type="button"
