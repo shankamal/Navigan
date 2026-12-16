@@ -23,13 +23,17 @@ from .validation_registrations import (
 from .validation_results import read_job_evidence
 from .staging_readiness import admission_current, build_scope, pending_report
 from .staging_preflight import validate_report
+from .staging_execution import ordered_tasks, stage_preflight
 from .validation_target_preview import TargetPreviewSelection, build_package
 
 
 PRIVILEGES = {
     'create': 'migration.edit', 'submit': 'migration.submit',
     'approve': 'migration.approve', 'execute': 'migration.edit',
-    'cancel': 'migration.edit', 'staging-preflight': 'migration.edit', 'list': 'migration.view', 'get': 'migration.view',
+    'cancel': 'migration.edit', 'staging-preflight': 'migration.edit',
+    'staging-submit': 'migration.submit', 'staging-approve': 'migration.approve',
+    'staging-execute': 'migration.edit', 'staging-cancel': 'migration.edit',
+    'list': 'migration.view', 'get': 'migration.view',
 }
 
 
@@ -63,6 +67,10 @@ def staging_preflight_enabled():
     return admission_enabled() and registry_enabled() and os.environ.get('MIGRATION_STAGING_PREFLIGHT_ENABLED') == 'true'
 
 
+def staging_execution_enabled():
+    return staging_preflight_enabled() and os.environ.get('MIGRATION_STAGING_EXECUTION_ENABLED') == 'true'
+
+
 def admission_target(context, registration=None):
     if not admission_enabled():
         return False
@@ -82,6 +90,8 @@ def current_executor_registration(service, migration):
 def authorize(service, identifier, action, *, lock=False):
     service.require_source_first()
     if action == 'staging-preflight' and not staging_preflight_enabled():
+        raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
+    if action in {'staging-submit', 'staging-approve', 'staging-execute', 'staging-cancel'} and not staging_execution_enabled():
         raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
     preparation = os.environ.get('MIGRATION_TARGET_PREPARATION_ENABLED') == 'true'
     runtime = os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
@@ -471,6 +481,16 @@ def retrieve(service,identifier,plan_id=None):
                     except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
                         response["stagingReadiness"] = {"status": "BLOCKED", "executionReady": False,
                                                        "blockers": ["STAGING_SCOPE_REVIEW_REQUIRED"]}
+        if row["status"] == "COMPLETED" and row["context"].get("sourcePreparation"):
+            response["stagingPreflightAvailable"] = staging_preflight_enabled()
+            response["stagingExecutionAvailable"] = staging_execution_enabled()
+            if staging_execution_enabled():
+                response["stagingExecution"] = read_stage(service, identifier, plan_id)
+                response["stagingCanSubmit"] = (
+                    service.access.has(PRIVILEGES["staging-submit"])
+                    and response["stagingExecution"] is None
+                    and (response.get("stagingPreflight") or {}).get("status") == "COMPLETED"
+                )
         return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
     return {'migrationId':identifier,'items':with_readiness(rows)}
@@ -512,6 +532,70 @@ def request_staging_preflight(service, identifier, plan_id, body):
     audit(service, identifier, 'staging_preflight', row)
     return {"migrationId": identifier, "planId": plan_id, "jobId": queued["job_id"],
             "status": "ACCEPTED", "executionReady": False}
+
+
+def read_stage(service, identifier, plan_id):
+    stored = service.repo.db.execute(
+        "SELECT migration_management.read_staging_execution(%s,%s) AS stage",
+        [identifier, plan_id],
+    ).fetchone()
+    stage = stored["stage"] if stored else None
+    if stage:
+        action = {"SUBMITTED": "approve", "APPROVED": "execute"}.get(stage["status"])
+        if (action and service.access.has(PRIVILEGES["staging-" + action])
+                and service.principal.user_id != stage["submittedBy" if action == "approve" else "approvedBy"]):
+            stage["nextAction"] = action
+        stage["canCancel"] = (stage["status"] in {"SUBMITTED", "APPROVED", "QUEUED", "STALE"}
+                              and service.access.has(PRIVILEGES["staging-cancel"]))
+    return stage
+
+
+def request_staging_execution(service, identifier, plan_id, action, body):
+    migration = authorize(service, identifier, "staging-" + action, lock=True)
+    db = service.repo.db
+    row = get_row(db, identifier, plan_id, lock=True)
+    actor = service.principal.user_id
+    if row["status"] != "COMPLETED" or row["approved_plan_digest"] != row["plan_digest"]:
+        fail("STAGING_ADMISSION_REQUIRED", "Complete admission on the exact approved plan first.")
+    if action == "submit":
+        if row["version"] != body["version"] or row["plan_digest"] != body.get("planDigest"):
+            fail("CONCURRENT_UPDATE", "Reload the completed admission plan.")
+        current = current_context(service, migration, row["context"]["workspaceId"])
+        if any(current.get(field) != row["context"].get(field) for field in (
+                "migrationVersion", "scopeDigest", "targetInventoryDigest", "targetConfigurationDigest",
+                "sourceInventoryDigest", "workspaceArtifactDigest")):
+            fail("STAGING_CONTEXT_CHANGED", "Prepare and approve a current admission plan.")
+        try:
+            scope = completed_staging_scope(db, row, migration)
+            run = read_job_evidence(db, identifier, plan_id, row["approved_plan_digest"])
+            stored = db.execute("SELECT migration_management.read_staging_preflight(%s,%s,%s) AS preflight",
+                                [identifier, plan_id, row["plan_digest"]]).fetchone()
+            preflight = stored["preflight"] if stored else None
+            if not preflight or preflight["status"] != "COMPLETED":
+                fail("STAGING_PREFLIGHT_REQUIRED", "Complete a current staging preflight first.")
+            stage_preflight(scope, run, preflight["report"], now=datetime.now(timezone.utc))
+            by_digest = {digest(doc): doc for doc in scope["documents"]}
+            ordered_tasks(scope, {task.taskId: by_digest[task.inputDigest] for task in scope["plan"].tasks})
+        except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
+            fail("STAGING_PREFLIGHT_BLOCKED", "Resolve the current sealed staging prerequisites first.")
+        result = db.execute("SELECT migration_management.submit_staging_execution(%s,%s,%s,%s,%s) AS stage_id",
+                            [identifier, plan_id, row["plan_digest"], preflight["jobId"], actor]).fetchone()
+        if not result or not result["stage_id"]:
+            fail("STAGING_WRITER_NOT_READY", "Verify the separate writer attestation, evidence and active staging operation.")
+    else:
+        result = db.execute("SELECT migration_management.change_staging_execution(%s,%s,%s,%s,%s,%s) AS done",
+                            [identifier, plan_id, body["version"], body.get("planDigest"), actor, action]).fetchone()
+        if not result or not result["done"]:
+            fail("STAGING_TRANSITION_REJECTED", "Reload the stage; current evidence and independent approval are required.")
+    stage = read_stage(service, identifier, plan_id)
+    db.execute(
+        'INSERT INTO migration_management.migration_audit_log '
+        '(migration_id,action,performed_by,correlation_id,new_value) VALUES (%s,%s,%s,%s,%s::jsonb)',
+        [identifier, "STAGING_" + action.upper(), actor, service.correlation,
+         json_text({**{k: stage[k] for k in ("stageId", "stageDigest", "version", "status")},
+                    "reason": body["reason"]})],
+    )
+    return stage
 
 
 def require_prepared(row, supplied_digest, now=None):

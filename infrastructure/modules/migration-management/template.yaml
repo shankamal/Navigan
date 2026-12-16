@@ -17,6 +17,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  DevMigrationStagingExecutionEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   GitHubAppId: {Type: String, Default: ''}
   GitHubAppPrivateKeySecretArn: {Type: String, Default: ''}
   GitHubAppPrivateKeyKmsKeyArn: {Type: String, Default: ''}
@@ -63,6 +67,13 @@ Rules:
           - !Equals [!Ref DeploymentEnvironment, dev]
           - !Equals [!Ref DevMigrationScopedValidationEnabled, 'true']
         AssertDescription: Staging preflight requires DEV scoped validation.
+  DevStagingExecutionRequiresPreflight:
+    RuleCondition: !Equals [!Ref DevMigrationStagingExecutionEnabled, 'true']
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref DeploymentEnvironment, dev]
+          - !Equals [!Ref DevMigrationStagingPreflightEnabled, 'true']
+        AssertDescription: Staging execution requires DEV scoped staging preflight.
   MigrationWorkspaceRequired:
     RuleCondition: !Equals [!Ref MigrationSourceFirstEnabled, 'true']
     Assertions:
@@ -196,6 +207,7 @@ Resources:
           MIGRATION_EKS_ADMISSION_ENABLED: !If [IsDev, !Ref DevMigrationScopedValidationEnabled, !Ref 'AWS::NoValue']
           MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED: !If [IsDev, !Ref DevMigrationScopedValidationEnabled, !Ref 'AWS::NoValue']
           MIGRATION_STAGING_PREFLIGHT_ENABLED: !If [IsDev, !Ref DevMigrationStagingPreflightEnabled, !Ref 'AWS::NoValue']
+          MIGRATION_STAGING_EXECUTION_ENABLED: !If [IsDev, !Ref DevMigrationStagingExecutionEnabled, !Ref 'AWS::NoValue']
           GITHUB_APP_ID: !Ref GitHubAppId
           GITHUB_APP_PRIVATE_KEY_SECRET_ARN: !Ref GitHubAppPrivateKeySecretArn
           SOURCE_REGISTRY_ALLOWED_ROLE_ARNS: !If
@@ -364,6 +376,54 @@ Resources:
       AuthorizerId: {Ref: AuthorizerId}
       AuthorizationScopes: [{Ref: JwtScope}]
       RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-preflight
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevStagingSubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-submit
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevStagingApproveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-approve
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevStagingExecuteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-execute
+      Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
+
+  DevStagingCancelRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: IsDev
+    DependsOn: MigrationInvokePermission
+    Properties:
+      ApiId: {Ref: ApiId}
+      AuthorizationType: JWT
+      AuthorizerId: {Ref: AuthorizerId}
+      AuthorizationScopes: [{Ref: JwtScope}]
+      RouteKey: POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-cancel
       Target: {Fn::Join: ['/', [integrations, {Ref: MigrationIntegration}]]}
 
   DevValidationCancelRoute:

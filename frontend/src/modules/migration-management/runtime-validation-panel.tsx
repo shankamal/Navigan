@@ -70,6 +70,46 @@ const sourceCoverageSchema = z.object({
     targetReady: z.literal(false),
   }),
 });
+const stagingIdentity = z.object({
+  apiVersion: z.string(),
+  kind: z.string(),
+  namespace: z.string(),
+  name: z.string(),
+});
+const stagingSchema = z.object({
+  stageId: z.string(),
+  stageDigest: z.string(),
+  version: z.number().int().positive(),
+  status: z.string(),
+  expiresAt: z.string(),
+  targetEvidenceReference: z.string(),
+  submittedBy: z.string(),
+  approvedBy: z.string().nullable(),
+  expectedResources: z.number(),
+  nextAction: z.enum(["approve", "execute"]).optional(),
+  canCancel: z.boolean(),
+  receipts: z.array(
+    z.object({
+      taskId: z.string(),
+      resource: stagingIdentity,
+      status: z.enum(["INTENT", "CREATED"]),
+      uid: z.string().nullable(),
+    }),
+  ),
+  runtimeReport: z
+    .object({
+      status: z.string(),
+      healthScope: z.string(),
+      controllerManagedClaims: z.array(
+        stagingIdentity.extend({ status: z.string() }),
+      ),
+      resources: z.array(stagingIdentity.extend({ status: z.string() })),
+      applicationFunctionalHealth: z.string(),
+      dataMigration: z.string(),
+      trafficCutover: z.string(),
+    })
+    .nullable(),
+});
 const planSchema = z.object({
   planId: z.string(),
   migrationId: z.string(),
@@ -78,6 +118,24 @@ const planSchema = z.object({
   executionReady: z.literal(false),
   planDigest: z.string().nullish(),
   admissionAction: z.enum(["submit", "approve", "execute"]).optional(),
+  stagingPreflightAvailable: z.boolean().optional(),
+  stagingExecutionAvailable: z.boolean().optional(),
+  stagingCanSubmit: z.boolean().optional(),
+  stagingPreflight: z
+    .object({
+      jobId: z.string(),
+      status: z.string(),
+      expiresAt: z.string(),
+    })
+    .optional(),
+  stagingReadiness: z
+    .object({
+      status: z.string(),
+      blockers: z.array(z.string()),
+      executionReady: z.literal(false),
+    })
+    .optional(),
+  stagingExecution: stagingSchema.nullish(),
   admissionReadiness: z
     .object({
       planExpiresAt: z.string().nullable(),
@@ -642,6 +700,206 @@ export function RuntimeValidationPanel({
       setBusy(false);
     }
   }
+  async function changeStage(
+    detail: z.infer<typeof planSchema>,
+    action: "preflight" | "submit" | "approve" | "execute" | "cancel",
+  ) {
+    if (busy || detail.planId !== currentPlan?.planId || !detail.planDigest)
+      return;
+    const stage = detail.stagingExecution;
+    const isAdmission = action === "preflight" || action === "submit";
+    if (action === "preflight" && (!canEdit || !detail.stagingPreflightAvailable))
+      return;
+    if (action === "submit" && !detail.stagingCanSubmit) return;
+    if (
+      !isAdmission &&
+      (!stage ||
+        (action === "cancel" ? !stage.canCancel : stage.nextAction !== action))
+    )
+      return;
+    const writeVersion = isAdmission ? detail.version : stage!.version;
+    setBusy(true);
+    setActionError(undefined);
+    try {
+      await apiClient.post(
+        `${base}/validation-plans/${detail.planId}/staging-${action}`,
+        {
+          version: writeVersion,
+          planDigest: isAdmission ? detail.planDigest : stage!.stageDigest,
+          reason: `Workload staging: ${action}`,
+        },
+        {
+          headers: writeHeaders({
+            key: crypto.randomUUID(),
+            version: writeVersion,
+          }),
+        },
+      );
+      await cache.invalidateQueries({ queryKey: key });
+    } catch (e) {
+      const failure = normalizeApiError(e);
+      setActionError({
+        planId: detail.planId,
+        message: failure.message,
+        correlationId: failure.correlationId,
+      });
+      await cache.invalidateQueries({ queryKey: key });
+    } finally {
+      setBusy(false);
+    }
+  }
+  function renderStaging(detail: z.infer<typeof planSchema>, current: boolean) {
+    if (!detail.stagingPreflightAvailable || detail.status !== "COMPLETED")
+      return null;
+    const preflight = detail.stagingPreflight;
+    const stage = detail.stagingExecution;
+    const created =
+      stage?.receipts.filter((receipt) => receipt.status === "CREATED").length ??
+      0;
+    return (
+      <section aria-label="Workload staging" className={admission.evidence}>
+        <h4>Workload staging</h4>
+        <p>
+          Admission dry-run does not deploy workloads. Staging requires
+          separately verified prerequisites and approval.
+        </p>
+        <p>Preflight: {preflight?.status.replaceAll("_", " ") ?? "Not run"}</p>
+        {preflight && (
+          <p>
+            Preflight expires: {new Date(preflight.expiresAt).toLocaleString()}
+          </p>
+        )}
+        {detail.stagingReadiness && !stage && (
+          <ul className={admission.evidenceList}>
+            {detail.stagingReadiness.blockers.map((blocker) => (
+              <li key={blocker}>{blocker.replaceAll("_", " ").toLowerCase()}</li>
+            ))}
+          </ul>
+        )}
+        {current &&
+          canEdit &&
+          !stage &&
+          !["QUEUED", "RUNNING", "COMPLETED"].includes(
+            preflight?.status ?? "",
+          ) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void changeStage(detail, "preflight")}
+            >
+              Run staging preflight
+            </button>
+          )}
+        {current &&
+          detail.stagingExecutionAvailable &&
+          detail.stagingCanSubmit &&
+          !stage && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void changeStage(detail, "submit")}
+            >
+              Submit workload staging for approval
+            </button>
+          )}
+        {stage && (
+          <>
+            <p>
+              <strong>{stage.status.replaceAll("_", " ")}</strong> ·{" "}
+              {stage.stageId}
+            </p>
+            <p>Target evidence: {stage.targetEvidenceReference}</p>
+            <p>Independent approval: {stage.approvedBy ?? "Pending"}</p>
+            <p>Staging deadline: {new Date(stage.expiresAt).toLocaleString()}</p>
+            <p>
+              Confirmed creates: {created} / {stage.expectedResources}
+            </p>
+            {current && stage.nextAction === "approve" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void changeStage(detail, "approve")}
+              >
+                Approve workload staging
+              </button>
+            )}
+            {current && stage.nextAction === "execute" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Create the approved workloads on the target cluster? This is not a dry-run.",
+                    )
+                  )
+                    void changeStage(detail, "execute");
+                }}
+              >
+                Deploy approved workloads
+              </button>
+            )}
+            {current && stage.canCancel && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void changeStage(detail, "cancel")}
+              >
+                Cancel staging
+              </button>
+            )}
+            {[
+              "RECONCILIATION_REQUIRED",
+              "CLEANUP_REQUIRED",
+              "VERIFICATION_PENDING",
+            ].includes(stage.status) && (
+              <p role="alert">
+                Do not retry. Review recorded intents and target ownership before
+                recovery.
+              </p>
+            )}
+            {stage.receipts.length > 0 && (
+              <details>
+                <summary>Resource creation receipts</summary>
+                <ul className={admission.evidenceList}>
+                  {stage.receipts.map((receipt) => (
+                    <li key={receipt.taskId}>
+                      {receipt.resource.kind} {receipt.resource.namespace}/
+                      {receipt.resource.name}: {receipt.status}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {stage.runtimeReport && (
+              <>
+                <p>
+                  Controller readiness and PVC binding:{" "}
+                  {stage.runtimeReport.status.replaceAll("_", " ")}
+                </p>
+                <p>
+                  Application functional health not tested. Data migration and
+                  traffic cutover not performed.
+                </p>
+                <ul className={admission.evidenceList}>
+                  {[
+                    ...stage.runtimeReport.resources,
+                    ...stage.runtimeReport.controllerManagedClaims,
+                  ].map((item) => (
+                    <li
+                      key={`${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}
+                    >
+                      {item.kind} {item.name}: {item.status}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+      </section>
+    );
+  }
   function renderPlan(plan: z.infer<typeof planSchema>, current = false) {
     const phase =
       plan.status === "DRAFT"
@@ -881,7 +1139,10 @@ export function RuntimeValidationPanel({
               <p role="alert">{normalizeApiError(planDetail.error).message}</p>
             )}
             {planDetail.isSuccess && (
-              <AdmissionResults run={planDetail.data.validationRun} />
+              <>
+                <AdmissionResults run={planDetail.data.validationRun} />
+                {renderStaging(planDetail.data, current)}
+              </>
             )}
           </section>
         )}

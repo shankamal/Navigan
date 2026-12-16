@@ -107,10 +107,12 @@ def test_staging_preflight_registration_queue_and_lease_fencing():
             assert not db.execute("SELECT migration_management.staging_preflight_fail(%s,%s) AS ok",
                 [foreign["job_id"],foreign["lease_token"]]).fetchone()["ok"]
             db.execute("RESET SESSION AUTHORIZATION")
-            # A real report is validated by Python; this minimal DB receipt
-            # isolates durability and lease authorization rather than content.
+            # Focused DB-bound receipt; full report shape is separately validated
+            # by the worker and API. The fixture has one ConfigMap, no claims.
             receipt = Jsonb({"status":"PREFLIGHT_OBSERVED_WITH_BLOCKERS","executionReady":False,
-                             "admissionCurrent":True,"observedAt":datetime.now(timezone.utc).isoformat()})
+                             "admissionCurrent":True,"observedAt":datetime.now(timezone.utc).isoformat(),
+                             "targetResources":[{"action":"CREATE_CANDIDATE"}],
+                             "controllerManagedClaims":[],"images":[],"namespaces":[{"active":True}]})
             own = claims[0]
             as_session(db, staged[0][1])
             assert not db.execute("SELECT migration_management.staging_preflight_complete(%s,%s,%s) AS ok",
@@ -123,6 +125,65 @@ def test_staging_preflight_registration_queue_and_lease_fencing():
             db.execute("SET LOCAL ROLE navigan_api")
             assert db.execute("SELECT migration_management.read_staging_preflight(%s,%s,%s) AS data",
                 staged[0][3]).fetchone()["data"]["status"] == "COMPLETED"
+            db.execute("RESET ROLE")
+            # Staging writes are distinct from both preflight and admission,
+            # and are not queued by the completed admission result.
+            target, preflight_login, preflight_id, args = staged[0]
+            writer = "writer_" + uuid.uuid4().hex
+            writer_role = "arn:aws:iam::111111111111:role/" + writer
+            db.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE navigan_scoped_staging_writer").format(sql.Identifier(writer)))
+            db.execute("SET LOCAL ROLE navigan_staging_writer_operator")
+            guard = db.execute("SELECT migration_management.staging_writer_guard_scope(%s) AS scope",
+                               [args[1]]).fetchone()["scope"]
+            assert guard["identities"] == [{"apiVersion":"v1","kind":"ConfigMap","namespace":"retailflow","name":"web"}]
+            checks = ["PRIVATE_ROUTING","CREATE_ONLY_EXACT_SCOPE","TARGET_SECRETS_CONFIGURED",
+                      "TARGET_NODE_PULL_AUTHORIZED","STAGING_TRAFFIC_ISOLATED","TARGET_DATA_DISPOSITION_APPROVED"]
+            assert db.execute("SELECT migration_management.attest_staging_writer(%s,0,%s,%s::name,%s,%s,%s) AS rev",
+                [target,args[1],writer,writer_role,checks,"writer-test"]).fetchone()["rev"] == 1
+            db.execute("RESET ROLE")
+            db.execute("SET LOCAL ROLE navigan_api")
+            stage_id = db.execute("SELECT migration_management.submit_staging_execution(%s,%s,%s,%s,%s) AS id",
+                [*args,preflight_id,"engineer"]).fetchone()["id"]
+            assert stage_id.startswith("STG-")
+            read_sql = "SELECT migration_management.read_staging_execution(%s,%s) AS stage"
+            stage = db.execute(read_sql,args[:2]).fetchone()["stage"]
+            assert stage["status"] == "SUBMITTED"
+            assert stage["targetEvidenceReference"] == "writer-test"
+            transition_sql = "SELECT migration_management.change_staging_execution(%s,%s,%s,%s,%s,%s) AS ok"
+            assert not db.execute(transition_sql,[*args[:2],stage["version"],stage["stageDigest"],"engineer","approve"]).fetchone()["ok"]
+            assert db.execute(transition_sql,[*args[:2],stage["version"],stage["stageDigest"],"architect","approve"]).fetchone()["ok"]
+            stage = db.execute(read_sql,args[:2]).fetchone()["stage"]
+            assert not db.execute(transition_sql,[*args[:2],stage["version"],stage["stageDigest"],"architect","execute"]).fetchone()["ok"]
+            assert db.execute(transition_sql,[*args[:2],stage["version"],stage["stageDigest"],"engineer","execute"]).fetchone()["ok"]
+            db.execute("RESET ROLE")
+            as_session(db, preflight_login)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                db.execute("SELECT * FROM migration_management.staging_writer_claim()")
+            db.execute("RESET SESSION AUTHORIZATION")
+            as_session(db, writer)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                db.execute("SELECT * FROM migration_management.staging_execution_plans")
+            stage_claim = db.execute("SELECT * FROM migration_management.staging_writer_claim()").fetchone()
+            assert stage_claim["stage_id"] == stage_id
+            lease_args = [stage_id, stage_claim["lease_token"]]
+            worker_inputs = db.execute("SELECT migration_management.staging_writer_inputs(%s,%s) AS data",lease_args).fetchone()["data"]
+            assert worker_inputs["stage_id"] == stage_id
+            task_id = next(iter(worker_inputs["task_inputs"]))
+            task_digest = digest(worker_inputs["task_inputs"][task_id])
+            assert db.execute("SELECT migration_management.staging_writer_intent(%s,%s,%s,%s) AS ok",
+                [*lease_args,task_id,task_digest]).fetchone()["ok"]
+            assert not db.execute("SELECT migration_management.staging_writer_intent(%s,%s,%s,%s) AS ok",
+                [*lease_args,task_id,task_digest]).fetchone()["ok"]
+            # An uncertain POST retains its journal, fences new work and never retries.
+            assert db.execute("SELECT migration_management.staging_writer_fail(%s,%s) AS ok",lease_args).fetchone()["ok"]
+            assert db.execute("SELECT migration_management.staging_writer_inputs(%s,%s) AS data",lease_args).fetchone()["data"] is None
+            db.execute("RESET SESSION AUTHORIZATION")
+            db.execute("SET LOCAL ROLE navigan_api")
+            stage = db.execute(read_sql,args[:2]).fetchone()["stage"]
+            assert stage["status"] == "CLEANUP_REQUIRED"
+            assert stage["receipts"][0]["status"] == "INTENT"
+            assert db.execute("SELECT migration_management.submit_staging_execution(%s,%s,%s,%s,%s) AS id",
+                [*args,preflight_id,"engineer"]).fetchone()["id"] is None
             db.execute("RESET ROLE")
             db.execute("UPDATE migration_management.staging_preflight_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE job_id=%s",
                        [foreign["job_id"]])

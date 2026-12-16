@@ -1,11 +1,11 @@
 {
   "version": 2,
   "sources": {
-    "infrastructure/template.yaml": "3ada858a7f14d6fc006863800dd4f0ee5891c8acef7d7f57b474512cc4a735bd",
+    "infrastructure/template.yaml": "8c62d2f6631c8216abd33067daf2710f378f54917c04010adede71ef03c22e84",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
     "infrastructure/modules/environment-management/template.yaml": "b836162e08d8387d29659f6efaba4eb5087f964771530f00dfd2b65ae9a5517e",
     "infrastructure/modules/cluster-management/template.yaml": "032170337a30a30ce4cb8e6757a4ebd3982d989fcc8d37f9ec6116917a3ba18c",
-    "infrastructure/modules/migration-management/template.yaml": "0416947f8cf4d7a1c2aa836844f0c5e93444506204c855217521767a4ec9b11e",
+    "infrastructure/modules/migration-management/template.yaml": "140d055eaf99ecb6ace57356eabfd45f6b63ca0a34cc4300011b0eba6ed41d3c",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
   },
@@ -32,6 +32,8 @@
     "MigrationSourceFirstEnabled",
     "DevMigrationTargetPreparationEnabled",
     "DevMigrationScopedValidationEnabled",
+    "DevMigrationStagingPreflightEnabled",
+    "DevMigrationStagingExecutionEnabled",
     "MigrationWorkspaceBucketName",
     "MigrationWorkspaceKmsKeyArn",
     "MigrationWorkspaceBucketOwner",
@@ -1314,11 +1316,47 @@
       },
       {
         "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingApproveRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-approve",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingApproveRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingCancelRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-cancel",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingCancelRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingExecuteRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-execute",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingExecuteRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
         "sourceLogicalId": "DevStagingPreflightRoute",
         "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-preflight",
         "owner": {
           "captureStack": "root--MigrationManagement",
           "logicalId": "DevStagingPreflightRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingSubmitRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-submit",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingSubmitRoute"
         }
       },
       {
