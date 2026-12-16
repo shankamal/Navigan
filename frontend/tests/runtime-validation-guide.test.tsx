@@ -319,7 +319,9 @@ it("keeps admission completion separate from independent staging approval", asyn
     name: "Workload staging",
   });
   expect(
-    within(staging).queryByRole("button", { name: "Deploy approved workloads" }),
+    within(staging).queryByRole("button", {
+      name: "Deploy approved workloads",
+    }),
   ).not.toBeInTheDocument();
   fireEvent.click(
     within(staging).getByRole("button", { name: "Approve workload staging" }),

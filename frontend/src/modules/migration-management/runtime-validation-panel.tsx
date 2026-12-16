@@ -708,7 +708,10 @@ export function RuntimeValidationPanel({
       return;
     const stage = detail.stagingExecution;
     const isAdmission = action === "preflight" || action === "submit";
-    if (action === "preflight" && (!canEdit || !detail.stagingPreflightAvailable))
+    if (
+      action === "preflight" &&
+      (!canEdit || !detail.stagingPreflightAvailable)
+    )
       return;
     if (action === "submit" && !detail.stagingCanSubmit) return;
     if (
@@ -753,9 +756,8 @@ export function RuntimeValidationPanel({
       return null;
     const preflight = detail.stagingPreflight;
     const stage = detail.stagingExecution;
-    const created =
-      stage?.receipts.filter((receipt) => receipt.status === "CREATED").length ??
-      0;
+    const receipts = stage?.receipts ?? [];
+    const created = receipts.filter((r) => r.status === "CREATED").length;
     return (
       <section aria-label="Workload staging" className={admission.evidence}>
         <h4>Workload staging</h4>
@@ -772,7 +774,9 @@ export function RuntimeValidationPanel({
         {detail.stagingReadiness && !stage && (
           <ul className={admission.evidenceList}>
             {detail.stagingReadiness.blockers.map((blocker) => (
-              <li key={blocker}>{blocker.replaceAll("_", " ").toLowerCase()}</li>
+              <li key={blocker}>
+                {blocker.replaceAll("_", " ").toLowerCase()}
+              </li>
             ))}
           </ul>
         )}
@@ -810,10 +814,10 @@ export function RuntimeValidationPanel({
             </p>
             <p>Target evidence: {stage.targetEvidenceReference}</p>
             <p>Independent approval: {stage.approvedBy ?? "Pending"}</p>
-            <p>Staging deadline: {new Date(stage.expiresAt).toLocaleString()}</p>
             <p>
-              Confirmed creates: {created} / {stage.expectedResources}
+              Staging deadline: {new Date(stage.expiresAt).toLocaleString()}
             </p>
+            <p>Confirmed creates: {created} / {stage.expectedResources}</p>
             {current && stage.nextAction === "approve" && (
               <button
                 type="button"
@@ -854,8 +858,8 @@ export function RuntimeValidationPanel({
               "VERIFICATION_PENDING",
             ].includes(stage.status) && (
               <p role="alert">
-                Do not retry. Review recorded intents and target ownership before
-                recovery.
+                Do not retry. Review recorded intents and target ownership
+                before recovery.
               </p>
             )}
             {stage.receipts.length > 0 && (
