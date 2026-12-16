@@ -78,19 +78,25 @@ const stagingIdentity = z.object({
 });
 const historicalVerificationSchema = z.object({
   eligible: z.boolean(),
-  latest: z.object({
-    jobId: z.string(),
-    status: z.enum(["QUEUED", "RUNNING", "PASSED", "FAILED"]),
-    requestedAt: z.string(),
-    expiresAt: z.string(),
-    observedAt: z.string().nullable(),
-    reportDigest: z.string().nullable(),
-    report: z.object({
-      status: z.string(),
-      resources: z.array(stagingIdentity.extend({ status: z.string() })),
-      controllerManagedClaims: z.array(stagingIdentity.extend({ status: z.string() })),
-    }).nullable(),
-  }).nullable(),
+  latest: z
+    .object({
+      jobId: z.string(),
+      status: z.enum(["QUEUED", "RUNNING", "PASSED", "FAILED"]),
+      requestedAt: z.string(),
+      expiresAt: z.string(),
+      observedAt: z.string().nullable(),
+      reportDigest: z.string().nullable(),
+      report: z
+        .object({
+          status: z.string(),
+          resources: z.array(stagingIdentity.extend({ status: z.string() })),
+          controllerManagedClaims: z.array(
+            stagingIdentity.extend({ status: z.string() }),
+          ),
+        })
+        .nullable(),
+    })
+    .nullable(),
 });
 const stagingSchema = z.object({
   stageId: z.string(),
@@ -725,8 +731,11 @@ export function RuntimeValidationPanel({
     detail: z.infer<typeof planSchema>,
     action: "preflight" | "submit" | "approve" | "execute" | "cancel" | "verify",
   ) {
-    if (busy || !detail.planDigest ||
-        (action !== "verify" && detail.planId !== currentPlan?.planId))
+    if (
+      busy ||
+      !detail.planDigest ||
+      (action !== "verify" && detail.planId !== currentPlan?.planId)
+    )
       return;
     const stage = detail.stagingExecution;
     const isAdmission = action === "preflight" || action === "submit";
@@ -738,7 +747,8 @@ export function RuntimeValidationPanel({
     if (action === "submit" && !detail.stagingCanSubmit) return;
     if (action === "verify" && (!canEdit || !stage?.canVerify)) return;
     if (
-      !isAdmission && action !== "verify" &&
+      !isAdmission &&
+      action !== "verify" &&
       (!stage ||
         (action === "cancel" ? !stage.canCancel : stage.nextAction !== action))
     )
@@ -779,6 +789,8 @@ export function RuntimeValidationPanel({
       return null;
     const preflight = detail.stagingPreflight;
     const stage = detail.stagingExecution;
+    const verification = stage?.verification;
+    const latest = verification?.latest;
     const receipts = stage?.receipts ?? [];
     const created = receipts.filter((r) => r.status === "CREATED").length;
     return (
@@ -887,44 +899,67 @@ export function RuntimeValidationPanel({
                 before recovery.
               </p>
             )}
-            {stage.verification && (
+            {verification && (
               <section aria-label="Post-expiry runtime verification">
                 <h5>Post-expiry runtime verification</h5>
-                {stage.verification.latest ? (
+                {latest ? (
                   <>
                     <p>
                       <strong>
-                        {stage.verification.latest.status === "PASSED"
+                        {latest.status === "PASSED"
                           ? "Workloads staged — runtime verified"
-                          : stage.verification.latest.status}
+                          : latest.status}
                       </strong>
-                      {" · "}{stage.verification.latest.jobId}
+                      {" · "}
+                      {latest.jobId}
                     </p>
-                    {stage.verification.latest.observedAt && (
-                      <p>Observed at: {new Date(stage.verification.latest.observedAt).toLocaleString()}</p>
+                    {latest.observedAt && (
+                      <p>
+                        Observed at:{" "}
+                        {new Date(latest.observedAt).toLocaleString()}
+                      </p>
                     )}
-                    {stage.verification.latest.report && (
+                    {latest.report && (
                       <ul className={admission.evidenceList}>
-                        {[...stage.verification.latest.report.resources,
-                          ...stage.verification.latest.report.controllerManagedClaims].map((item) => (
-                          <li key={`verification/${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}>
-                            {item.kind} {item.namespace}/{item.name}: {item.status}
+                        {[
+                          ...latest.report.resources,
+                          ...latest.report.controllerManagedClaims,
+                        ].map((item) => (
+                          <li
+                            key={`verification/${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}
+                          >
+                            {item.kind} {item.namespace}/{item.name}:{" "}
+                            {item.status}
                           </li>
                         ))}
                       </ul>
                     )}
                   </>
-                ) : <p>No post-expiry observation recorded.</p>}
-                <p>Read-only controller readiness and PVC binding as of the observation.
-                  Historical execution status and receipts are unchanged.
-                  Claim ownership, application functionality, data migration and traffic cutover are not verified.</p>
+                ) : (
+                  <p>No post-expiry observation recorded.</p>
+                )}
+                <p>
+                  Read-only controller readiness and PVC binding as of the
+                  observation. Historical execution status and receipts are
+                  unchanged. Claim ownership, application functionality, data
+                  migration and traffic cutover are not verified.
+                </p>
                 {stage.canVerify && canEdit && (
-                  <button type="button" disabled={busy} onClick={() => void changeStage(detail, "verify")}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void changeStage(detail, "verify")}
+                  >
                     Verify staged workloads (read-only)
                   </button>
                 )}
-                {!stage.verification.eligible && stage.status === "VERIFICATION_PENDING" &&
-                  <p>Current read-only worker readiness and fully confirmed closed-stage evidence are required.</p>}
+                {!verification.eligible &&
+                  stage.status === "VERIFICATION_PENDING" && (
+                    <p>
+                      Current read-only worker readiness and fully confirmed
+                      closed-stage evidence are required.
+                    </p>
+                  )}
               </section>
             )}
             {stage.receipts.length > 0 && (
