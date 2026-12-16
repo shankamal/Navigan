@@ -1,6 +1,10 @@
 # Navigan active task
 
-## 16 December 2026 — active objective: admission dry-run fix validated
+## 16 December 2026 — active objective: workload staging execution (approved design)
+
+Build the remaining RetailFlow workload-only migration through the existing workflow. PR #70 admission fix and PR #71 continuity are complete. The current workload staging candidate reconciles 22 identities (17 ordinary, 2 generated claims, 3 target prerequisites), adds a read-only preflight collector and a sanitized existing validation-plan GET report. This is an increment, not a staging-enabled release. Full CI, registered worker integration, durable admission-bound readiness evidence, independent staging approval, execution/verification and separate release authorization remain required. Preserve original validator dry-run guard, source workloads, external data strategy, target traffic isolation and Secret confidentiality. No UI redesign, source retirement or traffic cutover.
+
+## 16 December 2026 — admission dry-run fix validated (historical)
 
 RetailFlow scoped admission dry-run is functionally complete. See the top checkpoint in [CURRENT_STATE.md](CURRENT_STATE.md) for PR #70, PROD migration 038 receipt, renewed validator revision 1, new approved plan `VAL-6cf2c68a3c9947e6951c947e3ef1024d`, and completed job `RUN-89d4492789df4c76b19c66c29f1b75b3`. The job returned 17/17 PASSED Kubernetes DRY_RUN_CREATE results with no remediation required, completed before the deadline, and matched the approved digest. After-run connector inventory observed none of the 17 tested identities; EKS audit logs were disabled and earlier inventory coverage was degraded, so do not overclaim independent zero-persistence audit coverage. Only 17 of 22 selected definitions were rendered; staging and workload execution remain out of scope.
 

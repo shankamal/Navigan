@@ -21,6 +21,7 @@ from .validation_registrations import (
     read_registration, registration_digest, registration_matches, registry_enabled,
 )
 from .validation_results import read_job_evidence
+from .staging_readiness import build_scope, pending_report
 from .validation_target_preview import TargetPreviewSelection, build_package
 
 
@@ -434,6 +435,23 @@ def retrieve(service,identifier,plan_id=None):
                 )):
                     run = {"status": "STALE", "admissionFindings": []}
                 response["validationRun"] = run
+                # Staging is a separate authorization boundary. Reconcile the
+                # exact sealed scope for the final readiness screen without
+                # exposing manifests or marking the deployment executable.
+                if row["status"] == "COMPLETED" and row["context"].get("sourcePreparation"):
+                    stored = service.repo.db.execute(
+                        "SELECT i.task_inputs FROM migration_management.validation_plan_inputs i "
+                        "JOIN migration_management.validation_plans p ON p.plan_id=i.plan_id "
+                        "WHERE p.plan_id=%s AND p.migration_id=%s AND p.plan_digest=%s "
+                        "AND p.status='COMPLETED' AND p.approved_plan_digest=p.plan_digest",
+                        [plan_id, identifier, row["plan_digest"]],
+                    ).fetchone()
+                    try:
+                        scope = build_scope(row, migration, stored["task_inputs"] if stored else None)
+                        response["stagingReadiness"] = pending_report(scope, run, now=datetime.now(timezone.utc))
+                    except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
+                        response["stagingReadiness"] = {"status": "BLOCKED", "executionReady": False,
+                                                       "blockers": ["STAGING_SCOPE_REVIEW_REQUIRED"]}
         return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
     return {'migrationId':identifier,'items':with_readiness(rows)}
