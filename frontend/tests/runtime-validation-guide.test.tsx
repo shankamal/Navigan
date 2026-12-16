@@ -261,3 +261,80 @@ it.each([
     );
   },
 );
+
+it("keeps admission completion separate from independent staging approval", async () => {
+  const completed = {
+    ...plan,
+    status: "COMPLETED",
+    planDigest: "admission-digest",
+  };
+  const detail = {
+    ...completed,
+    stagingPreflightAvailable: true,
+    stagingExecutionAvailable: true,
+    stagingCanSubmit: false,
+    stagingPreflight: {
+      jobId: "PRE-example",
+      status: "COMPLETED",
+      expiresAt: "2026-12-16T08:05:00Z",
+    },
+    stagingExecution: {
+      stageId: "STG-example",
+      stageDigest: "stage-digest",
+      version: 2,
+      status: "SUBMITTED",
+      expiresAt: "2026-12-16T08:05:00Z",
+      targetEvidenceReference: "operator-receipt",
+      submittedBy: "engineer",
+      approvedBy: null,
+      expectedResources: 17,
+      nextAction: "approve",
+      canCancel: false,
+      receipts: [],
+      runtimeReport: null,
+    },
+  };
+  vi.spyOn(apiClient, "get").mockImplementation(async (path) => ({
+    data: path.endsWith("/VAL-current")
+      ? detail
+      : { migrationId: "MIG-demo", items: [completed] },
+  }));
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data: detail });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RuntimeValidationPanel
+        actorKey="reviewer"
+        migrationId="MIG-demo"
+        version={7}
+        targetId="target"
+        canEdit={false}
+        canApprove
+        assessmentReady
+        storageReviewPending={0}
+      />
+    </QueryClientProvider>,
+  );
+
+  const staging = await screen.findByRole("region", {
+    name: "Workload staging",
+  });
+  expect(
+    within(staging).queryByRole("button", {
+      name: "Deploy approved workloads",
+    }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(
+    within(staging).getByRole("button", { name: "Approve workload staging" }),
+  );
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/migrations/MIG-demo/validation-plans/VAL-current/staging-approve",
+      {
+        version: 2,
+        planDigest: "stage-digest",
+        reason: "Workload staging: approve",
+      },
+      expect.any(Object),
+    ),
+  );
+});

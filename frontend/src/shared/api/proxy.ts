@@ -133,7 +133,17 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
       if (path.length === 4) return method === "GET";
       return (
         path.length === 5 &&
-        ["submit", "approve", "execute", "cancel"].includes(path[4]) &&
+        [
+          "submit",
+          "approve",
+          "execute",
+          "cancel",
+          "staging-preflight",
+          "staging-submit",
+          "staging-approve",
+          "staging-execute",
+          "staging-cancel",
+        ].includes(path[4]) &&
         method === "POST"
       );
     }

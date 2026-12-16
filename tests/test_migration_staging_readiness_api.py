@@ -94,3 +94,15 @@ def test_staging_preflight_route_disabled_by_default(monkeypatch):
         vp.authorize(service, "MIG-example", "staging-preflight")
     assert exc.value.code == "ROUTE_NOT_FOUND"
     service.repo.get.assert_not_called()
+
+
+def test_staging_write_routes_disabled_by_default(monkeypatch):
+    import pytest
+    from navigan.shared.errors import ApiError
+    monkeypatch.delenv("MIGRATION_STAGING_EXECUTION_ENABLED", raising=False)
+    service = Mock()
+    for action in ("staging-submit", "staging-approve", "staging-execute", "staging-cancel"):
+        with pytest.raises(ApiError) as exc:
+            vp.authorize(service, "MIG-example", action)
+        assert exc.value.code == "ROUTE_NOT_FOUND"
+    service.repo.get.assert_not_called()

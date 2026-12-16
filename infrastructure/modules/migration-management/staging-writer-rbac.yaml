@@ -1,0 +1,19 @@
+# Do not bind until the plan-specific admission policy and binding are active.
+# Namespace GET requires a separate resourceNames-restricted ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: navigan-staging-writer-create-only
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, serviceaccounts, services, persistentvolumeclaims]
+    verbs: [get, create]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get, create]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, create]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, create]
