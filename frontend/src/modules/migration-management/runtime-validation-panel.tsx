@@ -729,7 +729,8 @@ export function RuntimeValidationPanel({
   }
   async function changeStage(
     detail: z.infer<typeof planSchema>,
-    action: "preflight" | "submit" | "approve" | "execute" | "cancel" | "verify",
+    action:
+      "preflight" | "submit" | "approve" | "execute" | "cancel" | "verify",
   ) {
     if (
       busy ||
