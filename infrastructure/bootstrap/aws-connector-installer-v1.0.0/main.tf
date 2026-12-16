@@ -104,7 +104,7 @@ resource "aws_codebuild_project" "installer" {
   artifacts { type = "NO_ARTIFACTS" }
   source {
     type      = "NO_SOURCE"
-    buildspec = file("${path.module}/buildspec.yml")
+    buildspec = file("${path.module}/buildspec-inline.yml")
   }
   environment {
     compute_type                = "BUILD_GENERAL1_SMALL"

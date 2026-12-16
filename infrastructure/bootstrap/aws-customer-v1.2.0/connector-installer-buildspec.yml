@@ -7,13 +7,15 @@ phases:
         if [ -n "${NAVIGAN_VALIDATOR_BOOTSTRAP:-}" ]; then
           test -z "${NAVIGAN_CONNECTOR_INSTALLATION:-}"
           PAYLOAD="$NAVIGAN_VALIDATOR_BOOTSTRAP"
-          OPERATION="bootstrap-migration-validator"
+          OPERATION="$(printf '%s' "$PAYLOAD" | jq -er '.operation | strings')"
+          test "$OPERATION" = "bootstrap-migration-validator" || test "$OPERATION" = "bootstrap-staging-preflight"
         else
           PAYLOAD="$NAVIGAN_CONNECTOR_INSTALLATION"
           OPERATION="$(printf '%s' "$PAYLOAD" | jq -er 'if has("operation") then .operation | strings else "install-connector" end')"
           test "$OPERATION" != "bootstrap-migration-validator"
+          test "$OPERATION" != "bootstrap-staging-preflight"
         fi
-        if [ "$OPERATION" = "inspect-migration-validator" ] || [ "$OPERATION" = "bootstrap-migration-validator" ]; then
+        if [ "$OPERATION" = "inspect-migration-validator" ] || [ "$OPERATION" = "bootstrap-migration-validator" ] || [ "$OPERATION" = "bootstrap-staging-preflight" ]; then
           printf '%s' "$PAYLOAD" | jq -e --arg operation "$OPERATION" '
             (keys == ["clusterArn", "clusterId", "namespace", "operation", "schemaVersion"])
             and .schemaVersion == "1.0" and .operation == $operation
@@ -49,6 +51,388 @@ phases:
             "$INSPECTION_DIR/kubectl" --kubeconfig "$INSPECTION_DIR/kubeconfig" \
               --request-timeout=10s "$@" --ignore-not-found -o json
           }
+
+          if [ "$OPERATION" = "bootstrap-staging-preflight" ]; then
+            GUARD=navigan-staging-preflight-read-only
+            PREFLIGHT_GROUP=navigan-staging-preflight
+            READER="$PREFLIGHT_GROUP-read-$NAMESPACE"
+            MANIFESTS="$(jq -c --arg namespace "$NAMESPACE" '
+              map(
+                if .kind == "RoleBinding" then .metadata.namespace = $namespace
+                elif .metadata.name == "navigan-staging-preflight-read-NAMESPACE" then
+                  .metadata.name = ("navigan-staging-preflight-read-" + $namespace)
+                  | if .kind == "ClusterRole" then .rules[0].resourceNames = [$namespace]
+                    else .roleRef.name = .metadata.name end
+                else . end
+              )
+            ' <<'PREFLIGHT_MANIFESTS_JSON'
+        [
+          {
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicy",
+            "metadata": {
+              "name": "navigan-staging-preflight-read-only"
+            },
+            "spec": {
+              "failurePolicy": "Fail",
+              "matchConstraints": {
+                "resourceRules": [
+                  {
+                    "apiGroups": [
+                      "*"
+                    ],
+                    "apiVersions": [
+                      "*"
+                    ],
+                    "operations": [
+                      "CREATE",
+                      "UPDATE",
+                      "DELETE",
+                      "CONNECT"
+                    ],
+                    "resources": [
+                      "*/*"
+                    ]
+                  }
+                ]
+              },
+              "matchConditions": [
+                {
+                  "name": "staging-preflight",
+                  "expression": "'navigan-staging-preflight' in request.userInfo.groups"
+                }
+              ],
+              "validations": [
+                {
+                  "expression": "false",
+                  "message": "The Navigan staging preflight worker is read-only."
+                }
+              ]
+            }
+          },
+          {
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": {
+              "name": "navigan-staging-preflight-read-only"
+            },
+            "spec": {
+              "policyName": "navigan-staging-preflight-read-only",
+              "validationActions": [
+                "Deny"
+              ]
+            }
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {
+              "name": "navigan-staging-preflight-read-only"
+            },
+            "rules": [
+              {
+                "apiGroups": [
+                  ""
+                ],
+                "resources": [
+                  "configmaps",
+                  "serviceaccounts",
+                  "services",
+                  "persistentvolumeclaims"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "apps"
+                ],
+                "resources": [
+                  "deployments",
+                  "statefulsets",
+                  "daemonsets"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "batch"
+                ],
+                "resources": [
+                  "jobs",
+                  "cronjobs"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "networking.k8s.io"
+                ],
+                "resources": [
+                  "ingresses",
+                  "networkpolicies"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "rbac.authorization.k8s.io"
+                ],
+                "resources": [
+                  "roles",
+                  "rolebindings"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "autoscaling"
+                ],
+                "resources": [
+                  "horizontalpodautoscalers"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              },
+              {
+                "apiGroups": [
+                  "policy"
+                ],
+                "resources": [
+                  "poddisruptionbudgets"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              }
+            ]
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {
+              "name": "navigan-staging-preflight-read-NAMESPACE"
+            },
+            "rules": [
+              {
+                "apiGroups": [
+                  ""
+                ],
+                "resources": [
+                  "namespaces"
+                ],
+                "resourceNames": [
+                  "namespace-placeholder"
+                ],
+                "verbs": [
+                  "get"
+                ]
+              }
+            ]
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {
+              "name": "navigan-staging-preflight-read-NAMESPACE"
+            },
+            "subjects": [
+              {
+                "kind": "Group",
+                "name": "navigan-staging-preflight",
+                "apiGroup": "rbac.authorization.k8s.io"
+              }
+            ],
+            "roleRef": {
+              "kind": "ClusterRole",
+              "name": "navigan-staging-preflight-read-NAMESPACE",
+              "apiGroup": "rbac.authorization.k8s.io"
+            }
+          },
+          {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {
+              "name": "navigan-staging-preflight",
+              "namespace": "namespace-placeholder"
+            },
+            "subjects": [
+              {
+                "kind": "Group",
+                "name": "navigan-staging-preflight",
+                "apiGroup": "rbac.authorization.k8s.io"
+              }
+            ],
+            "roleRef": {
+              "kind": "ClusterRole",
+              "name": "navigan-staging-preflight-read-only",
+              "apiGroup": "rbac.authorization.k8s.io"
+            }
+          }
+        ]
+        PREFLIGHT_MANIFESTS_JSON
+            )"
+            create_object() {
+              printf '%s\n' "$1" | "$INSPECTION_DIR/kubectl" --kubeconfig "$INSPECTION_DIR/kubeconfig" \
+                --request-timeout=10s create -f - -o name >&2
+            }
+
+            verify_object() {
+              printf '%s\n' "$1" | jq -e --argjson expected "$2" '
+                def selectors:
+                  del(.namespaceSelector | select(. == {}))
+                  | del(.objectSelector | select(. == {}));
+                def canonical:
+                  if .kind == "ValidatingAdmissionPolicy" then
+                    .spec.matchConstraints |= (
+                      selectors | .matchPolicy //= "Equivalent" | .resourceRules[].scope //= "*"
+                    )
+                  elif .kind == "ValidatingAdmissionPolicyBinding" then
+                    if .spec.matchResources != null then
+                      .spec.matchResources |= (selectors | del(.matchPolicy | select(. == "Equivalent")))
+                      | del(.spec.matchResources | select(. == {}))
+                    else . end
+                  else . end
+                  | .metadata |= {name, namespace}
+                  | del(.status);
+                (.metadata.deletionTimestamp == null)
+                and canonical == ($expected | canonical)
+              ' >/dev/null || {
+                printf 'Live object differs from the reviewed definition: %s\n' "$3" >&2
+                return 1
+              }
+            }
+
+            ensure_object() {
+              local expected actual
+              expected="$(printf '%s\n' "$MANIFESTS" | jq -ce ".[$1]")"
+              shift
+              actual="$(inspect_object "$@")"
+              if [ -z "$actual" ]; then
+                create_object "$expected"
+                actual="$(inspect_object "$@")"
+              fi
+              test -n "$actual"
+              verify_object "$actual" "$expected" "$*"
+            }
+
+            # Never create a namespace or any application resource on this path.
+            NAMESPACE_OBJECT="$(inspect_object get namespace "$NAMESPACE")"
+            test -n "$NAMESPACE_OBJECT"
+            printf '%s\n' "$NAMESPACE_OBJECT" | jq -e --arg ns "$NAMESPACE" '
+              .metadata.name == $ns and .metadata.deletionTimestamp == null and .status.phase == "Active"
+            ' >/dev/null
+
+            ensure_object 0 get validatingadmissionpolicy "$GUARD"
+            GUARD_EXPECTED="$(printf '%s\n' "$MANIFESTS" | jq -ce '.[0]')"
+            for attempt in $(seq 1 15); do
+              actual="$(inspect_object get validatingadmissionpolicy "$GUARD")"
+              test -n "$actual"
+              verify_object "$actual" "$GUARD_EXPECTED" "$GUARD"
+              if printf '%s\n' "$actual" | jq -e '
+                .metadata.generation > 0 and .status.observedGeneration == .metadata.generation
+                and (.status.typeChecking | type == "object")
+              ' >/dev/null; then
+                break
+              fi
+              if [ "$attempt" -eq 15 ]; then
+                echo "Admission policy type checking did not complete" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+            printf '%s\n' "$actual" | jq -e '
+              (.status.typeChecking.expressionWarnings // []) == []
+            ' >/dev/null || { echo "Admission policy has type-checking warnings" >&2; exit 1; }
+            ensure_object 1 get validatingadmissionpolicybinding "$GUARD"
+
+            ensure_object 2 get clusterrole "$GUARD"
+            ensure_object 3 get clusterrole "$READER"
+            ensure_object 4 get clusterrolebinding "$READER"
+            ensure_object 5 -n "$NAMESPACE" get rolebinding "$PREFLIGHT_GROUP"
+
+            # No other cluster/namespace binding to this group may exist.
+            inspect_object get clusterrolebindings | jq -e --arg g "$PREFLIGHT_GROUP" --arg r "$READER" '
+              [.items[] | select(any(.subjects[]?; .kind=="Group" and .name==$g)) | .metadata.name] == [$r]
+            ' >/dev/null
+            inspect_object get rolebindings --all-namespaces | jq -e --arg g "$PREFLIGHT_GROUP" --arg ns "$NAMESPACE" '
+              [.items[] | select(any(.subjects[]?; .kind=="Group" and .name==$g)) | {name:.metadata.name,namespace:.metadata.namespace}] == [{name:$g,namespace:$ns}]
+            ' >/dev/null
+            LEGACY_AUTH="$(inspect_object -n kube-system get configmap aws-auth)"
+            if [ -n "$LEGACY_AUTH" ]; then
+              printf '%s\n' "$LEGACY_AUTH" | jq -e --arg g "$PREFLIGHT_GROUP" '
+                [(.data.mapRoles // ""),(.data.mapUsers // "")] | all(contains($g) | not)
+              ' >/dev/null
+            fi
+
+            # SubjectAccessReview is evaluated by the existing private operator,
+            # never by reading any Secrets or making workload mutation requests.
+            access_check() {
+              local verb="$1" api="$2" resource="$3" ns="$4" name="$5" expected="$6"
+              jq -cn --arg g "$PREFLIGHT_GROUP" --arg verb "$verb" --arg api "$api" \
+                --arg resource "$resource" --arg ns "$ns" --arg name "$name" '
+                {apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",
+                  spec:{user:"navigan-staging-preflight-sar",groups:[$g,"system:authenticated"],
+                    resourceAttributes:({verb:$verb,group:$api,resource:$resource}
+                      + (if $ns=="" then {} else {namespace:$ns} end)
+                      + (if $name=="" then {} else {name:$name} end))}}
+              ' | "$INSPECTION_DIR/kubectl" --kubeconfig "$INSPECTION_DIR/kubeconfig" \
+                --request-timeout=10s create -f - -o json | jq -e --argjson allow "$expected" '
+                .status.allowed == $allow and (.status.evaluationError // "") == ""
+              ' >/dev/null
+            }
+            access_check get "" namespaces "" "$NAMESPACE" true
+            access_check get "" namespaces "" kube-system false
+            access_check list "" namespaces "" "" false
+            # Verify the whole reviewed namespaced read scope and representative
+            # create/list denials for every allowed kind.
+            while IFS='|' read -r api resource; do
+              access_check get "$api" "$resource" "$NAMESPACE" navigan-authz-probe true
+              access_check list "$api" "$resource" "$NAMESPACE" "" false
+              access_check create "$api" "$resource" "$NAMESPACE" "" false
+            done <<'PREFLIGHT_RESOURCES'
+        |configmaps
+        |serviceaccounts
+        |services
+        |persistentvolumeclaims
+        apps|deployments
+        apps|statefulsets
+        apps|daemonsets
+        batch|jobs
+        batch|cronjobs
+        networking.k8s.io|ingresses
+        networking.k8s.io|networkpolicies
+        rbac.authorization.k8s.io|roles
+        rbac.authorization.k8s.io|rolebindings
+        autoscaling|horizontalpodautoscalers
+        policy|poddisruptionbudgets
+        PREFLIGHT_RESOURCES
+            for verb in update patch delete deletecollection watch; do
+              access_check "$verb" "" configmaps "$NAMESPACE" navigan-authz-probe false
+            done
+            access_check get "" configmaps kube-system navigan-authz-probe false
+            access_check get "" secrets "$NAMESPACE" navigan-authz-probe false
+            access_check list "" secrets "$NAMESPACE" "" false
+            access_check create "" pods "$NAMESPACE" "" false
+
+            jq -cn --arg clusterId "$CLUSTER_ID" --arg clusterArn "$CLUSTER_ARN" --arg namespace "$NAMESPACE" '
+              {operation:"bootstrap-staging-preflight",status:"STAGING_PREFLIGHT_RBAC_VERIFIED",
+                clusterId:$clusterId,clusterArn:$clusterArn,namespace:$namespace,
+                namespaceActive:true,guardConfigurationVerified:true,scopedRbacVerified:true,
+                subjectAccessReviewsPassed:true,legacyMappingAbsent:true}
+            '
+            exit 0
+          fi
 
           GUARD=navigan-admission-validator-dry-run
           VALIDATOR_GROUP=navigan-admission-validator

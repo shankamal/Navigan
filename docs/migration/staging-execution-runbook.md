@@ -1,4 +1,4 @@
-# Scoped EKS workload staging (candidate; not enabled in production)
+# Scoped EKS workload staging
 
 This extends the existing admission and read-only staging-preflight workflow. It never
 converts the original admission worker into a write worker. RetailFlow has 17 rendered
@@ -10,10 +10,11 @@ admission does not establish application or storage runtime readiness.
 1. Require reviewed merge and green full backend/PostgreSQL, SAM, frontend and
    container checks. Apply approved migrations 039 and 040 in order with the
    existing ledger and bootstrap role-grant procedure. Confirm exact schemas,
-   live API feature flags, route protection and release rollback. The candidate
-   SAM routes are DEV-only with default-off flags; production companion route
-   activation and deployment must be prepared and approved using the existing
-   production release process, not by changing API Gateway ad hoc.
+   live API feature flags, route protection and release rollback. The base
+   SAM routes use default-off flags; production companion route activation
+   and deployment must be prepared and approved using the existing production
+   release process, not by changing API Gateway ad hoc. The RetailFlow pilot
+   release at 68af976 was deployed with the approved scoped companion routes.
 2. Create separate restricted DB LOGINs/secrets, IAM task roles and private ECS
    services using the preflight and writer templates. Use the existing pinned
    worker base/image build, private routing and target ID. No admission identity
@@ -98,9 +99,44 @@ one-operation-per-migration fence after any writes or unresolved intent.
 
 ## Current limits
 
-No live migration or new PROD release has been performed. Local mock tests do
-not establish Kubernetes CEL/RBAC, database integration or frontend build
-validity. The worker's initial supported kind set intentionally excludes
+The 16 December 2026 RetailFlow workload-only pilot on dbs-sims-clus2
+completed all 17 approved creates before the staging deadline and subsequently
+passed controller/PVC and read-only application smoke verification. Writer
+registration, service, EKS access and six dedicated guard objects were removed
+with all workload UIDs preserved. The original stage remains
+VERIFICATION_PENDING; current product code does not provide a separate
+post-expiry runtime verification record. Do not manually promote the stage,
+extend its deadline or reactivate the writer. See the continuity checkpoint
+for exact evidence. This is not a blanket production rollout. Local mock
+tests do not establish Kubernetes CEL/RBAC, database integration or frontend
+build validity. The worker's initial supported kind set intentionally excludes
 Cluster resources, arbitrary CRDs, roles and rolebindings. The user-approved
 scope is workload-only; a separate application health/cutover and data
 migration workflow is not part of this release.
+
+## Permanent operational repair candidate
+
+The pilot's reviewed execution-role repair is incorporated in each worker
+service template: only logs:CreateLogStream and logs:PutLogEvents on that
+worker's own exact stream prefix. Desired-count defaults remain zero.
+
+The two readable installer buildspecs contain the scoped read-only preflight
+bootstrap. Both are larger than the inline CodeBuild limit. Use
+`python scripts/render-connector-installer-buildspec.py --check` in release
+review; the checked-in inline variants are deterministic, checksum-verified
+lossless shell transports of the readable source. After an intentional source
+change, regenerate with the same script without --check and review both files.
+The existing Terraform NO_SOURCE projects and DEV update script use those
+inline variants. The production inspection launcher retains support for the
+exact previously reviewed installer revision for its original operations.
+The new preflight operation requires the reviewed new inline variant; never
+send it through routine connector input or grant an unrestricted buildspec
+override. Installer deployment and each privileged bootstrap start require
+separate approval. The production pilot restored the original installer
+source; the committed candidate is not proof of a live installer update.
+
+Target-specific steps (target-only Secret, isolation policy, CNI enforcement
+repair, and controlled CoreDNS relocation) remain evidence of the RetailFlow
+pilot, not new generic platform defaults. Standard-mode CNI convergence
+tests did not prove startup isolation. Do not replay those operations for
+other targets without a separate review.

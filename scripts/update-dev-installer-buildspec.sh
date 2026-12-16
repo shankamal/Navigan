@@ -8,7 +8,7 @@ ROOT="$(
 AWS_REGION="${AWS_REGION:-ap-south-1}"
 EXPECTED_ACCOUNT_ID="${NAVIGAN_EXPECTED_AWS_ACCOUNT_ID:-905418045935}"
 PROJECT_NAME="${NAVIGAN_INSTALLER_PROJECT_NAME:-NaviganClusterInstaller}"
-BUILDSPEC="$ROOT/infrastructure/bootstrap/aws-customer-v1.2.0/connector-installer-buildspec.yml"
+BUILDSPEC="$ROOT/infrastructure/bootstrap/aws-customer-v1.2.0/connector-installer-buildspec-inline.yml"
 
 for command in aws jq; do
   command -v "$command" >/dev/null 2>&1 || {
@@ -32,6 +32,10 @@ fi
 
 [[ -s "$BUILDSPEC" ]] || {
   echo "Buildspec is unavailable: $BUILDSPEC" >&2
+  exit 1
+}
+[[ "$(wc -c < "$BUILDSPEC")" -le 25600 ]] || {
+  echo "Inline CodeBuild buildspec exceeds the supported size." >&2
   exit 1
 }
 

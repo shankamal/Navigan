@@ -508,7 +508,7 @@ resource "aws_codebuild_project" "connector_installer" {
   artifacts { type = "NO_ARTIFACTS" }
   source {
     type      = "NO_SOURCE"
-    buildspec = file("${path.module}/connector-installer-buildspec.yml")
+    buildspec = file("${path.module}/connector-installer-buildspec-inline.yml")
   }
   environment {
     compute_type                = "BUILD_GENERAL1_SMALL"
