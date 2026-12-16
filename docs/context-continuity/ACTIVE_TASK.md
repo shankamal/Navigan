@@ -1,5 +1,9 @@
 # Navigan active task
 
+## 16 December 2026 — registered read-only staging preflight (current BUILD)
+
+PR #72 is merged at `cc55804` and post-merge CI is green. The candidate for the next increment adds migration 039, a private read-only preflight worker, independent registration, scoped queue and authenticated persisted readback. Review the candidate and obtain publication approval, then require full CI before separate merge. Do not deploy to PROD merely because a patch or PR is approved. The next functional BUILD is independent staging-plan approval, create-only scoped execution and runtime evidence, followed by the approved production release and one verified workload-only staging run. Target prerequisites, secret configuration, image-pull authorization and explicit traffic/data disposition are mandatory. No data transfer, source changes, traffic cutover, UI redesign or bypass of the existing admission guard.
+
 ## 16 December 2026 — active objective: workload staging execution (approved design)
 
 Build the remaining RetailFlow workload-only migration through the existing workflow. PR #70 admission fix and PR #71 continuity are complete. The current workload staging candidate reconciles 22 identities (17 ordinary, 2 generated claims, 3 target prerequisites), adds a read-only preflight collector and a sanitized existing validation-plan GET report. This is an increment, not a staging-enabled release. Full CI, registered worker integration, durable admission-bound readiness evidence, independent staging approval, execution/verification and separate release authorization remain required. Preserve original validator dry-run guard, source workloads, external data strategy, target traffic isolation and Secret confidentiality. No UI redesign, source retirement or traffic cutover.

@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated private ECS read-only staging preflight worker for a registered EKS target
+Parameters:
+  ClusterArn: {Type: String}
+  WorkerImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  ExecutionRoleArn: {Type: String}
+  SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
+  SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
+  DatabaseProxyHost: {Type: String}
+  DatabaseName: {Type: String}
+  StagingPreflightDatabaseSecretArn: {Type: String}
+  SecretsKmsKeyArn: {Type: String}
+  TargetClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws:eks:[a-z0-9-]+:[0-9]{12}:cluster/[A-Za-z0-9][A-Za-z0-9_-]{0,99}'
+  TargetId:
+    Type: String
+    AllowedPattern: 'CLU-[a-f0-9]{32}'
+  ApprovedRepositoryArns:
+    Type: CommaDelimitedList
+    AllowedPattern: 'arn:aws:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9]+([._/-][a-z0-9]+)*'
+  DesiredCount:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+Resources:
+  StagingPreflightRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadRegisteredTargetAndStagingPreflightDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: eks:DescribeCluster
+                Resource: !Ref TargetClusterArn
+              - Effect: Allow
+                Action: ecr:BatchGetImage
+                Resource: !Ref ApprovedRepositoryArns
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref StagingPreflightDatabaseSecretArn
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref SecretsKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.${AWS::URLSuffix}'
+  StagingPreflightLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  StagingPreflightTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !GetAtt StagingPreflightRole.Arn
+      ContainerDefinitions:
+        - Name: staging-preflight
+          Image: !Ref WorkerImage
+          Essential: true
+          EntryPoint: [python, -m, navigan.modules.migration_management.staging_preflight_worker]
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          StopTimeout: 30
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: DB_PROXY_HOST, Value: !Ref DatabaseProxyHost}
+            - {Name: DB_NAME, Value: !Ref DatabaseName}
+            - {Name: STAGING_DB_SECRET_ARN, Value: !Ref StagingPreflightDatabaseSecretArn}
+            - {Name: DB_CA_BUNDLE, Value: /app/certs/global-bundle.pem}
+            - {Name: MIGRATION_STAGING_TARGET_ID, Value: !Ref TargetId}
+            - {Name: MIGRATION_STAGING_CLUSTER_ARN, Value: !Ref TargetClusterArn}
+            - {Name: MIGRATION_STAGING_ROLE_ARN, Value: !GetAtt StagingPreflightRole.Arn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref StagingPreflightLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: staging-preflight
+  StagingPreflightService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterArn
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref StagingPreflightTask
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: !Ref SecurityGroupIds
+Outputs:
+  StagingPreflightRoleArn: {Value: !GetAtt StagingPreflightRole.Arn}
+  StagingPreflightServiceName: {Value: !GetAtt StagingPreflightService.Name}
+  StagingPreflightTaskDefinitionArn: {Value: !Ref StagingPreflightTask}

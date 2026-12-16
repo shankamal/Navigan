@@ -6,6 +6,8 @@ DO $$ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_validator') THEN CREATE ROLE navigan_validator NOLOGIN; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_validator_operator') THEN CREATE ROLE navigan_validator_operator NOLOGIN; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_scoped_validator') THEN CREATE ROLE navigan_scoped_validator NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_scoped_staging_preflight') THEN CREATE ROLE navigan_scoped_staging_preflight NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='navigan_staging_preflight_operator') THEN CREATE ROLE navigan_staging_preflight_operator NOLOGIN; END IF;
 END $$;
 GRANT USAGE ON SCHEMA customer_management, platform TO navigan_api;
 GRANT SELECT,INSERT,UPDATE ON customer_management.customers TO navigan_api;
@@ -140,5 +142,30 @@ DO $$ BEGIN
    migration_management.scoped_validator_complete(text,text,jsonb),
    migration_management.scoped_validator_fail(text,text) TO navigan_scoped_validator;
   GRANT EXECUTE ON FUNCTION migration_management.lock_registered_validation_dispatch(text,text) TO navigan_api;
+ END IF;
+END $$;
+
+-- Separate staging preflight identity; no direct table grants to the worker.
+DO $$ BEGIN
+ IF to_regclass('migration_management.staging_preflight_jobs') IS NOT NULL THEN
+IF EXISTS(SELECT FROM pg_roles WHERE rolname='navigan_api') THEN
+        GRANT EXECUTE ON FUNCTION migration_management.staging_completed_inputs(text,text,text),
+            migration_management.enqueue_staging_preflight(text,text,text,text),
+            migration_management.read_staging_preflight(text,text,text) TO navigan_api;
+    END IF;
+    IF EXISTS(SELECT FROM pg_roles WHERE rolname='navigan_scoped_staging_preflight') THEN
+        GRANT USAGE ON SCHEMA migration_management TO navigan_scoped_staging_preflight;
+        GRANT EXECUTE ON FUNCTION migration_management.staging_preflight_claim(),
+            migration_management.staging_preflight_inputs(text,text),
+            migration_management.staging_preflight_complete(text,text,jsonb),
+            migration_management.staging_preflight_fail(text,text) TO navigan_scoped_staging_preflight;
+    END IF;
+    IF EXISTS(SELECT FROM pg_roles WHERE rolname='navigan_staging_preflight_operator') THEN
+        GRANT USAGE ON SCHEMA migration_management TO navigan_staging_preflight_operator;
+        GRANT SELECT ON migration_management.staging_preflight_audit TO navigan_staging_preflight_operator;
+        GRANT EXECUTE ON FUNCTION migration_management.enroll_staging_preflight(text,bigint,name,text,text[],text[]),
+           migration_management.attest_staging_preflight(text,bigint,text[],text),
+           migration_management.disable_staging_preflight(text,bigint) TO navigan_staging_preflight_operator;
+    END IF;
  END IF;
 END $$;
