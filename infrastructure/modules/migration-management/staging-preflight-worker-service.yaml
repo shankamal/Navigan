@@ -5,7 +5,10 @@ Parameters:
   WorkerImage:
     Type: String
     AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
-  ExecutionRoleArn: {Type: String}
+  ExecutionRoleArn:
+    Type: String
+    # The shared execution role uses the root IAM path; reject other paths.
+    AllowedPattern: 'arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@-]{1,64}'
   SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
   SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
   DatabaseProxyHost: {Type: String}
@@ -21,6 +24,10 @@ Parameters:
   ApprovedRepositoryArns:
     Type: CommaDelimitedList
     AllowedPattern: 'arn:aws:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9]+([._/-][a-z0-9]+)*'
+  VerificationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   DesiredCount:
     Type: Number
     Default: 0
@@ -59,6 +66,18 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       RetentionInDays: 14
+  StagingPreflightExecutionLogsPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub 'NaviganStagingPreflightLogs-${TargetId}'
+      Roles:
+        - !Select [1, !Split ['/', !Ref ExecutionRoleArn]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${StagingPreflightLogs}:log-stream:staging-preflight/staging-preflight/*'
   StagingPreflightTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -86,6 +105,7 @@ Resources:
             - {Name: MIGRATION_STAGING_TARGET_ID, Value: !Ref TargetId}
             - {Name: MIGRATION_STAGING_CLUSTER_ARN, Value: !Ref TargetClusterArn}
             - {Name: MIGRATION_STAGING_ROLE_ARN, Value: !GetAtt StagingPreflightRole.Arn}
+            - {Name: MIGRATION_STAGING_VERIFICATION_ENABLED, Value: !Ref VerificationEnabled}
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -94,6 +114,7 @@ Resources:
               awslogs-stream-prefix: staging-preflight
   StagingPreflightService:
     Type: AWS::ECS::Service
+    DependsOn: StagingPreflightExecutionLogsPolicy
     Properties:
       Cluster: !Ref ClusterArn
       DesiredCount: !Ref DesiredCount

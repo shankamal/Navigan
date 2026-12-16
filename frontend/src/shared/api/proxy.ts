@@ -143,6 +143,7 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
           "staging-approve",
           "staging-execute",
           "staging-cancel",
+          "staging-verify",
         ].includes(path[4]) &&
         method === "POST"
       );

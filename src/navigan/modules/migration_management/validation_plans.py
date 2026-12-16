@@ -33,6 +33,7 @@ PRIVILEGES = {
     'cancel': 'migration.edit', 'staging-preflight': 'migration.edit',
     'staging-submit': 'migration.submit', 'staging-approve': 'migration.approve',
     'staging-execute': 'migration.edit', 'staging-cancel': 'migration.edit',
+    'staging-verify': 'migration.edit',
     'list': 'migration.view', 'get': 'migration.view',
 }
 
@@ -71,6 +72,10 @@ def staging_execution_enabled():
     return staging_preflight_enabled() and os.environ.get('MIGRATION_STAGING_EXECUTION_ENABLED') == 'true'
 
 
+def staging_verification_enabled():
+    return staging_preflight_enabled() and os.environ.get("MIGRATION_STAGING_VERIFICATION_ENABLED") == "true"
+
+
 def admission_target(context, registration=None):
     if not admission_enabled():
         return False
@@ -92,6 +97,8 @@ def authorize(service, identifier, action, *, lock=False):
     if action == 'staging-preflight' and not staging_preflight_enabled():
         raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
     if action in {'staging-submit', 'staging-approve', 'staging-execute', 'staging-cancel'} and not staging_execution_enabled():
+        raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
+    if action == 'staging-verify' and not staging_verification_enabled():
         raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
     preparation = os.environ.get('MIGRATION_TARGET_PREPARATION_ENABLED') == 'true'
     runtime = os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
@@ -484,10 +491,10 @@ def retrieve(service,identifier,plan_id=None):
         if row["status"] == "COMPLETED" and row["context"].get("sourcePreparation"):
             response["stagingPreflightAvailable"] = staging_preflight_enabled()
             response["stagingExecutionAvailable"] = staging_execution_enabled()
-            if staging_execution_enabled():
+            if staging_execution_enabled() or staging_verification_enabled():
                 response["stagingExecution"] = read_stage(service, identifier, plan_id)
                 response["stagingCanSubmit"] = (
-                    service.access.has(PRIVILEGES["staging-submit"])
+                    staging_execution_enabled() and service.access.has(PRIVILEGES["staging-submit"])
                     and response["stagingExecution"] is None
                     and (response.get("stagingPreflight") or {}).get("status") == "COMPLETED"
                 )
@@ -542,12 +549,47 @@ def read_stage(service, identifier, plan_id):
     stage = stored["stage"] if stored else None
     if stage:
         action = {"SUBMITTED": "approve", "APPROVED": "execute"}.get(stage["status"])
-        if (action and service.access.has(PRIVILEGES["staging-" + action])
+        if (staging_execution_enabled() and action and service.access.has(PRIVILEGES["staging-" + action])
                 and service.principal.user_id != stage["submittedBy" if action == "approve" else "approvedBy"]):
             stage["nextAction"] = action
-        stage["canCancel"] = (stage["status"] in {"SUBMITTED", "APPROVED", "QUEUED", "STALE"}
+        stage["canCancel"] = (staging_execution_enabled() and stage["status"] in {"SUBMITTED", "APPROVED", "QUEUED", "STALE"}
                               and service.access.has(PRIVILEGES["staging-cancel"]))
+        if staging_verification_enabled():
+            result = service.repo.db.execute(
+                "SELECT migration_management.read_staging_verification(%s,%s) AS verification",
+                [identifier, plan_id],
+            ).fetchone()
+            verification = result["verification"] if result else None
+            if verification:
+                stage["verification"] = verification
+                stage["canVerify"] = (
+                    stage["status"] == "VERIFICATION_PENDING" and verification["eligible"]
+                    and service.access.has(PRIVILEGES["staging-verify"])
+                    and (verification.get("latest") or {}).get("status") not in {"QUEUED", "RUNNING"}
+                )
     return stage
+
+
+def request_staging_verification(service, identifier, plan_id, body):
+    # The stage digest/version are optimistic concurrency checks only.
+    # SQL derives all inputs from immutable stage receipts, not current admission.
+    authorize(service, identifier, "staging-verify", lock=True)
+    db = service.repo.db
+    actor = service.principal.user_id
+    result = db.execute(
+        "SELECT migration_management.enqueue_staging_verification(%s,%s,%s,%s,%s) AS job_id",
+        [identifier, plan_id, body.get("planDigest"), body["version"], actor],
+    ).fetchone()
+    if not result or not result["job_id"]:
+        fail("STAGING_VERIFICATION_NOT_READY",
+             "Verify the closed writer, complete creation receipts and current read-only worker readiness.")
+    db.execute(
+        'INSERT INTO migration_management.migration_audit_log '
+        '(migration_id,action,performed_by,correlation_id,new_value) VALUES (%s,%s,%s,%s,%s::jsonb)',
+        [identifier, "STAGING_VERIFICATION_REQUESTED", actor, service.correlation,
+         json_text({"jobId": result["job_id"], "stageDigest": body.get("planDigest"), "reason": body["reason"]})],
+    )
+    return read_stage(service, identifier, plan_id)
 
 
 def request_staging_execution(service, identifier, plan_id, action, body):

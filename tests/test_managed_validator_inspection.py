@@ -123,9 +123,9 @@ def test_invalid_inspection_never_falls_into_installation(fake_tools, payload):
     assert not log.exists()
 
 
-@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("operation", [SCRIPT["INSPECT"], SCRIPT["BOOTSTRAP"], SCRIPT["PREFLIGHT_BOOTSTRAP"]])
 @pytest.mark.parametrize("start,installed", [(False, False), (False, True), (True, False), (True, True)])
-def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, start, installed, bootstrap):
+def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, start, installed, operation):
     main = SCRIPT["main"]
     launch = main.__globals__
     codebuild = Mock()
@@ -133,12 +133,14 @@ def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, s
     session = SimpleNamespace(client=lambda service: codebuild)
     monkeypatch.setattr(launch["boto3"], "Session", lambda **kwargs: session)
 
-    payload = BOOTSTRAP_PAYLOAD if bootstrap else PAYLOAD
+    payload = {**PAYLOAD, "operation": operation}
     preflight = Mock(return_value=(payload, installed))
     monkeypatch.setitem(launch, "preflight", preflight)
     flags = ["--start", "--request-id", "retailflow-inspection"] if start else []
-    if bootstrap:
+    if operation == SCRIPT["BOOTSTRAP"]:
         flags.append("--bootstrap")
+    elif operation == SCRIPT["PREFLIGHT_BOOTSTRAP"]:
+        flags.append("--staging-preflight-bootstrap")
     monkeypatch.setattr(sys, "argv", ["inspect", "--target-id", CLUSTER_ID, "--namespace", "retailflow", *flags])
     if start and not installed:
         with pytest.raises(RuntimeError, match="reviewed installer buildspec"):
@@ -149,16 +151,31 @@ def test_launcher_requires_approved_installed_buildspec_for_start(monkeypatch, s
         request = codebuild.start_build.call_args.kwargs
         assert set(request) == {"projectName", "idempotencyToken", "environmentVariablesOverride"}
         override, = request["environmentVariablesOverride"]
-        assert override["name"] == (SCRIPT["BOOTSTRAP_INPUT"] if bootstrap else "NAVIGAN_CONNECTOR_INSTALLATION")
+        assert override["name"] == (SCRIPT["BOOTSTRAP_INPUT"] if operation != SCRIPT["INSPECT"] else "NAVIGAN_CONNECTOR_INSTALLATION")
         assert json.loads(override["value"]) == payload
     else:
         codebuild.start_build.assert_not_called()
     preflight.assert_called_once_with(session, CLUSTER_ID, "retailflow", payload["operation"])
 
 
+def test_legacy_installer_only_supports_previous_operations(monkeypatch):
+    import hashlib
+
+    installed = "legacy buildspec"
+    check = SCRIPT["reviewed_installed"]
+    monkeypatch.setitem(check.__globals__, "LEGACY_BUILDSPEC_HASHES",
+                        {hashlib.sha256(installed.encode()).hexdigest()})
+    assert check(installed, SCRIPT["INSPECT"])
+    assert check(installed, SCRIPT["BOOTSTRAP"])
+    assert not check(installed, SCRIPT["PREFLIGHT_BOOTSTRAP"])
+    assert not check(installed + "changed", SCRIPT["INSPECT"])
+    for path in BUILDSPECS:
+        assert check(path.read_text(), SCRIPT["PREFLIGHT_BOOTSTRAP"])
+
+
 def test_both_installer_variants_use_identical_inspection_commands():
     delimiter = '\ntest "$OPERATION" = "install-connector"\n'
-    prefixes = [command(buildspec).split(delimiter)[0] for buildspec in BUILDSPECS]
+    prefixes = [command(buildspec).split(delimiter)[0] for buildspec in SCRIPT["BUILDSPEC_SOURCES"]]
     assert prefixes[0] == prefixes[1]
 
 

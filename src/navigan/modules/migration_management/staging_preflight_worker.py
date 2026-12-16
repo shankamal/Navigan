@@ -96,14 +96,25 @@ def main():
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stopped.set())
     session = boto3.Session(region_name=region)
+    verification_enabled = os.environ.get("MIGRATION_STAGING_VERIFICATION_ENABLED") == "true"
     while not stopped.is_set():
+        verification_processed = False
         try:
+            # Keep existing preflight handling intact. Verification has a
+            # separate feature gate and does not invoke the absence workflow.
             result = run_once(session, stopped, target_id=target, cluster_arn=cluster, region=region, role_arn=role)
+            if verification_enabled and not stopped.is_set():
+                from .staging_verification import run_verification_once
+                verified = run_verification_once(session, stopped, target_id=target, cluster_arn=cluster,
+                                                 region=region, role_arn=role)
+                if verified.get("processed"):
+                    print(json.dumps({"operation": "staging-verification", **verified}), flush=True)
+                    verification_processed = True
         except Exception:
             result = {"processed": False, "status": "FAILED", "code": "STAGING_WORKER_UNAVAILABLE"}
         if result.get("processed") or result.get("status") == "FAILED":
             print(json.dumps(result), flush=True)
-        stopped.wait(1 if result.get("processed") else 20)
+        stopped.wait(1 if result.get("processed") or verification_processed else 20)
 
 
 if __name__ == "__main__":

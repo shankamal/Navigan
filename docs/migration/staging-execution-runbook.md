@@ -1,4 +1,4 @@
-# Scoped EKS workload staging (candidate; not enabled in production)
+# Scoped EKS workload staging
 
 This extends the existing admission and read-only staging-preflight workflow. It never
 converts the original admission worker into a write worker. RetailFlow has 17 rendered
@@ -10,10 +10,11 @@ admission does not establish application or storage runtime readiness.
 1. Require reviewed merge and green full backend/PostgreSQL, SAM, frontend and
    container checks. Apply approved migrations 039 and 040 in order with the
    existing ledger and bootstrap role-grant procedure. Confirm exact schemas,
-   live API feature flags, route protection and release rollback. The candidate
-   SAM routes are DEV-only with default-off flags; production companion route
-   activation and deployment must be prepared and approved using the existing
-   production release process, not by changing API Gateway ad hoc.
+   live API feature flags, route protection and release rollback. The base
+   SAM routes use default-off flags; production companion route activation
+   and deployment must be prepared and approved using the existing production
+   release process, not by changing API Gateway ad hoc. The RetailFlow pilot
+   release at 68af976 was deployed with the approved scoped companion routes.
 2. Create separate restricted DB LOGINs/secrets, IAM task roles and private ECS
    services using the preflight and writer templates. Use the existing pinned
    worker base/image build, private routing and target ID. No admission identity
@@ -98,9 +99,53 @@ one-operation-per-migration fence after any writes or unresolved intent.
 
 ## Current limits
 
-No live migration or new PROD release has been performed. Local mock tests do
-not establish Kubernetes CEL/RBAC, database integration or frontend build
-validity. The worker's initial supported kind set intentionally excludes
+The 16 December 2026 RetailFlow workload-only pilot on dbs-sims-clus2
+completed all 17 approved creates before the staging deadline and subsequently
+passed controller/PVC and read-only application smoke verification. Writer
+registration, service, EKS access and six dedicated guard objects were removed
+with all workload UIDs preserved. The original stage remains
+VERIFICATION_PENDING; current product code does not provide a separate
+post-expiry runtime verification record. Do not manually promote the stage,
+extend its deadline or reactivate the writer. See the continuity checkpoint
+for exact evidence. This is not a blanket production rollout. Local mock
+tests do not establish Kubernetes CEL/RBAC, database integration or frontend
+build validity. The worker's initial supported kind set intentionally excludes
 Cluster resources, arbitrary CRDs, roles and rolebindings. The user-approved
 scope is workload-only; a separate application health/cutover and data
 migration workflow is not part of this release.
+
+## Permanent operational repair candidate
+
+The pilot's reviewed execution-role repair is incorporated in each worker
+service template: only logs:CreateLogStream and logs:PutLogEvents on that
+worker's own exact stream prefix. Desired-count defaults remain zero.
+
+The two readable installer buildspecs contain the scoped read-only preflight
+bootstrap. Both are larger than the inline CodeBuild limit. Use
+`python scripts/render-connector-installer-buildspec.py --check` in release
+review; the checked-in inline variants are deterministic, checksum-verified
+lossless shell transports of the readable source. After an intentional source
+change, regenerate with the same script without --check and review both files.
+The existing Terraform NO_SOURCE projects and DEV update script use those
+inline variants. The production inspection launcher retains support for the
+exact previously reviewed installer revision for its original operations.
+The new preflight operation requires the reviewed new inline variant; never
+send it through routine connector input or grant an unrestricted buildspec
+override. Installer deployment and each privileged bootstrap start require
+separate approval. The production pilot restored the original installer
+source; the committed candidate is not proof of a live installer update.
+
+Target-specific steps (target-only Secret, isolation policy, CNI enforcement
+repair, and controlled CoreDNS relocation) remain evidence of the RetailFlow
+pilot, not new generic platform defaults. Standard-mode CNI convergence
+tests did not prove startup isolation. Do not replay those operations for
+other targets without a separate review.
+
+
+## Read-only post-expiry verification (activity 65 review candidate)
+
+This additive workflow is not deployed. If a historical stage is VERIFICATION_PENDING with all creates confirmed before the original deadline, preserve the original stage, approval, intents/receipts and deadlines. Complete the separate approved writer closeout first. The application checks the disabled exact writer registration; that is not independent evidence of EKS access removal. Retain the operator's actual closeout receipt. Never re-enable the writer, repeat creates, manually update the historic execution status or renew the original lease for this observation.
+
+After approved rollout of migration 041, the restricted read-only preflight worker can be enabled for verification (VerificationEnabled / MIGRATION_STAGING_VERIFICATION_ENABLED, default false). Its new separate heartbeat and existing current attestation are required. API flag is independent of the writer flag and relies on the existing admission/preflight flags and scoped registration. DEV uses DevMigrationStagingVerificationEnabled and its protected JWT route. Use authenticated migration detail, including historical plans; an authorized engineer can request **Verify staged workloads (read-only)** only when eligible. The API accepts stage digest/version and reason, never arbitrary object paths. Each job has a fresh maximum five-minute observation window and a renewable two-minute lease bounded by that window; no write permission. Missing/replaced resources, invalid receipts, changed binding, revoked identity or insufficient readiness cannot pass. The system derives names from verified historical inputs and compares live receipt UIDs. Observe controller readiness and generated claim binding/class/capacity only. A passing report is time-stamped separate evidence, not a new original STAGED transaction or a production business acceptance. Claim ownership/mount/data correctness, live image identity, business functionality, ingress exposure, startup network isolation and cutover are outside this report. Explicit read-only retry can create a new observation; prior evidence is retained.
+
+Release order after separate approval: validate migrated disposable database and DEV CI; review migration 041 ledger and role separation; deploy only approved read-only worker image/verification flag and check heartbeat; use reviewed scoped Migration API code/flag and JWT route update; frontend release with an authenticated Cloud Engineer/Platform Architect regression. PROD requires a separate scoped release plan for the already-enabled staging environment (do not reuse or bypass the initial activation guard). Do not update collector, source agents, writer access/service or application workloads. On rollback turn off the API and worker verification flags using reviewed changes; retain additive historical evidence tables and original receipts. Do not drop audit history or permit any reuse of the expired stage lease. No rollout or live verification has been authorized by design approval alone.

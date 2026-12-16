@@ -21,7 +21,8 @@ pytestmark = [
 ]
 
 
-def test_staging_preflight_registration_queue_and_lease_fencing():
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_staging_preflight_registration_queue_and_lease_fencing(confirmed):
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db:
         db.execute((Path(__file__).resolve().parents[1] / "database/bootstrap/roles.sql").read_text())
         customer, environment, targets = create_validator_targets(db)
@@ -174,17 +175,23 @@ def test_staging_preflight_registration_queue_and_lease_fencing():
                 [*lease_args,task_id,task_digest]).fetchone()["ok"]
             assert not db.execute("SELECT migration_management.staging_writer_intent(%s,%s,%s,%s) AS ok",
                 [*lease_args,task_id,task_digest]).fetchone()["ok"]
+            if confirmed:
+                assert db.execute("SELECT migration_management.staging_writer_receipt(%s,%s,%s,%s,%s) AS ok",
+                    [*lease_args,task_id,"uid-historical","42"]).fetchone()["ok"]
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                db.execute("SELECT * FROM migration_management.staging_verification_claim()")
             # An uncertain POST retains its journal, fences new work and never retries.
             assert db.execute("SELECT migration_management.staging_writer_fail(%s,%s) AS ok",lease_args).fetchone()["ok"]
             assert db.execute("SELECT migration_management.staging_writer_inputs(%s,%s) AS data",lease_args).fetchone()["data"] is None
             db.execute("RESET SESSION AUTHORIZATION")
             db.execute("SET LOCAL ROLE navigan_api")
             stage = db.execute(read_sql,args[:2]).fetchone()["stage"]
-            assert stage["status"] == "CLEANUP_REQUIRED"
-            assert stage["receipts"][0]["status"] == "INTENT"
+            assert stage["status"] == ("VERIFICATION_PENDING" if confirmed else "CLEANUP_REQUIRED")
+            assert stage["receipts"][0]["status"] == ("CREATED" if confirmed else "INTENT")
             assert db.execute("SELECT migration_management.submit_staging_execution(%s,%s,%s,%s,%s) AS id",
                 [*args,preflight_id,"engineer"]).fetchone()["id"] is None
             db.execute("RESET ROLE")
+            verify_historical_stage(db, target, preflight_login, staged[1][1], args, stage_id, confirmed)
             db.execute("UPDATE migration_management.staging_preflight_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE job_id=%s",
                        [foreign["job_id"]])
             as_session(db, staged[1][1])
@@ -205,3 +212,87 @@ def test_staging_preflight_registration_queue_and_lease_fencing():
             db.execute("RESET SESSION AUTHORIZATION")
         finally:
             db.rollback()
+
+def verify_historical_stage(db, target, login, foreign_login, args, stage_id, confirmed):
+    # Advance the disposable fixture into the past without sleeping or changing
+    # production records. Keep the seal consistent with its historical deadline.
+    db.execute("""WITH times AS (SELECT clock_timestamp()-interval '30 seconds' AS deadline)
+        UPDATE migration_management.staging_execution_plans s SET
+        deadline=t.deadline,created_at=t.deadline-interval '2 minutes',
+        stage_digest=encode(sha256(convert_to(jsonb_build_array('CREATE_ONLY',s.stage_id,s.migration_id,
+          s.admission_plan_id,s.admission_digest,s.preflight_id,s.preflight_report_digest,s.target_cluster_id,
+          s.registration_digest,t.deadline,s.submitted_by)::text,'UTF8')),'hex'),
+        approved_digest=encode(sha256(convert_to(jsonb_build_array('CREATE_ONLY',s.stage_id,s.migration_id,
+          s.admission_plan_id,s.admission_digest,s.preflight_id,s.preflight_report_digest,s.target_cluster_id,
+          s.registration_digest,t.deadline,s.submitted_by)::text,'UTF8')),'hex')
+        FROM times t WHERE s.stage_id=%s""", [stage_id])
+    db.execute("""UPDATE migration_management.staging_execution_receipts r
+        SET created_at=s.deadline-interval '1 minute',
+            confirmed_at=CASE WHEN r.status='CREATED' THEN s.deadline-interval '10 seconds' ELSE NULL END
+        FROM migration_management.staging_execution_plans s WHERE r.stage_id=s.stage_id AND s.stage_id=%s""", [stage_id])
+    # The existing admission fixture has no source-preparation report; add the
+    # empty, sealed claim scope of its single ConfigMap for this isolated DB test.
+    context = db.execute("SELECT context FROM migration_management.validation_plans WHERE plan_id=%s",
+                         [args[1]]).fetchone()["context"]
+    context["sourcePreparation"] = {"targetPreview":{"report":{"controllerManagedClaims":[]}}}
+    db.execute("UPDATE migration_management.validation_plans SET context=%s,context_digest=%s WHERE plan_id=%s",
+               [Jsonb(context),digest(context),args[1]])
+    original = db.execute("SELECT * FROM migration_management.staging_execution_plans WHERE stage_id=%s",
+                          [stage_id]).fetchone()
+    receipts = db.execute("SELECT * FROM migration_management.staging_execution_receipts WHERE stage_id=%s",
+                          [stage_id]).fetchall()
+    request = [*args[:2],original["stage_digest"],original["version"],"engineer"]
+    enqueue_sql = "SELECT migration_management.enqueue_staging_verification(%s,%s,%s,%s,%s) AS id"
+    as_session(db, login)
+    assert db.execute("SELECT * FROM migration_management.staging_verification_claim()").fetchone() is None
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+        db.execute("SELECT * FROM migration_management.staging_verification_evidence")
+    db.execute("RESET SESSION AUTHORIZATION")
+    db.execute("SET LOCAL ROLE navigan_api")
+    # No verification while the writer remains enabled.
+    assert db.execute(enqueue_sql,request).fetchone()["id"] is None
+    db.execute("RESET ROLE")
+    db.execute("SET LOCAL ROLE navigan_staging_writer_operator")
+    assert db.execute("SELECT migration_management.disable_staging_writer(%s,1) AS ok",[target]).fetchone()["ok"]
+    db.execute("RESET ROLE")
+    db.execute("SET LOCAL ROLE navigan_api")
+    job = db.execute(enqueue_sql,request).fetchone()["id"]
+    if not confirmed:
+        assert job is None
+        db.execute("RESET ROLE")
+        return
+    assert job.startswith("VRF-")
+    assert db.execute(enqueue_sql,request).fetchone()["id"] == job
+    db.execute("RESET ROLE")
+    as_session(db, foreign_login)
+    assert db.execute("SELECT * FROM migration_management.staging_verification_claim()").fetchone() is None
+    db.execute("RESET SESSION AUTHORIZATION")
+    as_session(db, login)
+    lease = db.execute("SELECT * FROM migration_management.staging_verification_claim()").fetchone()
+    assert lease["job_id"] == job
+    token = lease["lease_token"]
+    inputs_sql = "SELECT migration_management.staging_verification_inputs(%s,%s) AS data"
+    complete_sql = "SELECT migration_management.staging_verification_complete(%s,%s,%s) AS ok"
+    assert db.execute(inputs_sql,[job,token]).fetchone()["data"]["stage_id"] == stage_id
+    db.execute("RESET SESSION AUTHORIZATION")
+    as_session(db, foreign_login)
+    assert db.execute(inputs_sql,[job,token]).fetchone()["data"] is None
+    db.execute("RESET SESSION AUTHORIZATION")
+    as_session(db, login)
+    report = {"status":"HEALTHY","observedAt":datetime.now(timezone.utc).isoformat(),
+              "resources":[{**receipts[0]["identity"],"status":"CONFIGURED"}],
+              "controllerManagedClaims":[],"healthScope":"CONTROLLER_READINESS_AND_PVC_BINDING",
+              "applicationFunctionalHealth":"NOT_TESTED","dataMigration":"NOT_PERFORMED","trafficCutover":"NOT_PERFORMED"}
+    assert not db.execute(complete_sql,[job,token,Jsonb({**report,"resources":[]})]).fetchone()["ok"]
+    assert db.execute(complete_sql,[job,token,Jsonb(report)]).fetchone()["ok"]
+    assert not db.execute(complete_sql,[job,token,Jsonb(report)]).fetchone()["ok"]
+    db.execute("RESET SESSION AUTHORIZATION")
+    db.execute("SET LOCAL ROLE navigan_api")
+    observed = db.execute("SELECT migration_management.read_staging_verification(%s,%s) AS data",args[:2]).fetchone()["data"]
+    assert observed["latest"]["status"] == "PASSED"
+    assert observed["latest"]["report"] == report
+    db.execute("RESET ROLE")
+    assert db.execute("SELECT * FROM migration_management.staging_execution_plans WHERE stage_id=%s",
+                      [stage_id]).fetchone() == original
+    assert db.execute("SELECT * FROM migration_management.staging_execution_receipts WHERE stage_id=%s",
+                      [stage_id]).fetchall() == receipts

@@ -5,7 +5,10 @@ Parameters:
   WorkerImage:
     Type: String
     AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
-  ExecutionRoleArn: {Type: String}
+  ExecutionRoleArn:
+    Type: String
+    # The shared execution role uses the root IAM path; reject other paths.
+    AllowedPattern: 'arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@-]{1,64}'
   SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
   SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
   DatabaseProxyHost: {Type: String}
@@ -53,6 +56,18 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       RetentionInDays: 14
+  StagingWriterExecutionLogsPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub 'NaviganStagingWriterLogs-${TargetId}'
+      Roles:
+        - !Select [1, !Split ['/', !Ref ExecutionRoleArn]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${StagingWriterLogs}:log-stream:staging-writer/staging-writer/*'
   StagingWriterTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -88,6 +103,7 @@ Resources:
               awslogs-stream-prefix: staging-writer
   StagingWriterService:
     Type: AWS::ECS::Service
+    DependsOn: StagingWriterExecutionLogsPolicy
     Properties:
       Cluster: !Ref ClusterArn
       DesiredCount: !Ref DesiredCount

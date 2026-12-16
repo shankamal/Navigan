@@ -2,6 +2,7 @@
 """Preflight or start a separately approved managed private validator operation."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,12 +16,30 @@ PROJECT = "NaviganClusterInstaller"
 ROLE = f"arn:aws:iam::{ACCOUNT}:role/NaviganClusterInstallerRole"
 INSPECT = "inspect-migration-validator"
 BOOTSTRAP = "bootstrap-migration-validator"
+PREFLIGHT_BOOTSTRAP = "bootstrap-staging-preflight"
 BOOTSTRAP_INPUT = "NAVIGAN_VALIDATOR_BOOTSTRAP"
 ROOT = Path(__file__).resolve().parents[1]
-BUILDSPECS = (
+BUILDSPEC_SOURCES = (
     ROOT / "infrastructure/bootstrap/aws-connector-installer-v1.0.0/buildspec.yml",
     ROOT / "infrastructure/bootstrap/aws-customer-v1.2.0/connector-installer-buildspec.yml",
 )
+BUILDSPECS = tuple(path.with_name(path.stem + "-inline.yml") for path in BUILDSPEC_SOURCES)
+# Keep the existing inspected 68af976 installer compatible until an explicitly
+# approved release installs the reviewed new transport. It does not support
+# the new preflight bootstrap operation.
+LEGACY_BUILDSPEC_HASHES = frozenset({
+    "ea418e1109b13dadf833324038173d8fd51dcb888bdc62adaad499a105620b8d",
+    "bf6a45b45bdfa3c398401923ff758ef84751cfa49b55354e6bed772230e31775",
+})
+
+
+def reviewed_installed(installed, operation):
+    if not isinstance(installed, str):
+        return False
+    if any(installed == path.read_text() for path in BUILDSPECS):
+        return True
+    return (operation in (INSPECT, BOOTSTRAP)
+            and hashlib.sha256(installed.encode()).hexdigest() in LEGACY_BUILDSPEC_HASHES)
 
 
 def require(condition, message):
@@ -59,7 +78,7 @@ def registered_target(session, target_id):
 
 
 def preflight(session, target_id, namespace, operation=INSPECT):
-    require(operation in (INSPECT, BOOTSTRAP), "Choose a supported validator operation")
+    require(operation in (INSPECT, BOOTSTRAP, PREFLIGHT_BOOTSTRAP), "Choose a supported validator operation")
     require(re.fullmatch(r"CLU-[a-f0-9]{32}", target_id), "Use the registered cluster ID")
     require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace)
             and not namespace.startswith("kube-") and namespace != "default",
@@ -88,7 +107,7 @@ def preflight(session, target_id, namespace, operation=INSPECT):
     payload = {"operation": operation, "schemaVersion": "1.0",
                "clusterId": target_id, "clusterArn": expected_arn, "namespace": namespace}
     installed = project["source"].get("buildspec")
-    return payload, any(installed == path.read_text() for path in BUILDSPECS)
+    return payload, reviewed_installed(installed, operation)
 
 
 def main():
@@ -96,15 +115,20 @@ def main():
     parser.add_argument("--profile", default="navigan")
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--namespace", required=True)
-    parser.add_argument("--bootstrap", action="store_true",
-                        help="Choose the namespace, dry-run guard and scoped RBAC setup operation")
+    operations = parser.add_mutually_exclusive_group()
+    operations.add_argument("--bootstrap", action="store_true",
+                            help="Choose the namespace, dry-run guard and scoped RBAC setup operation")
+    operations.add_argument("--staging-preflight-bootstrap", action="store_true",
+                            help="Verify/setup the read-only guard on an existing active workload namespace")
     parser.add_argument("--start", action="store_true", help="Start the separately approved operation")
     parser.add_argument("--request-id", help="Stable CodeBuild idempotency token for an approved start")
     args = parser.parse_args()
     if args.start != bool(args.request_id):
         parser.error("--start and --request-id must be supplied together")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
-    operation = BOOTSTRAP if args.bootstrap else INSPECT
+    operation = PREFLIGHT_BOOTSTRAP if args.staging_preflight_bootstrap else (
+        BOOTSTRAP if args.bootstrap else INSPECT
+    )
     payload, installed = preflight(session, args.target_id, args.namespace, operation)
     print(json.dumps({"project": PROJECT, "reviewedBuildspecInstalled": installed, **payload}), flush=True)
     if args.start:
@@ -113,7 +137,7 @@ def main():
             projectName=PROJECT,
             idempotencyToken=args.request_id,
             environmentVariablesOverride=[{
-                "name": BOOTSTRAP_INPUT if args.bootstrap else "NAVIGAN_CONNECTOR_INSTALLATION",
+                "name": BOOTSTRAP_INPUT if operation != INSPECT else "NAVIGAN_CONNECTOR_INSTALLATION",
                 "value": json.dumps(payload, sort_keys=True, separators=(",", ":")),
                 "type": "PLAINTEXT",
             }],

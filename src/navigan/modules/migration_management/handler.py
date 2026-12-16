@@ -180,7 +180,7 @@ def route_of(method, path):
             if len(parts) == 3 and method == "GET":
                 return "validation_plan_get", identifier, parts[2]
             if len(parts) == 4 and method == "POST" and parts[3] in {"submit", "approve", "execute", "cancel", "staging-preflight",
-                "staging-submit", "staging-approve", "staging-execute", "staging-cancel"}:
+                "staging-submit", "staging-approve", "staging-execute", "staging-cancel", "staging-verify"}:
                 return "validation_plan_" + parts[3], identifier, parts[2]
         raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
 
@@ -265,7 +265,7 @@ def execute(event, principal, correlation):
         "validation_plan_create", "validation_plan_submit", "validation_plan_approve",
         "validation_plan_execute", "validation_plan_cancel", "validation_plan_staging-preflight",
         "validation_plan_staging-submit", "validation_plan_staging-approve",
-        "validation_plan_staging-execute", "validation_plan_staging-cancel",
+        "validation_plan_staging-execute", "validation_plan_staging-cancel", "validation_plan_staging-verify",
     }
     idempotent = mutating and route != "source_cluster_enrollment"
 
@@ -465,6 +465,9 @@ def execute(event, principal, correlation):
             status = 201
         elif route == "validation_plan_staging-preflight":
             value = validation_plans.request_staging_preflight(service, identifier, action, body)
+            status = 202
+        elif route == "validation_plan_staging-verify":
+            value = validation_plans.request_staging_verification(service, identifier, action, body)
             status = 202
         elif route.startswith("validation_plan_staging-"):
             stage_action = route.removeprefix("validation_plan_staging-")
