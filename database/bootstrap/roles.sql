@@ -197,3 +197,15 @@ DO $$ BEGIN
     END IF;
  END IF;
 END $$;
+
+-- Historic staging observation uses the existing read-only worker role.
+DO $$ BEGIN
+ IF to_regclass('migration_management.staging_verification_jobs') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION migration_management.enqueue_staging_verification(text,text,text,bigint,text),
+        migration_management.read_staging_verification(text,text) TO navigan_api;
+    GRANT EXECUTE ON FUNCTION migration_management.staging_verification_claim(),
+        migration_management.staging_verification_inputs(text,text),
+        migration_management.staging_verification_complete(text,text,jsonb),
+        migration_management.staging_verification_fail(text,text) TO navigan_scoped_staging_preflight;
+ END IF;
+END $$;

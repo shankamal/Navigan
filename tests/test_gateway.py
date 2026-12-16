@@ -129,7 +129,7 @@ def test_migration_routes_require_jwt_scope_and_least_privilege():
     plan_item = plan + "/{validationPlanId}"
     validation_routes = {f"GET {plan}", f"POST {plan}", f"GET {plan_item}",
                          *(f"POST {plan_item}/{action}" for action in ("submit", "approve", "execute", "cancel", "staging-preflight",
-                          "staging-submit", "staging-approve", "staging-execute", "staging-cancel"))}
+                          "staging-submit", "staging-approve", "staging-execute", "staging-cancel", "staging-verify"))}
     assert set(human_routes) == {
         *validation_routes,
         "POST /api/v1/migrations",

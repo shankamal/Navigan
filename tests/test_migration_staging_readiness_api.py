@@ -106,3 +106,54 @@ def test_staging_write_routes_disabled_by_default(monkeypatch):
             vp.authorize(service, "MIG-example", action)
         assert exc.value.code == "ROUTE_NOT_FOUND"
     service.repo.get.assert_not_called()
+
+
+def test_post_expiry_verification_default_off(monkeypatch):
+    import pytest
+    from navigan.shared.errors import ApiError
+    monkeypatch.setattr(vp, "staging_preflight_enabled", lambda: True)
+    monkeypatch.delenv("MIGRATION_STAGING_VERIFICATION_ENABLED", raising=False)
+    service = Mock()
+    with pytest.raises(ApiError) as exc:
+        vp.authorize(service, "MIG-example", "staging-verify")
+    assert exc.value.code == "ROUTE_NOT_FOUND"
+    service.repo.get.assert_not_called()
+
+
+def test_post_expiry_verification_retains_original_status(monkeypatch):
+    monkeypatch.setattr(vp, "staging_verification_enabled", lambda: True)
+    monkeypatch.setattr(vp, "staging_execution_enabled", lambda: False)
+    stage = {"status":"VERIFICATION_PENDING","stageDigest":"a"*64,"version":5}
+    service = Mock()
+    service.access.has.return_value = True
+    service.repo.db.execute.return_value.fetchone.side_effect = [
+        {"stage":stage}, {"verification":{"eligible":True,"latest":{"status":"PASSED"}}},
+    ]
+    result = vp.read_stage(service,"MIG-example","VAL-example")
+    assert result["status"] == "VERIFICATION_PENDING"
+    assert result["verification"]["latest"]["status"] == "PASSED"
+    assert result["canVerify"] is True
+    assert not result["canCancel"]
+
+
+def test_post_expiry_request_uses_scoped_authorization_and_seal(monkeypatch):
+    import pytest
+    from navigan.shared.errors import ApiError
+    service = Mock()
+    deny = Mock(side_effect=ApiError(403,"FORBIDDEN","Not authorized"))
+    monkeypatch.setattr(vp,"authorize",deny)
+    body = {"version":5,"planDigest":"a"*64,"reason":"Read-only verification"}
+    with pytest.raises(ApiError):
+        vp.request_staging_verification(service,"MIG-example","VAL-example",body)
+    service.repo.db.execute.assert_not_called()
+    allow = Mock()
+    monkeypatch.setattr(vp,"authorize",allow)
+    monkeypatch.setattr(vp,"read_stage",lambda *args: {"status":"VERIFICATION_PENDING"})
+    service.principal.user_id = "engineer"
+    service.correlation = "correlation"
+    service.repo.db.execute.return_value.fetchone.return_value = {"job_id":"VRF-example"}
+    assert vp.request_staging_verification(service,"MIG-example","VAL-example",body)["status"] == "VERIFICATION_PENDING"
+    allow.assert_called_once_with(service,"MIG-example","staging-verify",lock=True)
+    sql,params = service.repo.db.execute.call_args_list[0].args
+    assert "enqueue_staging_verification" in sql
+    assert params == ["MIG-example","VAL-example",body["planDigest"],5,"engineer"]

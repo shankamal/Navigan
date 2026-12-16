@@ -16,6 +16,7 @@ it.each([
   ["POST", [...base, plan, "staging-approve"]],
   ["POST", [...base, plan, "staging-execute"]],
   ["POST", [...base, plan, "staging-cancel"]],
+  ["POST", [...base, plan, "staging-verify"]],
 ])("allows scoped validation route %s %j", (method, path) => {
   expect(isAllowedRoute(method as string, path as string[])).toBe(true);
 });

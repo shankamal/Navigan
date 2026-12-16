@@ -24,6 +24,10 @@ Parameters:
   ApprovedRepositoryArns:
     Type: CommaDelimitedList
     AllowedPattern: 'arn:aws:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9]+([._/-][a-z0-9]+)*'
+  VerificationEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   DesiredCount:
     Type: Number
     Default: 0
@@ -101,6 +105,7 @@ Resources:
             - {Name: MIGRATION_STAGING_TARGET_ID, Value: !Ref TargetId}
             - {Name: MIGRATION_STAGING_CLUSTER_ARN, Value: !Ref TargetClusterArn}
             - {Name: MIGRATION_STAGING_ROLE_ARN, Value: !GetAtt StagingPreflightRole.Arn}
+            - {Name: MIGRATION_STAGING_VERIFICATION_ENABLED, Value: !Ref VerificationEnabled}
           LogConfiguration:
             LogDriver: awslogs
             Options:

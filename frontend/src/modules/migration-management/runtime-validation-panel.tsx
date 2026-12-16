@@ -76,6 +76,22 @@ const stagingIdentity = z.object({
   namespace: z.string(),
   name: z.string(),
 });
+const historicalVerificationSchema = z.object({
+  eligible: z.boolean(),
+  latest: z.object({
+    jobId: z.string(),
+    status: z.enum(["QUEUED", "RUNNING", "PASSED", "FAILED"]),
+    requestedAt: z.string(),
+    expiresAt: z.string(),
+    observedAt: z.string().nullable(),
+    reportDigest: z.string().nullable(),
+    report: z.object({
+      status: z.string(),
+      resources: z.array(stagingIdentity.extend({ status: z.string() })),
+      controllerManagedClaims: z.array(stagingIdentity.extend({ status: z.string() })),
+    }).nullable(),
+  }).nullable(),
+});
 const stagingSchema = z.object({
   stageId: z.string(),
   stageDigest: z.string(),
@@ -88,6 +104,8 @@ const stagingSchema = z.object({
   expectedResources: z.number(),
   nextAction: z.enum(["approve", "execute"]).optional(),
   canCancel: z.boolean(),
+  canVerify: z.boolean().optional(),
+  verification: historicalVerificationSchema.optional(),
   receipts: z.array(
     z.object({
       taskId: z.string(),
@@ -509,8 +527,11 @@ export function RuntimeValidationPanel({
   const planDetail = useQuery({
     queryKey: [...key, "run", resultPlanId],
     enabled: enabled && !!actorKey && !!resultPlanId,
-    refetchInterval:
-      currentPlan?.status === "QUEUED" && resultPlanId === currentRunPlanId
+    refetchInterval: (query) =>
+      (currentPlan?.status === "QUEUED" && resultPlanId === currentRunPlanId) ||
+      ["QUEUED", "RUNNING"].includes(
+        query.state.data?.stagingExecution?.verification?.latest?.status ?? "",
+      )
         ? 5_000
         : false,
     retry: false,
@@ -702,9 +723,10 @@ export function RuntimeValidationPanel({
   }
   async function changeStage(
     detail: z.infer<typeof planSchema>,
-    action: "preflight" | "submit" | "approve" | "execute" | "cancel",
+    action: "preflight" | "submit" | "approve" | "execute" | "cancel" | "verify",
   ) {
-    if (busy || detail.planId !== currentPlan?.planId || !detail.planDigest)
+    if (busy || !detail.planDigest ||
+        (action !== "verify" && detail.planId !== currentPlan?.planId))
       return;
     const stage = detail.stagingExecution;
     const isAdmission = action === "preflight" || action === "submit";
@@ -714,8 +736,9 @@ export function RuntimeValidationPanel({
     )
       return;
     if (action === "submit" && !detail.stagingCanSubmit) return;
+    if (action === "verify" && (!canEdit || !stage?.canVerify)) return;
     if (
-      !isAdmission &&
+      !isAdmission && action !== "verify" &&
       (!stage ||
         (action === "cancel" ? !stage.canCancel : stage.nextAction !== action))
     )
@@ -864,6 +887,46 @@ export function RuntimeValidationPanel({
                 before recovery.
               </p>
             )}
+            {stage.verification && (
+              <section aria-label="Post-expiry runtime verification">
+                <h5>Post-expiry runtime verification</h5>
+                {stage.verification.latest ? (
+                  <>
+                    <p>
+                      <strong>
+                        {stage.verification.latest.status === "PASSED"
+                          ? "Workloads staged — runtime verified"
+                          : stage.verification.latest.status}
+                      </strong>
+                      {" · "}{stage.verification.latest.jobId}
+                    </p>
+                    {stage.verification.latest.observedAt && (
+                      <p>Observed at: {new Date(stage.verification.latest.observedAt).toLocaleString()}</p>
+                    )}
+                    {stage.verification.latest.report && (
+                      <ul className={admission.evidenceList}>
+                        {[...stage.verification.latest.report.resources,
+                          ...stage.verification.latest.report.controllerManagedClaims].map((item) => (
+                          <li key={`verification/${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}>
+                            {item.kind} {item.namespace}/{item.name}: {item.status}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                ) : <p>No post-expiry observation recorded.</p>}
+                <p>Read-only controller readiness and PVC binding as of the observation.
+                  Historical execution status and receipts are unchanged.
+                  Claim ownership, application functionality, data migration and traffic cutover are not verified.</p>
+                {stage.canVerify && canEdit && (
+                  <button type="button" disabled={busy} onClick={() => void changeStage(detail, "verify")}>
+                    Verify staged workloads (read-only)
+                  </button>
+                )}
+                {!stage.verification.eligible && stage.status === "VERIFICATION_PENDING" &&
+                  <p>Current read-only worker readiness and fully confirmed closed-stage evidence are required.</p>}
+              </section>
+            )}
             {stage.receipts.length > 0 && (
               <details>
                 <summary>Resource creation receipts</summary>
@@ -880,7 +943,7 @@ export function RuntimeValidationPanel({
             {stage.runtimeReport && (
               <>
                 <p>
-                  Controller readiness and PVC binding:{" "}
+                  Original staging runtime report:{" "}
                   {stage.runtimeReport.status.replaceAll("_", " ")}
                 </p>
                 <p>

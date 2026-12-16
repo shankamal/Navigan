@@ -1,11 +1,11 @@
 {
   "version": 2,
   "sources": {
-    "infrastructure/template.yaml": "8c62d2f6631c8216abd33067daf2710f378f54917c04010adede71ef03c22e84",
+    "infrastructure/template.yaml": "e33cc51ae5be265d50f1b40dea9a42dae93808b39a07077d68690b5398937b43",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
     "infrastructure/modules/environment-management/template.yaml": "b836162e08d8387d29659f6efaba4eb5087f964771530f00dfd2b65ae9a5517e",
     "infrastructure/modules/cluster-management/template.yaml": "032170337a30a30ce4cb8e6757a4ebd3982d989fcc8d37f9ec6116917a3ba18c",
-    "infrastructure/modules/migration-management/template.yaml": "140d055eaf99ecb6ace57356eabfd45f6b63ca0a34cc4300011b0eba6ed41d3c",
+    "infrastructure/modules/migration-management/template.yaml": "5a66ab6f2f0cf2aa7352884841288f7e3606cd74dd687c2e1c85ba64c65f7525",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
   },
@@ -34,6 +34,7 @@
     "DevMigrationScopedValidationEnabled",
     "DevMigrationStagingPreflightEnabled",
     "DevMigrationStagingExecutionEnabled",
+    "DevMigrationStagingVerificationEnabled",
     "MigrationWorkspaceBucketName",
     "MigrationWorkspaceKmsKeyArn",
     "MigrationWorkspaceBucketOwner",
@@ -1357,6 +1358,15 @@
         "owner": {
           "captureStack": "root--MigrationManagement",
           "logicalId": "DevStagingSubmitRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingVerifyRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-verify",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingVerifyRoute"
         }
       },
       {
