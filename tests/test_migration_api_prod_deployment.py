@@ -806,3 +806,95 @@ def test_prepare_activation_uploads_templates_without_repackaging_code(monkeypat
     assert plan["originalCodeSha256"] == plan["newCodeSha256"] == "reviewed"
     assert plan["scopedValidatorActivation"]["registration"] == registration
     cfn.execute_change_set.assert_not_called()
+
+
+def staging_fixture():
+    before = original()
+    env = {"DB_NAME": "navigan", "MIGRATION_WORKSPACE_LAYOUT_VERSION": "2",
+           **dict.fromkeys(release.VALIDATOR_FLAGS, "true")}
+    before["Resources"]["MigrationFunction"]["Properties"]["Environment"]["Variables"] = env.copy()
+    config = {"Environment": {"Variables": env}}
+    routes = [{"RouteKey": key.replace("{validationPlanId}", "{planId}"),
+               "AuthorizationType": "JWT", **reference()} for key in release.VALIDATION_ROUTES]
+    return before, config, routes
+
+
+def test_staging_release_only_changes_code_flags_and_five_protected_routes():
+    before, config, routes = staging_fixture()
+    after = release.staging_template(before, config, "production-api", reference(), routes, {"S3Bucket": "new"})
+    assert set(after["Resources"]) - set(before["Resources"]) == set(release.STAGING_ROUTE_IDS.values())
+    for key, logical in release.STAGING_ROUTE_IDS.items():
+        assert after["Resources"][logical]["Properties"] == {
+            "ApiId": "production-api", "RouteKey": key.replace("{validationPlanId}", "{planId}"),
+            "AuthorizationType": "JWT", **reference()}
+        del after["Resources"][logical]
+    props = after["Resources"]["MigrationFunction"]["Properties"]
+    assert all(props["Environment"]["Variables"].pop(flag) == "true" for flag in release.STAGING_FLAGS)
+    props["Code"] = before["Resources"]["MigrationFunction"]["Properties"]["Code"]
+    assert after == before
+
+
+@pytest.mark.parametrize("bad", ["validator", "route", "alias", "active"])
+def test_staging_release_rejects_unsafe_current_configuration(bad):
+    before, config, routes = staging_fixture()
+    if bad in {"validator", "active"}:
+        flag = release.VALIDATOR_FLAGS[0] if bad == "validator" else release.STAGING_FLAGS[1]
+        value = "false" if bad == "validator" else "true"
+        config["Environment"]["Variables"][flag] = value
+        before["Resources"]["MigrationFunction"]["Properties"]["Environment"]["Variables"][flag] = value
+    else:
+        routes.append({"RouteKey": release.STAGING_ROUTES[0].replace("{validationPlanId}", "{planId}")
+                       if bad == "route" else release.STAGING_ROUTES[0],
+                       **reference(), "AuthorizationType": "NONE" if bad == "route" else "JWT"})
+    with pytest.raises(RuntimeError):
+        release.staging_template(before, config, "production-api", reference(), routes, {"S3Bucket": "new"})
+
+
+def test_staging_zip_replaces_only_scoped_api_modules(tmp_path):
+    modules = tmp_path / "src" / release.PREFIX
+    modules.mkdir(parents=True)
+    for module in release.STAGING_API_MODULES:
+        (modules / (module + ".py")).write_text("NEW = True\n")
+    baseline = tmp_path / "original.zip"
+    with zipfile.ZipFile(baseline, "w") as archive:
+        for module in ("handler", "validation_plans", "validation_preparation", "validation_contracts"):
+            archive.writestr(release.PREFIX + module + ".py", "OLD = True\n")
+        archive.writestr("unrelated/keep.py", "keep")
+    result = release.package_staging_api(baseline, tmp_path, source=tmp_path)
+    with zipfile.ZipFile(result) as archive:
+        for module in release.STAGING_API_MODULES:
+            assert archive.read(release.PREFIX + module + ".py") == b"NEW = True\n"
+        assert archive.read(release.PREFIX + "validation_preparation.py") == b"OLD = True\n"
+        assert archive.read("unrelated/keep.py") == b"keep"
+
+
+def test_staging_routes_reuse_existing_invoke_permission_without_new_grants():
+    session = Mock()
+    statement = {"Effect": "Allow", "Principal": {"Service": "apigateway.amazonaws.com"},
+                 "Action": "lambda:InvokeFunction", "Condition": {"ArnLike": {
+                     "AWS:SourceArn": f"arn:aws:execute-api:{release.REGION}:{release.ACCOUNT}:production-api/v1/*/api/v1/migrations*"}}}
+    session.client.return_value.get_policy.return_value = {"Policy": json.dumps({"Statement": [statement]})}
+    release.verify_staging_invoke_permission(session, "function", "production-api")
+    with pytest.raises(RuntimeError, match="MigrationInvokePermission"):
+        release.verify_staging_invoke_permission(session, "function", "other-api")
+
+
+@pytest.mark.parametrize("bad", [None, "checksum", "role", "grant"])
+def test_staging_database_requires_exact_ledger_and_function_privileges(monkeypatch, bad):
+    monkeypatch.setattr(release, "scoped_validator_database", lambda *args: {
+        "pending": [], "missingGroupRoles": []})
+    session = Mock()
+    ledger = {name: hashlib.sha256((ROOT / "database/migrations" / name).read_bytes()).hexdigest()
+              for name in release.STAGING_MIGRATIONS}
+    roles = dict.fromkeys(release.STAGING_ROLES, False)
+    if bad == "checksum":
+        ledger[release.STAGING_MIGRATIONS[-1]] = "drift"
+    if bad == "role":
+        roles.pop(release.STAGING_ROLES[-1])
+    session.client.return_value.execute_statement.return_value = {"formattedRecords": json.dumps([
+        {"ledger": ledger, "roles": roles, "api_grants": bad != "grant"}])}
+    if bad:
+        with pytest.raises(RuntimeError):
+            release.staging_database(session, "secret")
+    else:
+        assert release.staging_database(session, "secret")["migrations"] == ledger

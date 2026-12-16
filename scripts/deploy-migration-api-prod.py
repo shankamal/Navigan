@@ -65,6 +65,17 @@ VALIDATION_ROUTES = (
 ROUTE_IDS.update({route: f"NaviganProdValidationRoute{i}" for i, route in enumerate(VALIDATION_ROUTES)})
 ALLOWED_CHILD = {"MigrationFunction": "AWS::Lambda::Function", POLICY: "AWS::IAM::Policy",
                  PERMISSION: "AWS::Lambda::Permission", **{key: "AWS::ApiGatewayV2::Route" for key in ROUTE_IDS.values()}}
+STAGING_ROUTES = tuple(f"POST {VALIDATION_BASE}/{{validationPlanId}}/{action}"
+                       for action in ("staging-preflight", "staging-submit", "staging-approve",
+                                      "staging-execute", "staging-cancel"))
+STAGING_ROUTE_IDS = {route: f"NaviganProdStagingRoute{i}" for i, route in enumerate(STAGING_ROUTES)}
+ALLOWED_CHILD.update({key: "AWS::ApiGatewayV2::Route" for key in STAGING_ROUTE_IDS.values()})
+STAGING_FLAGS = ("MIGRATION_STAGING_PREFLIGHT_ENABLED", "MIGRATION_STAGING_EXECUTION_ENABLED")
+STAGING_MIGRATIONS = ("038_scoped_validator_inventory_refresh.sql",
+                      "039_scoped_staging_preflight.sql", "040_scoped_staging_execution.sql")
+STAGING_ROLES = ("navigan_scoped_staging_preflight", "navigan_staging_preflight_operator",
+                 "navigan_scoped_staging_writer", "navigan_staging_writer_operator")
+STAGING_API_MODULES = ("handler", "validation_plans", "staging_readiness", "staging_preflight", "staging_execution")
 PREFIX = "navigan/modules/migration_management/"
 SCOPED_VALIDATOR_API_BASELINE = "rDcGATW2jbXjI16F9cOugJIU/1e2KQ27WW6DN7aeaoI="
 SCOPED_VALIDATOR_MODULES = (
@@ -135,6 +146,16 @@ def check_checkout(*, scoped_validator=False):
         paths.extend(f"database/migrations/{name}" for name in SCOPED_VALIDATOR_MIGRATIONS)
     dirty = subprocess.check_output(["git", "status", "--porcelain", "--", *paths], cwd=ROOT, text=True)
     require(not dirty.strip(), "Review/commit local API release edits first; unrelated local files are preserved")
+
+
+def check_staging_checkout():
+    check_checkout(scoped_validator=True)
+    require(subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip() == "main",
+            "Use the merged main checkout for the PROD staging release")
+    require(not subprocess.check_output(["git", "status", "--porcelain", "--",
+                *[f"database/migrations/{name}" for name in STAGING_MIGRATIONS],
+                "database/bootstrap/roles.sql"], cwd=ROOT, text=True).strip(),
+            "Staging migration inputs differ from the reviewed checkout")
 
 
 def runtime(session, settings):
@@ -397,6 +418,125 @@ def verify_activation_baseline(config, foundation):
     return env
 
 
+def staging_collector_baseline(session, function, config):
+    repository = PARENT + "-workspace-repositories"
+    worker = session.client("lambda").get_function_configuration(FunctionName=repository)
+    require(worker.get("LastUpdateStatus") == "Successful", "Repository collector is not stable")
+    packages = {function: [config["RevisionId"], config["CodeSha256"]],
+                repository: [worker["RevisionId"], worker["CodeSha256"]]}
+    verify_layout_ready(session, expected_collector_sha=scoped_validator_collector_sha(),
+                        expected_lambda_packages={name: tuple(pin) for name, pin in packages.items()})
+    return packages
+
+
+def staging_database(session, secret_arn):
+    foundation = scoped_validator_database(session, secret_arn)
+    require(not foundation["pending"] and not foundation["missingGroupRoles"],
+            "Existing scoped validator database prerequisite is incomplete")
+    row, = json.loads(session.client("rds-data").execute_statement(
+        resourceArn=f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:aws-infra-platform-db",
+        secretArn=secret_arn, database="navigan", formatRecordsAs="JSON",
+        sql="""SELECT (SELECT json_object_agg(name,checksum) FROM platform.schema_migrations) AS ledger,
+            (SELECT json_object_agg(rolname,rolcanlogin) FROM pg_roles WHERE rolname IN
+             ('navigan_scoped_staging_preflight','navigan_staging_preflight_operator',
+              'navigan_scoped_staging_writer','navigan_staging_writer_operator')) AS roles,
+            has_function_privilege(current_user,'migration_management.enqueue_staging_preflight(text,text,text,text)','EXECUTE')
+            AND has_function_privilege(current_user,'migration_management.read_staging_preflight(text,text,text)','EXECUTE')
+            AND has_function_privilege(current_user,'migration_management.staging_completed_inputs(text,text,text)','EXECUTE')
+            AND has_function_privilege(current_user,'migration_management.submit_staging_execution(text,text,text,text,text)','EXECUTE')
+            AND has_function_privilege(current_user,'migration_management.change_staging_execution(text,text,bigint,text,text,text)','EXECUTE')
+            AND has_function_privilege(current_user,'migration_management.read_staging_execution(text,text)','EXECUTE') AS api_grants"""
+    )["formattedRecords"])
+    ledger, roles = (json.loads(row[k]) if isinstance(row[k], str) else row[k] or {} for k in ("ledger", "roles"))
+    checksums = {name: hashlib.sha256((ROOT / "database/migrations" / name).read_bytes()).hexdigest()
+                 for name in STAGING_MIGRATIONS}
+    require(all(ledger.get(name) == checksum for name, checksum in checksums.items()),
+            "Apply the reviewed staging migrations in order; missing or mismatched checksum")
+    require(roles == dict.fromkeys(STAGING_ROLES, False) and row["api_grants"] is True,
+            "Staging NOLOGIN groups or API function grants are incomplete")
+    return {"migrations": checksums, "groupRoles": roles, "apiGrants": True}
+
+
+def staging_routes_by_key(routes, reference):
+    verify_activation_routes(routes, reference)
+    _, variable = validation_routes_by_key(routes)
+    expected = {"AuthorizationType": "JWT", "AuthorizerId": reference["AuthorizerId"],
+                "AuthorizationScopes": reference.get("AuthorizationScopes", []), "Target": reference["Target"]}
+    by_key = {}
+    for route in STAGING_ROUTES:
+        key = route.replace("{validationPlanId}", variable)
+        alias = route.replace("{validationPlanId}", "{planId}" if variable == "{validationPlanId}" else "{validationPlanId}")
+        matches = [r for r in routes if r["RouteKey"] in (key, alias)]
+        require(len(matches) <= 1 and (not matches or matches[0]["RouteKey"] == key),
+                "Ambiguous staging route: " + route)
+        if matches:
+            require(all(matches[0].get(k, [] if k == "AuthorizationScopes" else None) == v
+                        for k, v in expected.items()), "Unexpected staging route protection: " + route)
+            by_key[route] = matches[0]
+    return by_key, variable, expected
+
+
+def verify_staging_invoke_permission(session, function, api):
+    policy = json.loads(session.client("lambda").get_policy(FunctionName=function)["Policy"])
+    expected = f"arn:aws:execute-api:{REGION}:{ACCOUNT}:{api}/v1/*/api/v1/migrations*"
+    require(any(statement.get("Effect") == "Allow"
+                and statement.get("Principal") == {"Service": "apigateway.amazonaws.com"}
+                and statement.get("Action") == "lambda:InvokeFunction"
+                and any(condition.get("AWS:SourceArn") == expected
+                        for condition in statement.get("Condition", {}).values())
+                for statement in policy.get("Statement", [])),
+            "Existing MigrationInvokePermission does not cover the five staging routes")
+
+
+def staging_template(original, config, api, reference, routes, code):
+    result = copy.deepcopy(original)
+    resources = result["Resources"]
+    props = resources["MigrationFunction"]["Properties"]
+    live = config["Environment"]["Variables"]
+    variables = props["Environment"]["Variables"]
+    require(all(variables.get(flag) == live.get(flag) for flag in (*VALIDATOR_FLAGS, *STAGING_FLAGS)),
+            "Live validator/staging flags differ from the managed template")
+    require(all(live.get(flag) == "true" for flag in VALIDATOR_FLAGS)
+            and live.get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2"
+            and live.get("DB_NAME") == "navigan"
+            and all(live.get(flag) in (None, "false") for flag in STAGING_FLAGS),
+            "Staging release requires active scoped admission and initially disabled staging")
+    by_key, variable, protection = staging_routes_by_key(routes, reference)
+    props["Code"] = code
+    variables.update(dict.fromkeys(STAGING_FLAGS, "true"))
+    for route, logical in STAGING_ROUTE_IDS.items():
+        if route in by_key:
+            continue
+        require(logical not in resources, "Staging route logical ID collision: " + logical)
+        resources[logical] = {"Type": "AWS::ApiGatewayV2::Route", "Properties": {
+            "ApiId": api, "RouteKey": route.replace("{validationPlanId}", variable), **protection}}
+    return result
+
+
+def package_staging_api(original, directory, source=ROOT):
+    replacements = {PREFIX + module + ".py":
+                    (source / "src" / (PREFIX + module + ".py")).read_bytes() for module in STAGING_API_MODULES}
+    for name, content in replacements.items():
+        ast.parse(content, filename=name)
+    target = directory / "MigrationFunction-updated.zip"
+    with zipfile.ZipFile(original) as old, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as new:
+        names = old.namelist()
+        require(len(set(names)) == len(names) and all(PREFIX + module + ".py" in names
+                for module in ("handler", "validation_plans", "validation_preparation", "validation_contracts")),
+                "Unexpected staging API baseline ZIP")
+        for entry in old.infolist():
+            if entry.filename.startswith(PREFIX) and entry.filename.endswith(".pyc") and (
+                    Path(entry.filename).name.split(".", 1)[0] in STAGING_API_MODULES):
+                continue
+            new.writestr(entry, replacements.pop(entry.filename) if entry.filename in replacements else old.read(entry))
+        for name, content in sorted(replacements.items()):
+            new.writestr(name, content)
+    with zipfile.ZipFile(target) as package:
+        require(sum(entry.file_size for entry in package.infolist()) <= 250 * 1024 * 1024,
+                "Lambda uncompressed package limit exceeded")
+    return target
+
+
 def package_scoped_validator(original, directory):
     replacements = {}
     for module in SCOPED_VALIDATOR_MODULES:
@@ -515,7 +655,7 @@ def unchanged_api_dependency(resource, before, proposed):
     return False
 
 
-def inspect_plan(cfn, identifier, *, function_only=False):
+def inspect_plan(cfn, identifier, *, function_only=False, staging_only=False):
     root = cfn.describe_change_set(ChangeSetName=identifier)
     require(root.get("Status") == "CREATE_COMPLETE" and root.get("ExecutionStatus") == "AVAILABLE", "Change set is not executable")
     require(root.get("StackName") == PARENT, "Unexpected root stack")
@@ -530,14 +670,20 @@ def inspect_plan(cfn, identifier, *, function_only=False):
     require(child.get("StackId", "").startswith(f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/{PARENT}-MigrationManagement-"), "Unexpected nested change-set target")
     child_changes = all_items(cfn, "describe_change_set", "Changes", ChangeSetName=nested)
     require(bool(child_changes), "Nested change set has no inspectable changes")
-    if function_only:
+    if function_only or staging_only:
         require(any(item.get("ResourceChange", {}).get("LogicalResourceId") == "MigrationFunction"
                     for item in child_changes), "Scoped validator plan must update the MigrationFunction")
     templates = None
     for item in child_changes:
         resource = item.get("ResourceChange", {})
         logical = resource.get("LogicalResourceId")
-        if logical not in ALLOWED_CHILD and resource.get("ResourceType") in {
+        if staging_only and logical in STAGING_ROUTE_IDS.values():
+            require(resource.get("Action") == "Add", "Existing staging route must not be modified")
+        if staging_only and logical not in {"MigrationFunction", *STAGING_ROUTE_IDS.values()}:
+            require(resource.get("ResourceType") in {
+                "AWS::ApiGatewayV2::Integration", "AWS::ApiGatewayV2::Route", "AWS::Lambda::Permission"},
+                "Unrelated staging change rejected: " + str(logical))
+        if (logical not in ALLOWED_CHILD or (staging_only and logical not in {"MigrationFunction", *STAGING_ROUTE_IDS.values()})) and resource.get("ResourceType") in {
                 "AWS::ApiGatewayV2::Integration", "AWS::ApiGatewayV2::Route", "AWS::Lambda::Permission"}:
             if templates is None:
                 templates = (
@@ -674,6 +820,14 @@ def verify_reviewed_artifact(session, cfn, plan, root_changes):
         "MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2",
         "Prepared workspace layout must remain v2")
     code = properties["Code"]
+    if "scopedStagingRelease" in plan:
+        settings = storage.preflight(session)
+        require(settings["function"] == plan["function"], "Unexpected staging release function")
+        _, config, api, reference, routes, _, _, current_template = runtime(session, settings)
+        require(config["RevisionId"] == plan["revision"], "Migration API changed during staging preflight")
+        verify_staging_invoke_permission(session, plan["function"], api)
+        require(staging_template(current_template, config, api, reference, routes, code) == template,
+                "Reviewed staging release changes only five protected routes, two flags and API code")
     if "scopedValidatorActivation" in plan:
         current_template = body(cfn.get_template(
             StackName=child["StackId"], TemplateStage="Processed")["TemplateBody"])
@@ -711,8 +865,13 @@ def execute(session, path):
     require(current["FunctionArn"].startswith(f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{PARENT}-"), "Unexpected Lambda target")
     require(current["RevisionId"] == plan["revision"] and current["CodeSha256"] == plan["originalCodeSha256"], "Production API changed since preparation")
     activation = plan.get("scopedValidatorActivation")
+    if "scopedStagingRelease" in plan:
+        require(not activation and not any(key in plan for key in (
+            "scopedValidatorFoundation", "collectorTransition", "admissionTargetId")),
+            "Conflicting PROD staging release modes")
     root_changes, _ = (inspect_plan(cfn, plan["changeSet"], function_only=True)
-                       if activation or "scopedValidatorFoundation" in plan else inspect_plan(cfn, plan["changeSet"]))
+                       if activation or "scopedValidatorFoundation" in plan else inspect_plan(cfn, plan["changeSet"], staging_only=True)
+                       if "scopedStagingRelease" in plan else inspect_plan(cfn, plan["changeSet"]))
     transition = plan.get("collectorTransition")
     if activation:
         require(not transition and "scopedValidatorFoundation" not in plan
@@ -753,6 +912,18 @@ def execute(session, path):
                 "Apply the separately approved scoped validator database plan before the API update")
         verify_reviewed_artifact(session, cfn, plan, root_changes)
         verify_layout_ready(session, expected_collector_sha=scoped_validator_collector_sha())
+    elif "scopedStagingRelease" in plan:
+        check_staging_checkout()
+        require(not transition and plan["scopedStagingRelease"]["sourceRevision"] == checkout_revision()
+                and plan.get("workspaceLayoutVersion") == "2", "Reviewed staging release checkout differs")
+        env = current.get("Environment", {}).get("Variables", {})
+        require(staging_database(session, env["DB_SECRET_ARN"]) == plan["scopedStagingRelease"]["database"],
+                "Staging database changed since preparation")
+        verify_reviewed_artifact(session, cfn, plan, root_changes)
+        require(staging_collector_baseline(session, plan["function"], current)
+                == plan["scopedStagingRelease"]["collectorPackages"],
+                "Collector package changed since staging preparation")
+        expected_staging_env = {**env, **dict.fromkeys(STAGING_FLAGS, "true")}
     elif transition is not None:
         require(plan.get("workspaceLayoutVersion") == "2" and
                 current.get("Environment", {}).get("Variables", {}).get("MIGRATION_WORKSPACE_LAYOUT_VERSION") == "2",
@@ -783,6 +954,12 @@ def execute(session, path):
             and env.get("MIGRATION_WORKSPACE_BUCKET") == plan["workspaceBucket"], "Production API configuration verification failed")
     if plan.get('workspaceLayoutVersion') is not None:
         require(env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')==plan['workspaceLayoutVersion'],'Deployed workspace layout does not match release plan')
+    if "scopedStagingRelease" in plan:
+        require(env == expected_staging_env, "Deployed staging environment differs from the plan")
+        settings = storage.preflight(session)
+        _, _, _, reference, routes, _, _, _ = runtime(session, settings)
+        require(set(staging_routes_by_key(routes, reference)[0]) == set(STAGING_ROUTES),
+                "Not all five JWT staging routes are live")
     if activation:
         require(env == expected_activation_env, "Deployed registry activation flags do not match the plan")
     if "scopedValidatorFoundation" in plan:
@@ -804,6 +981,8 @@ def main():
                         help="Review PROD validator prerequisites or prepare an API change set with dispatch disabled")
     parser.add_argument("--scoped-validator-activation", type=Path, metavar="FOUNDATION_PLAN",
                         help="Review or prepare the production registry activation using the deployed foundation plan")
+    parser.add_argument("--scoped-staging-release", action="store_true",
+                        help="Prepare migration 039/040 API code and five JWT routes after database and worker release gates")
     parser.add_argument("--pilot-target-id", help="Reviewed registered target for activation")
     parser.add_argument("--pilot-namespace", help="Single reviewed workload namespace for activation")
     parser.add_argument("--collector-transition", action="store_true", help="Pin live collector baselines during layout v2 preparation")
@@ -830,6 +1009,10 @@ def main():
             parser.error("Scoped activation requires a registered pilot target and workload namespace")
     elif args.pilot_target_id or args.pilot_namespace:
         parser.error("Pilot selectors require --scoped-validator-activation")
+    if args.scoped_staging_release and any((args.execute, args.verify_collector_transition,
+            args.collector_transition, args.scoped_validator_foundation, args.scoped_validator_activation,
+            args.admission_target_id, args.workspace_layout_version)):
+        parser.error("Scoped staging requires the existing scoped validator, layout and database")
     session = boto3.Session(profile_name=args.profile, region_name=REGION)
     if args.execute:
         execute(session, args.execute)
@@ -837,7 +1020,9 @@ def main():
     if args.verify_collector_transition:
         verify_collector_transition(session, args.verify_collector_transition)
         return 0
-    if args.scoped_validator_foundation or args.scoped_validator_activation:
+    if args.scoped_staging_release:
+        check_staging_checkout()
+    elif args.scoped_validator_foundation or args.scoped_validator_activation:
         check_checkout(scoped_validator=True)
     else:
         check_checkout()
@@ -882,7 +1067,14 @@ def main():
                       "database": database, "foundation": {key: foundation[key] for key in foundation_keys}}
         print("Reviewed scoped validator registration: " + json.dumps(registration))
     placeholder = {"S3Bucket": "preflight"}
-    if activation:
+    staging = None
+    if args.scoped_staging_release:
+        staging_template(child, config, api, reference, routes, placeholder)
+        verify_staging_invoke_permission(session, settings["function"], api)
+        staging = {"sourceRevision": checkout_revision(), "database": staging_database(session, env["DB_SECRET_ARN"])}
+        staging["collectorPackages"] = staging_collector_baseline(session, settings["function"], config)
+        print("Verified staging database and protected route plan: " + json.dumps(staging))
+    elif activation:
         scoped_activation_template(child)
     elif args.scoped_validator_foundation:
         scoped_validator_template(child, placeholder)
@@ -916,10 +1108,12 @@ def main():
             shutil.copyfileobj(response, stream)
         require(base64.b64encode(hashlib.sha256(original.read_bytes()).digest()).decode() == config["CodeSha256"], "Downloaded original package checksum mismatch")
         package = (package_scoped_validator(original, directory) if args.scoped_validator_foundation
+                   else package_staging_api(original, directory) if staging
                    else package_api(original, directory))
         transition = prepare_collector_transition(session, original, package) if args.collector_transition else None
         code, _ = upload(session, workspace, directory, "migration-api.zip", package.read_bytes())
         updated_child = (scoped_validator_template(child, code) if args.scoped_validator_foundation
+                         else staging_template(child, config, api, reference, routes, code) if staging
                          else child_template(child, config, api, reference, routes, env, workspace, code, policy))
         new_checksum = base64.b64encode(hashlib.sha256(package.read_bytes()).digest()).decode()
     _, child_url = upload(session, workspace, directory, "migration-template.json", json.dumps(updated_child).encode())
@@ -937,12 +1131,16 @@ def main():
     print("Prepared change set: " + identifier, flush=True)
     cfn.get_waiter("change_set_create_complete").wait(ChangeSetName=identifier, WaiterConfig={"Delay": 5, "MaxAttempts": 180})
     root_changes, child_changes = (inspect_plan(cfn, identifier, function_only=True)
-                                   if activation or args.scoped_validator_foundation else inspect_plan(cfn, identifier))
+                                   if activation or args.scoped_validator_foundation else inspect_plan(cfn, identifier, staging_only=True)
+                                   if staging else inspect_plan(cfn, identifier))
     plan = {"format": 1, "account": ACCOUNT, "region": REGION, "changeSet": identifier, "parentStamp": stamp(parent),
             "function": settings["function"], "revision": config["RevisionId"], "originalCodeSha256": config["CodeSha256"],
             "newCodeSha256": new_checksum,
             "workspaceBucket": workspace["WorkspaceBucketName"], "rootChanges": root_changes, "migrationChanges": child_changes,
             "workspaceLayoutVersion":env.get('MIGRATION_WORKSPACE_LAYOUT_VERSION')}
+    if staging:
+        plan["scopedStagingRelease"] = staging
+        verify_reviewed_artifact(session, cfn, plan, root_changes)
     if activation:
         plan["scopedValidatorActivation"] = activation
     if args.scoped_validator_foundation:
