@@ -1,6 +1,12 @@
 # Navigan active task
 
-## 15 December 2026 — scoped admission worker candidate
+## 16 December 2026 — active objective: admission dry-run fix validated
+
+RetailFlow scoped admission dry-run is functionally complete. See the top checkpoint in [CURRENT_STATE.md](CURRENT_STATE.md) for PR #70, PROD migration 038 receipt, renewed validator revision 1, new approved plan `VAL-6cf2c68a3c9947e6951c947e3ef1024d`, and completed job `RUN-89d4492789df4c76b19c66c29f1b75b3`. The job returned 17/17 PASSED Kubernetes DRY_RUN_CREATE results with no remediation required, completed before the deadline, and matched the approved digest. After-run connector inventory observed none of the 17 tested identities; EKS audit logs were disabled and earlier inventory coverage was degraded, so do not overclaim independent zero-persistence audit coverage. Only 17 of 22 selected definitions were rendered; staging and workload execution remain out of scope.
+
+**Next action:** retain evidence and close the scoped inventory-refresh blocker. Do not rerun, replay, deploy workloads, backfill, change mappings or begin unrelated implementation. The pilot shutdown or continued operation of the existing registered validator requires review of live state and separate authorization as specified by the pilot runbook. Review UI usability observations (image mappings, storage and claims, wizard controls) as a separate proposed scope only when the user requests it. Publish this continuity-only checkpoint for review only after publishing approval; merging remains a separate gate.
+
+## 15 December 2026 — scoped admission worker candidate (historical)
 
 Based on 68a4168. Migration 038 records a conservative evidence hash on new
 connector assessments. Registered workers can use newer equivalent reports
@@ -12,7 +18,7 @@ on drift, plus equivalent claim and renewal with the original snapshot.
 Run the scoped integration test in the full checkout before release. Review the
 patch before publication. Merge and deployment remain separate decisions.
 
-## Current action
+## Historical action — 14 December 2026 (superseded)
 
 PR #68 merged at `ec345be` and the frontend-only release is deployed as revision `:99`. ECS retained the reviewed digest, health/login checks passed, and the public bootstrap ZIP checksum matched. The PR #66 Migration API remains deployed. Both redesigned role views and the architect's approval were observed in authenticated screenshots. The live RetailFlow dry run is pending.
 
