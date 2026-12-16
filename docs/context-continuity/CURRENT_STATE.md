@@ -1,5 +1,17 @@
 # Navigan current state
 
+## 15 December 2026 — scoped admission worker candidate
+
+Based on 68a4168. Migration 038 records a conservative evidence hash on new
+connector assessments. Registered workers can use newer equivalent reports
+within the original validity window. Previous assessments retain exact matching.
+No backfill, replay, new draft, publication or rollout. Preserve the queued
+RetailFlow run and review its eventual status separately.
+Disposable PostgreSQL 16 checks covered claim, renewal and completion refusal
+on drift, plus equivalent claim and renewal with the original snapshot.
+Run the scoped integration test in the full checkout before release. Review the
+patch before publication. Merge and deployment remain separate decisions.
+
 ## 14 December 2026 admission handoff correction
 
 - Local branch `fix/migration-admission-handoff` returns the saved migration on an identical validated planning draft, preserving its revision and avoiding a planning audit write. Changed planning data still advances the revision. Both roles open Target & Compatibility directly when a current scope and a destination are saved. Continuing to source files from a saved scope uses navigation alone. A historical submitted or approved plan explains the context mismatch when present.

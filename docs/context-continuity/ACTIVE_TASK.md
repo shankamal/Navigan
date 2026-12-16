@@ -1,5 +1,17 @@
 # Navigan active task
 
+## 15 December 2026 — scoped admission worker candidate
+
+Based on 68a4168. Migration 038 records a conservative evidence hash on new
+connector assessments. Registered workers can use newer equivalent reports
+within the original validity window. Previous assessments retain exact matching.
+No backfill, replay, new draft, publication or rollout. Preserve the queued
+RetailFlow run and review its eventual status separately.
+Disposable PostgreSQL 16 checks covered claim, renewal and completion refusal
+on drift, plus equivalent claim and renewal with the original snapshot.
+Run the scoped integration test in the full checkout before release. Review the
+patch before publication. Merge and deployment remain separate decisions.
+
 ## Current action
 
 PR #68 merged at `ec345be` and the frontend-only release is deployed as revision `:99`. ECS retained the reviewed digest, health/login checks passed, and the public bootstrap ZIP checksum matched. The PR #66 Migration API remains deployed. Both redesigned role views and the architect's approval were observed in authenticated screenshots. The live RetailFlow dry run is pending.
