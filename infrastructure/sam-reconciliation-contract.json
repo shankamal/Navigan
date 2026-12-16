@@ -5,7 +5,7 @@
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
     "infrastructure/modules/environment-management/template.yaml": "b836162e08d8387d29659f6efaba4eb5087f964771530f00dfd2b65ae9a5517e",
     "infrastructure/modules/cluster-management/template.yaml": "032170337a30a30ce4cb8e6757a4ebd3982d989fcc8d37f9ec6116917a3ba18c",
-    "infrastructure/modules/migration-management/template.yaml": "0d6890c5b0af7ef346ac511790f7cc512646c8ebfebb9c3a539c5599341b0ab2",
+    "infrastructure/modules/migration-management/template.yaml": "0416947f8cf4d7a1c2aa836844f0c5e93444506204c855217521767a4ec9b11e",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
   },
@@ -1310,6 +1310,15 @@
         "owner": {
           "captureStack": "root--MigrationManagement",
           "logicalId": "DevValidationExecuteRoute"
+        }
+      },
+      {
+        "module": "MigrationManagement",
+        "sourceLogicalId": "DevStagingPreflightRoute",
+        "routeKey": "POST /api/v1/migrations/{migrationId}/validation-plans/{validationPlanId}/staging-preflight",
+        "owner": {
+          "captureStack": "root--MigrationManagement",
+          "logicalId": "DevStagingPreflightRoute"
         }
       },
       {

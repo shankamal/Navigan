@@ -21,14 +21,15 @@ from .validation_registrations import (
     read_registration, registration_digest, registration_matches, registry_enabled,
 )
 from .validation_results import read_job_evidence
-from .staging_readiness import build_scope, pending_report
+from .staging_readiness import admission_current, build_scope, pending_report
+from .staging_preflight import validate_report
 from .validation_target_preview import TargetPreviewSelection, build_package
 
 
 PRIVILEGES = {
     'create': 'migration.edit', 'submit': 'migration.submit',
     'approve': 'migration.approve', 'execute': 'migration.edit',
-    'cancel': 'migration.edit', 'list': 'migration.view', 'get': 'migration.view',
+    'cancel': 'migration.edit', 'staging-preflight': 'migration.edit', 'list': 'migration.view', 'get': 'migration.view',
 }
 
 
@@ -58,6 +59,10 @@ def admission_enabled():
             and os.environ.get('MIGRATION_EKS_ADMISSION_ENABLED') == 'true')
 
 
+def staging_preflight_enabled():
+    return admission_enabled() and registry_enabled() and os.environ.get('MIGRATION_STAGING_PREFLIGHT_ENABLED') == 'true'
+
+
 def admission_target(context, registration=None):
     if not admission_enabled():
         return False
@@ -76,6 +81,8 @@ def current_executor_registration(service, migration):
 
 def authorize(service, identifier, action, *, lock=False):
     service.require_source_first()
+    if action == 'staging-preflight' and not staging_preflight_enabled():
+        raise ApiError(404, 'ROUTE_NOT_FOUND', 'Endpoint not found.')
     preparation = os.environ.get('MIGRATION_TARGET_PREPARATION_ENABLED') == 'true'
     runtime = os.environ.get('MIGRATION_RUNTIME_VALIDATION_ENABLED') == 'true'
     # Keep existing offline releases diagnostic-only until admission is enabled.
@@ -439,22 +446,72 @@ def retrieve(service,identifier,plan_id=None):
                 # exact sealed scope for the final readiness screen without
                 # exposing manifests or marking the deployment executable.
                 if row["status"] == "COMPLETED" and row["context"].get("sourcePreparation"):
-                    stored = service.repo.db.execute(
-                        "SELECT i.task_inputs FROM migration_management.validation_plan_inputs i "
-                        "JOIN migration_management.validation_plans p ON p.plan_id=i.plan_id "
-                        "WHERE p.plan_id=%s AND p.migration_id=%s AND p.plan_digest=%s "
-                        "AND p.status='COMPLETED' AND p.approved_plan_digest=p.plan_digest",
-                        [plan_id, identifier, row["plan_digest"]],
-                    ).fetchone()
                     try:
-                        scope = build_scope(row, migration, stored["task_inputs"] if stored else None)
-                        response["stagingReadiness"] = pending_report(scope, run, now=datetime.now(timezone.utc))
+                        scope = completed_staging_scope(service.repo.db, row, migration)
+                        now = datetime.now(timezone.utc)
+                        response["stagingReadiness"] = pending_report(scope, run, now=now)
+                        if staging_preflight_enabled():
+                            stored = service.repo.db.execute(
+                                "SELECT migration_management.read_staging_preflight(%s,%s,%s) AS preflight",
+                                [identifier, plan_id, row["plan_digest"]],
+                            ).fetchone()
+                            preflight = stored["preflight"] if stored else None
+                            if preflight:
+                                status = preflight["status"]
+                                response["stagingPreflight"] = {
+                                    "jobId": preflight["jobId"], "status": status, "expiresAt": preflight["expiresAt"],
+                                }
+                                if status == "COMPLETED" and admission_current(scope, run, now):
+                                    try:
+                                        response["stagingReadiness"] = validate_report(scope, run, preflight["report"], now=now)
+                                    except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
+                                        response["stagingPreflight"]["status"] = "STALE"
+                                elif status == "COMPLETED":
+                                    response["stagingPreflight"]["status"] = "STALE"
                     except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
                         response["stagingReadiness"] = {"status": "BLOCKED", "executionReady": False,
                                                        "blockers": ["STAGING_SCOPE_REVIEW_REQUIRED"]}
         return response
     rows = service.repo.db.execute(f'SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s ORDER BY created_at DESC LIMIT 50',[identifier]).fetchall()
     return {'migrationId':identifier,'items':with_readiness(rows)}
+
+
+def completed_staging_scope(db, row, migration):
+    stored = db.execute(
+        "SELECT migration_management.staging_completed_inputs(%s,%s,%s) AS task_inputs",
+        [migration["migration_id"], row["plan_id"], row["plan_digest"]],
+    ).fetchone()
+    return build_scope(row, migration, stored["task_inputs"] if stored else None)
+
+
+def request_staging_preflight(service, identifier, plan_id, body):
+    migration = authorize(service, identifier, 'staging-preflight', lock=True)
+    db = service.repo.db
+    row = get_row(db, identifier, plan_id, lock=True)
+    if row["version"] != body["version"]:
+        fail('CONCURRENT_UPDATE', 'Reload the validation plan before requesting preflight.')
+    if row["status"] != "COMPLETED" or row["plan_digest"] != body.get("planDigest"):
+        fail('STAGING_ADMISSION_REQUIRED', 'Complete admission on the exact approved plan first.')
+    current = current_context(service, migration, row["context"]["workspaceId"])
+    if any(current.get(field) != row["context"].get(field) for field in (
+        "migrationVersion", "scopeDigest", "targetInventoryDigest", "targetConfigurationDigest",
+        "sourceInventoryDigest", "workspaceArtifactDigest",
+    )):
+        fail('STAGING_CONTEXT_CHANGED', 'Prepare and approve a current admission plan.')
+    try:
+        scope = completed_staging_scope(db, row, migration)
+    except (PreparationError, KeyError, TypeError, ValueError, AttributeError):
+        fail('STAGING_SCOPE_REVIEW_REQUIRED', 'Review the sealed resource scope before preflight.')
+    run = read_job_evidence(db, identifier, plan_id, row["approved_plan_digest"])
+    if not admission_current(scope, run, datetime.now(timezone.utc)):
+        fail('STAGING_ADMISSION_NOT_CURRENT', 'Current successful admission evidence is required.')
+    queued = db.execute("SELECT migration_management.enqueue_staging_preflight(%s,%s,%s,%s) AS job_id",
+                        [identifier, plan_id, row["plan_digest"], service.principal.user_id]).fetchone()
+    if not queued or not queued["job_id"]:
+        fail('STAGING_PREFLIGHT_UNAVAILABLE', 'Verify current target evidence and the separate preflight registration.')
+    audit(service, identifier, 'staging_preflight', row)
+    return {"migrationId": identifier, "planId": plan_id, "jobId": queued["job_id"],
+            "status": "ACCEPTED", "executionReady": False}
 
 
 def require_prepared(row, supplied_digest, now=None):
