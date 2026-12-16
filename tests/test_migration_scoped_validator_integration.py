@@ -32,6 +32,10 @@ def seed_admission_plan(db, customer, environment, target, registered_digest, *,
     target_config = {'clusterId': target}
     snapshot = {
         'connectorId': connector, 'sourceRevision': 1,
+        'source': 'CLUSTER_MANAGEMENT_CONNECTOR', 'coverageComplete': False,
+        'evidenceLevel': 'CONNECTOR_RUNTIME_INVENTORY', 'inventoryStatus': 'READY',
+        'naviganClusterId': target, 'clusterName': target, 'clusterStatus': 'ACTIVE',
+        'platform': 'EKS', 'inventoryExpiresAt': expires.isoformat(),
         'observedAt': now.isoformat(), 'expiresAt': expires.isoformat(),
     }
     doc = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'namespace': 'retailflow', 'name': 'web'}}
@@ -184,6 +188,20 @@ def test_registered_workers_cannot_claim_or_report_between_targets():
             ]
             db.execute("RESET ROLE")
 
+            def refresh(resources, metrics):
+                db.execute(
+                    """UPDATE cluster_management.cluster_runtime_inventories
+                       SET source_revision=source_revision+1, observed_at=clock_timestamp(),
+                           expires_at=clock_timestamp()+interval '15 minutes',
+                           resources=%s, metrics=%s WHERE cluster_id=%s""",
+                    [Jsonb(resources), Jsonb(metrics), targets[0]],
+                )
+
+            refresh([], {'apiDiscoveryCoreV1': 1})
+            as_session(db, logins[0])
+            assert db.execute('SELECT * FROM migration_management.scoped_validator_claim()').fetchone() is None
+            db.execute("RESET SESSION AUTHORIZATION")
+            refresh([], {})
             claims = []
             for (plan, run, _), login in zip(seeded, logins):
                 as_session(db, login)
@@ -206,7 +224,20 @@ def test_registered_workers_cannot_claim_or_report_between_targets():
                 )
                 return Jsonb([{'evidence':evidence.model_dump(mode='json'),'report':report}])
 
+            own = claims[0]
+            params = [own['job_id'], own['lease_token']]
+            refresh([{'kind': 'Node', 'name': 'changed'}], {})
             as_session(db, logins[0])
+            assert db.execute('SELECT migration_management.scoped_validator_inputs(%s,%s,true) AS inputs',
+                              params).fetchone()['inputs'] is None
+            assert not db.execute('SELECT migration_management.scoped_validator_complete(%s,%s,%s) AS done',
+                                  [*params, record(0)]).fetchone()['done']
+            db.execute("RESET SESSION AUTHORIZATION")
+            refresh([], {})
+            as_session(db, logins[0])
+            renewed = db.execute('SELECT migration_management.scoped_validator_inputs(%s,%s,true) AS inputs',
+                                 params).fetchone()['inputs']
+            assert renewed['worker_context']['target_snapshot']['sourceRevision'] == 1
             other = claims[1]
             assert not db.execute('SELECT migration_management.scoped_validator_inputs(%s,%s,true) AS inputs',
                                   [other['job_id'],other['lease_token']]).fetchone()['inputs']
