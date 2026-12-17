@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,7 +116,9 @@ def test_wrong_account_stops_before_database():
 
 def test_baseline_contains_only_append_read_privileges_for_target_assessments():
     roles=(ROOT/'database/bootstrap/roles.sql').read_text()
-    grants=[block for block in roles.split(';') if 'migration_management.migration_target_assessments' in block]
+    # Match the exact table identifier, not its identity sequence name.
+    target = re.compile(r'(?<![\w.])migration_management\.migration_target_assessments(?![\w.])')
+    grants = [block for block in roles.split(';') if target.search(block)]
     assert len(grants)==1
     assert 'GRANT SELECT,INSERT ON' in grants[0]
     assert 'UPDATE' not in grants[0] and 'DELETE' not in grants[0]
