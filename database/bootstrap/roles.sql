@@ -80,8 +80,27 @@ GRANT SELECT,INSERT ON
  migration_management.migration_status_history,
  migration_management.migration_audit_log,
  migration_management.source_cluster_audit_log TO navigan_api;
-GRANT USAGE ON ALL SEQUENCES
- IN SCHEMA migration_management TO navigan_api;
+-- Only the existing API-managed history/audit/assessment sequences.
+-- Operator/worker audit sequences introduced by migrations 037, 039 and 040
+-- are written through scoped SECURITY DEFINER functions, not by the API.
+GRANT USAGE ON SEQUENCE
+ migration_management.migration_status_history_history_id_seq,
+ migration_management.migration_audit_log_audit_id_seq,
+ migration_management.source_cluster_audit_log_audit_id_seq,
+ migration_management.migration_target_assessments_id_seq TO navigan_api;
+-- Re-bootstrap must also correct a prior broad grant without changing older
+-- schemas where the scoped worker migrations have not installed these objects.
+DO $$ BEGIN
+ IF to_regclass('migration_management.target_validator_audit_id_seq') IS NOT NULL THEN
+  REVOKE ALL ON SEQUENCE migration_management.target_validator_audit_id_seq FROM navigan_api;
+ END IF;
+ IF to_regclass('migration_management.staging_preflight_audit_id_seq') IS NOT NULL THEN
+  REVOKE ALL ON SEQUENCE migration_management.staging_preflight_audit_id_seq FROM navigan_api;
+ END IF;
+ IF to_regclass('migration_management.staging_writer_audit_id_seq') IS NOT NULL THEN
+  REVOKE ALL ON SEQUENCE migration_management.staging_writer_audit_id_seq FROM navigan_api;
+ END IF;
+END $$;
 
 -- Dynamic access management is the authorization source of truth.
 GRANT USAGE ON SCHEMA access_management TO navigan_api;
