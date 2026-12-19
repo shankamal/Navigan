@@ -316,6 +316,9 @@
   font-size: 12px;
 }
 .engineer .table .rowTitle strong {
+  text-wrap: balance;
+  word-break: normal;
+  display: block;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -376,4 +379,55 @@
   display: block;
   color: #805614;
   font-size: 12px;
+}
+
+.engineer .observed {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--navigan-action);
+  white-space: normal;
+}
+.evidence {
+  display: grid;
+  gap: 14px;
+}
+.evidence .confirmation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--navigan-action);
+}
+.evidence .counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.counts div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  padding: 12px;
+  background: var(--navigan-canvas);
+  border: 1px solid var(--navigan-panel-border);
+  border-radius: 8px;
+}
+.counts dt {
+  font-size: 13px;
+}
+.counts dd {
+  margin: 0;
+  color: var(--navigan-action);
+  font-size: 22px;
+  font-weight: 600;
+}
+.evidence summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.evidence details p {
+  margin: 8px 0;
+  font-size: 13px;
 }

@@ -457,6 +457,14 @@ it("shows verified outcomes across assessments, queues, filters and board withou
   fireEvent.click(row.getByText("View verification"));
   expect(open).toHaveBeenCalled();
   const dialog = within(screen.getByRole("dialog"));
+  expect(row.getByText(/^Verified$/).querySelector("time")).toHaveAttribute(
+    "datetime",
+  );
+  expect(dialog.getByText("Resources confirmed")).toBeVisible();
+  const technical = dialog.getByText("Technical details");
+  expect(technical.parentElement).not.toHaveAttribute("open");
+  fireEvent.click(technical);
+  expect(technical.parentElement).toHaveAttribute("open");
   expect(dialog.getByText("VRF-check")).toBeInTheDocument();
   expect(dialog.getByText("STG-original")).toBeInTheDocument();
   expect(dialog.getByText(/Open target/)).toHaveAttribute(

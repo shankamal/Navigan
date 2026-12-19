@@ -9,6 +9,22 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SourceConnectionScreen } from "@/modules/migration-management/source-connection-screen";
 
+const role = vi.hoisted(() => ({ engineer: false }));
+vi.mock("@/shared/auth/auth-provider", () => ({
+  useAuth: () => ({
+    identity: {
+      roles: [role.engineer ? "CLOUD_ENGINEER" : "PLATFORM_ARCHITECT"],
+      canCreate: true,
+    },
+  }),
+}));
+vi.mock("@/shared/config/runtime-config", () => ({
+  runtimeConfig: () => ({
+    migrationConnectorApiBaseUrl: "https://example.invalid",
+    migrationConnectorImageRepository: "example",
+    migrationConnectorImageDigest: "sha256:" + "1".repeat(64),
+  }),
+}));
 const api = vi.hoisted(() => ({
   customers: vi.fn(),
   list: vi.fn(),
@@ -80,6 +96,7 @@ async function identify() {
 beforeEach(() => {
   window.history.replaceState({}, "", "/migrations/new");
   vi.clearAllMocks();
+  role.engineer = false;
   api.customers.mockResolvedValue({
     items: [
       { customerId: "CUS-demo", name: "Demo customer", status: "ACTIVE" },
@@ -645,4 +662,213 @@ it("does not reinstall a live registration returned by backend registration reus
     screen.getByRole("button", { name: "Continue to discovery" }),
   ).toBeEnabled();
   expect(api.install).not.toHaveBeenCalled();
+});
+
+describe("Cloud Engineer source guide", () => {
+  const button = (name: string) => screen.getByRole("button", { name });
+  const click = (name: string) => fireEvent.click(button(name));
+  const change = (label: RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  async function start() {
+    open();
+    await identify();
+    click("Choose source cluster");
+    await screen.findByRole("heading", { name: "Choose a source cluster" });
+  }
+  async function add(ssm = true) {
+    await start();
+    fireEvent.click(
+      screen.getByRole("radio", { name: /Register new cluster/ }),
+    );
+    change(/Source cluster name/, "retailflow-source");
+    if (!ssm) change(/Cluster location/, "ON_PREMISES");
+    change(
+      ssm ? /AWS region/ : /Region or site location/,
+      ssm ? "ap-south-1" : "Chennai DC",
+    );
+    click("Choose delivery method");
+    if (ssm) {
+      change(/AWS account ID/, "123456789012");
+      change(/SSM managed instance ID/, "i-0123456789abcdef0");
+    }
+  }
+  beforeEach(() => {
+    role.engineer = true;
+    api.get.mockResolvedValue({
+      ...source,
+      connectorLastSeenAt: new Date().toISOString(),
+    });
+    api.createSource.mockResolvedValue(source);
+    api.install.mockResolvedValue({ commandId: "command-one" });
+  });
+  it("keeps the first page local, validates names and separates source registration from installation", async () => {
+    open();
+    await identify();
+    expect(screen.queryByLabelText(/Source cluster name/)).toBeNull();
+    change(/Assessment name/, "short");
+    click("Choose source cluster");
+    expect(screen.getByText(/Assessment name must/)).toBeVisible();
+    change(/Assessment name/, "Payments migration");
+    click("Choose source cluster");
+    fireEvent.click(
+      screen.getByRole("radio", { name: /Register new cluster/ }),
+    );
+    click("Choose delivery method");
+    expect(screen.getByText(/Enter a source cluster name/)).toBeVisible();
+    expect(screen.queryByLabelText(/AWS account ID/)).toBeNull();
+    expect(api.createSource).not.toHaveBeenCalled();
+    expect(api.createDraft).not.toHaveBeenCalled();
+  });
+  it("filters by name and location, excludes revoked or foreign registrations and requires verification", async () => {
+    api.list.mockResolvedValue({
+      items: [
+        { ...source, locationType: "CLOUD", cloudProvider: "AWS" },
+        { ...source, name: "wrong customer", customerId: "other" },
+        { ...source, name: "revoked", status: "REVOKED" },
+      ],
+    });
+    await start();
+    await screen.findByRole("radio", { name: /source-cluster/ });
+    expect(screen.queryByText("wrong customer")).toBeNull();
+    expect(screen.queryByText("revoked")).toBeNull();
+    change(/Find a source cluster/, "unrelated");
+    expect(screen.getByText(/No matching clusters/)).toBeVisible();
+    change(/Find a source cluster/, "source");
+    change(/Filter source locations/, "ON_PREMISES");
+    expect(screen.getByText(/No matching clusters/)).toBeVisible();
+    change(/Filter source locations/, "");
+    fireEvent.click(screen.getByRole("radio", { name: /source-cluster/ }));
+    click("Use selected cluster");
+    await screen.findByRole("button", { name: "Verify connection" });
+    expect(api.createSource).not.toHaveBeenCalled();
+    expect(api.install).not.toHaveBeenCalled();
+    expect(api.createDraft.mock.calls[0][0].source.discoveryMode).toBe(
+      "MANUAL",
+    );
+    api.get.mockResolvedValueOnce({
+      ...source,
+      connectorLastSeenAt: "2000-01-01T00:00:00Z",
+    });
+    click("Verify connection");
+    await screen.findByText(/Waiting for a recent/);
+    expect(screen.queryByText("Continue to discovery")).toBeNull();
+    click("Verify connection");
+    expect(await screen.findByText("Ready for discovery")).toBeVisible();
+    expect(button("Continue to discovery")).toBeEnabled();
+  });
+  it("saves only on explicit action and never installs on Save draft", async () => {
+    await add();
+    expect(api.createSource).not.toHaveBeenCalled();
+    click("Save draft");
+    await screen.findByRole("button", { name: "Verify connection" });
+    expect(api.createDraft).toHaveBeenCalledTimes(1);
+    expect(api.install).not.toHaveBeenCalled();
+    expect(api.enroll).not.toHaveBeenCalled();
+  });
+  it("starts SSM only on the installation action, then locks navigation while polling", async () => {
+    await add();
+    click("Save and install connector");
+    await screen.findByText("Waiting for the first heartbeat");
+    expect(api.install).toHaveBeenCalledTimes(1);
+    expect(api.enroll).not.toHaveBeenCalled();
+    expect(button("Back")).toBeDisabled();
+  });
+  it("blocks installation when an AWS association cannot be resolved", async () => {
+    api.get.mockResolvedValue({
+      ...source,
+      installationCheck: {
+        ...source.installationCheck,
+        canRestore: false,
+        message: "Registration conflict",
+      },
+    });
+    await add();
+    click("Save and install connector");
+    await screen.findByRole("button", { name: "Check host again" });
+    expect(screen.getAllByText(/Registration conflict/)).toHaveLength(1);
+    expect(api.install).not.toHaveBeenCalled();
+    expect(screen.queryByText("Continue to discovery")).toBeNull();
+  });
+  it.each(["MANUAL_HELM", "GITOPS"])(
+    "handles %s configuration without leaking enrollment tokens",
+    async (method) => {
+      const registered = { ...source, deliveryMethod: method };
+      api.createSource.mockResolvedValue(registered);
+      api.get.mockResolvedValue(registered);
+      api.enroll.mockResolvedValue({
+        sourceClusterId: source.sourceClusterId,
+        expiresAt: new Date(Date.now() + 90000).toISOString(),
+        enrollmentToken: "never-render-token",
+      });
+      await add(false);
+      expect(
+        screen.getByRole("radio", { name: "AWS Systems Manager" }),
+      ).toBeDisabled();
+      if (method === "GITOPS")
+        fireEvent.click(screen.getByRole("radio", { name: "GitOps delivery" }));
+      click("Save and generate configuration");
+      await screen.findByRole("button", {
+        name: "Download enrollment configuration",
+      });
+      expect(api.createSource.mock.calls[0][0].delivery.method).toBe(method);
+      expect(api.install).not.toHaveBeenCalled();
+      expect(api.enroll).toHaveBeenCalledTimes(1);
+      expect(document.body.textContent).not.toContain("never-render-token");
+    },
+  );
+  it("does not submit from search or bind a registration revoked after selection", async () => {
+    await start();
+    fireEvent.click(
+      await screen.findByRole("radio", { name: /source-cluster/ }),
+    );
+    expect(
+      fireEvent.keyDown(screen.getByLabelText("Find a source cluster"), {
+        key: "Enter",
+      }),
+    ).toBe(false);
+    expect(api.createDraft).not.toHaveBeenCalled();
+    api.get.mockResolvedValueOnce({ ...source, status: "REVOKED" });
+    click("Use selected cluster");
+    await screen.findByText(/Select an available source registration/);
+    expect(api.createDraft).not.toHaveBeenCalled();
+    expect(api.install).not.toHaveBeenCalled();
+  });
+  it("requires a new selection when the saved source was revoked", async () => {
+    window.history.replaceState({}, "", "/migrations/new?draft=MIG-demo");
+    api.getDraft.mockResolvedValue({
+      migrationId: "MIG-demo",
+      name: "Payments migration",
+      customerId: "CUS-demo",
+      status: "DRAFT",
+      sourceConfiguration: {
+        sourceClusterId: source.sourceClusterId,
+        discoveryMode: "MANUAL",
+      },
+    });
+    api.get.mockResolvedValue({ ...source, status: "REVOKED" });
+    api.list.mockResolvedValue({ items: [] });
+    open();
+    await screen.findByText(/saved registration was revoked/);
+    expect(button("Save changes")).toBeDisabled();
+    expect(api.updateDraft).not.toHaveBeenCalled();
+    expect(api.install).not.toHaveBeenCalled();
+  });
+  it("restores the saved selection without creating a second assessment", async () => {
+    window.history.replaceState({}, "", "/migrations/new?draft=MIG-demo");
+    api.getDraft.mockResolvedValue({
+      migrationId: "MIG-demo",
+      name: "Payments migration",
+      customerId: "CUS-demo",
+      status: "DRAFT",
+      sourceConfiguration: {
+        sourceClusterId: source.sourceClusterId,
+        discoveryMode: "MANUAL",
+      },
+    });
+    open();
+    await screen.findByRole("button", { name: "Verify connection" });
+    click("Back");
+    expect(button("Review connection")).toBeEnabled();
+    expect(api.createDraft).not.toHaveBeenCalled();
+  });
 });
