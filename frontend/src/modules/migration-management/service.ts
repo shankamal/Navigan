@@ -316,9 +316,10 @@ export const migrations = {
             connectorToken,
           },
           {
-            headers: {
-              "If-Match": String(version),
-            },
+            headers: writeHeaders({
+              key: crypto.randomUUID(),
+              version,
+            }),
           },
         )
       ).data,
