@@ -30,7 +30,7 @@ import {
   isMigrationPreviewEnabled,
 } from "@/shared/auth/permissions";
 import { normalizeApiError } from "@/shared/api/client";
-import { Button, PageHeading, Pagination } from "@/shared/components/ui";
+import { Button, Modal, PageHeading, Pagination } from "@/shared/components/ui";
 import {
   useCancelMigration,
   useDeleteMigrationAssessment,
@@ -50,6 +50,7 @@ import {
   platformName,
   type Scope,
 } from "./engineer-dashboard";
+import { useDashboardRuntime } from "./dashboard-runtime";
 import dashboard from "./engineer-dashboard.module.css";
 
 const pageSize = 5;
@@ -97,11 +98,13 @@ function platformLabel(platform: string) {
 }
 
 function statusLabel(status: string) {
+  if (status === "WORKLOADS_MIGRATED") return "Workloads Migrated";
   return status.replaceAll("_", " ").toLowerCase();
 }
 
 function statusTone(status: string) {
-  if (["APPROVED"].includes(status)) return styles.stageApproved;
+  if (["APPROVED", "WORKLOADS_MIGRATED"].includes(status))
+    return styles.stageApproved;
   if (["REJECTED", "CANCELLED"].includes(status)) return styles.stageBlocked;
   if (["SUBMITTED", "UNDER_REVIEW"].includes(status)) return styles.stageReview;
   if (["DISCOVERY_PENDING", "ASSESSING", "ASSESSMENT_READY"].includes(status))
@@ -147,10 +150,23 @@ function MigrationDashboard({
   const pagination = migrationsQuery.data?.pagination;
   const [page, setPage] = useState(0);
   const [scope, setScope] = useState<Scope>("all");
-  const migrationItems =
+  const records =
     engineer && migrationsQuery.isError
       ? []
       : (migrationsQuery.data?.items ?? []);
+  const evidence = useDashboardRuntime(
+    records,
+    engineer ? identity : null,
+    migrationsQuery.dataUpdatedAt,
+  );
+  const migrationItems = records.map((item) => ({
+    ...item,
+    displayStatus: evidence.has(item.migrationId)
+      ? "WORKLOADS_MIGRATED"
+      : item.status,
+  }));
+  const [selected, setSelected] = useState<string>();
+  const verification = selected ? evidence.get(selected) : undefined;
   const [view, setView] = useState<"LIST" | "BOARD">("LIST");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(engineer ? "ALL" : "ACTIVE");
@@ -185,14 +201,14 @@ function MigrationDashboard({
       if (
         engineer &&
         (!inScope(migration, scope, identity?.subject) ||
-          (phase !== "ALL" && stageInfo(migration.status)[0] !== phase))
+          (phase !== "ALL" && stageInfo(migration.displayStatus)[0] !== phase))
       )
         return false;
       const isArchived = ["CANCELLED"].includes(migration.status);
       const statusMatches =
         statusFilter === "ALL" ||
         (statusFilter === "ACTIVE" && !isArchived) ||
-        migration.status === statusFilter;
+        migration.displayStatus === statusFilter;
       const searchMatches =
         !term ||
         migration.name.toLowerCase().includes(term) ||
@@ -225,8 +241,11 @@ function MigrationDashboard({
   const filteredStatuses = new Set(
     migrationItems
       .filter((item) => inScope(item, scope, identity?.subject))
-      .map((item) => item.status),
+      .map((item) => item.displayStatus),
   );
+  // Preserve a selected filter if refreshed evidence removes its last match.
+  if (engineer && !["ALL", "ACTIVE"].includes(statusFilter))
+    filteredStatuses.add(statusFilter);
   const pageCount = Math.ceil(filteredMigrations.length / pageSize);
   const currentPage = Math.max(0, Math.min(page, pageCount - 1));
   const visible =
@@ -241,6 +260,13 @@ function MigrationDashboard({
       ? { ...lane, statuses: ["REJECTED", "FAILED"] }
       : lane,
   );
+  if (engineer && (evidence.size || statusFilter === "WORKLOADS_MIGRATED"))
+    boardStages.push({
+      label: "Workload migration",
+      statuses: ["WORKLOADS_MIGRATED"],
+      icon: CheckCircle2,
+      tone: "approved",
+    });
   if (engineer && migrationItems.some((m) => m.status === "CANCELLED"))
     boardStages.push({
       label: "Archived",
@@ -248,7 +274,7 @@ function MigrationDashboard({
       icon: FileText,
       tone: "draft",
     });
-  const extra = [...new Set(migrationItems.map((m) => m.status))].filter(
+  const extra = [...new Set(migrationItems.map((m) => m.displayStatus))].filter(
     (status) => !boardStages.some((l) => l.statuses.includes(status)),
   );
   if (engineer && extra.length)
@@ -302,6 +328,37 @@ function MigrationDashboard({
     <div
       className={`${styles.migrationWorkspace} ${overview.overview} ${engineer ? dashboard.engineer : ""}`}
     >
+      {verification && (
+        <Modal
+          title="Workload verification"
+          onClose={() => setSelected(undefined)}
+        >
+          <div className={dashboard.evidence}>
+            <strong>
+              {records.find((m) => m.migrationId === selected)?.name}
+            </strong>
+            <p>Runtime verified on {formatUpdated(verification.observedAt)}</p>
+            <p>
+              {verification.resources} resources confirmed ·{" "}
+              {verification.claims} controller-managed claims ready
+            </p>
+            <p>
+              Stage ID <code>{verification.stageId}</code>
+            </p>
+            {verification.jobId && (
+              <p>
+                Verification ID <code>{verification.jobId}</code>
+              </p>
+            )}
+            <Link
+              className={dashboard.next}
+              href={`/migrations/${selected}/plan`}
+            >
+              Open target &amp; compatibility
+            </Link>
+          </div>
+        </Modal>
+      )}
       <PageHeading
         title={engineer ? "Migration dashboard" : "Migration Overview"}
         description={
@@ -498,7 +555,9 @@ function MigrationDashboard({
                 </>
               )}
             </div>
-            <span className={styles.assessmentOnly}>Assessment only</span>
+            {!evidence.size && (
+              <span className={styles.assessmentOnly}>Assessment only</span>
+            )}
             {!migrationsQuery.isPending && !migrationsQuery.isError && (
               <span className={overview.resultCount} aria-live="polite">
                 {engineer
@@ -566,9 +625,9 @@ function MigrationDashboard({
                   <option value="ALL">All stages</option>
                   {[
                     ...new Set(
-                      [...filteredStatuses].map(
-                        (status) => stageInfo(status)[0],
-                      ),
+                      [...filteredStatuses]
+                        .map((status) => stageInfo(status)[0])
+                        .concat(phase === "ALL" ? [] : [phase]),
                     ),
                   ].map((name) => (
                     <option key={name} value={name}>
@@ -748,7 +807,7 @@ function MigrationDashboard({
                           <td>
                             <ClusterPath item={migration} />
                           </td>
-                          <td>{stageInfo(migration.status)[0]}</td>
+                          <td>{stageInfo(migration.displayStatus)[0]}</td>
                         </>
                       ) : (
                         <>
@@ -785,16 +844,21 @@ function MigrationDashboard({
                           data-tone={
                             engineer
                               ? boardStages.find((lane) =>
-                                  lane.statuses.includes(migration.status),
+                                  lane.statuses.includes(
+                                    migration.displayStatus,
+                                  ),
                                 )?.tone
                               : undefined
                           }
                           className={`${engineer ? dashboard.pill : ""} ${styles.stageBadge} ${statusTone(
-                            migration.status,
+                            migration.displayStatus,
                           )}`}
                         >
-                          {statusLabel(migration.status)}
+                          {statusLabel(migration.displayStatus)}
                         </span>
+                        {evidence.has(migration.migrationId) && (
+                          <RuntimeVerified assessment={migration.status} />
+                        )}
                       </td>
                       <td>
                         <span
@@ -806,12 +870,22 @@ function MigrationDashboard({
                       </td>
                       {engineer && (
                         <td>
-                          <Link
-                            className={dashboard.next}
-                            href={`/migrations/${migration.migrationId}${migration.status === "ASSESSMENT_READY" || migration.status === "APPROVED" ? "#assessment-report-title" : ""}`}
-                          >
-                            {stageInfo(migration.status)[1]}
-                          </Link>
+                          {evidence.has(migration.migrationId) ? (
+                            <button
+                              type="button"
+                              className={dashboard.next}
+                              onClick={() => setSelected(migration.migrationId)}
+                            >
+                              View verification
+                            </button>
+                          ) : (
+                            <Link
+                              className={dashboard.next}
+                              href={`/migrations/${migration.migrationId}${migration.status === "ASSESSMENT_READY" || migration.status === "APPROVED" ? "#assessment-report-title" : ""}`}
+                            >
+                              {stageInfo(migration.displayStatus)[1]}
+                            </Link>
+                          )}
                         </td>
                       )}
                       <td>
@@ -937,7 +1011,7 @@ function MigrationDashboard({
             >
               {boardStages.map((item) => {
                 const items = filteredMigrations.filter((migration) =>
-                  item.statuses.includes(migration.status),
+                  item.statuses.includes(migration.displayStatus),
                 );
                 return (
                   <section
@@ -976,10 +1050,24 @@ function MigrationDashboard({
                           </div>
                           <span
                             data-tone={engineer ? item.tone : undefined}
-                            className={`${engineer ? dashboard.pill : ""} ${styles.stageBadge} ${statusTone(migration.status)}`}
+                            className={`${engineer ? dashboard.pill : ""} ${styles.stageBadge} ${statusTone(migration.displayStatus)}`}
                           >
-                            {statusLabel(migration.status)}
+                            {statusLabel(migration.displayStatus)}
                           </span>
+                          {evidence.has(migration.migrationId) && (
+                            <>
+                              <RuntimeVerified assessment={migration.status} />
+                              <button
+                                type="button"
+                                className={dashboard.next}
+                                onClick={() =>
+                                  setSelected(migration.migrationId)
+                                }
+                              >
+                                View verification
+                              </button>
+                            </>
+                          )}
                           <small>{formatUpdated(migration.updatedAt)}</small>
                           <Link href={`/migrations/${migration.migrationId}`}>
                             View assessment <ArrowRight size={14} />
@@ -1008,5 +1096,22 @@ function MigrationDashboard({
         </section>
       </div>
     </div>
+  );
+}
+
+function RuntimeVerified({ assessment }: { assessment: string }) {
+  const review = ["SUBMITTED", "UNDER_REVIEW", "REJECTED"].includes(assessment);
+  return (
+    <>
+      <small className={dashboard.verified}>
+        <CheckCircle2 size={13} aria-hidden="true" />
+        Runtime verified
+      </small>
+      {review && (
+        <small className={dashboard.review}>
+          Assessment {statusLabel(assessment)}
+        </small>
+      )}
+    </>
   );
 }

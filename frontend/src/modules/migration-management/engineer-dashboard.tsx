@@ -31,8 +31,10 @@ const queues = [
   { key: "attention", icon: CircleAlert },
 ] as const;
 
-// Assessment status describes governance, never deployment or runtime health.
+// Keep the persisted governance status for actions, approvals and audit history.
+export type DashboardItem = MigrationSummary & { displayStatus: string };
 const states: Record<string, [string, string]> = {
+  WORKLOADS_MIGRATED: ["Workload migration", "View verification"],
   DRAFT: ["Source connection", "Continue assessment"],
   SOURCE_ENROLLMENT_PENDING: ["Source connection", "Check connector"],
   INVENTORY_DISCOVERING: ["Discovery", "View progress"],
@@ -53,11 +55,7 @@ export function stageInfo(status: string) {
     ? states[status]
     : ["Other", "Open assessment"];
 }
-export function inScope(
-  item: MigrationSummary,
-  scope: Scope,
-  subject?: string,
-) {
+export function inScope(item: DashboardItem, scope: Scope, subject?: string) {
   const mine = Boolean(subject && item.createdBy === subject);
   switch (scope) {
     case "all":
@@ -71,6 +69,7 @@ export function inScope(
     case "ready":
       return (
         mine &&
+        item.displayStatus !== "WORKLOADS_MIGRATED" &&
         ["DRAFT", "INVENTORY_READY", "ASSESSMENT_READY"].includes(item.status)
       );
     case "attention":
@@ -157,8 +156,10 @@ const segments = [
   { label: "Blocked", color: chartColors.blocked },
   { label: "Archived", color: chartColors.draft },
   { label: "Other", color: chartColors.unknown },
+  { label: "Workloads Migrated", color: chartColors.teal },
 ];
-function segment(item: MigrationSummary) {
+function segment(item: DashboardItem) {
+  if (item.displayStatus === "WORKLOADS_MIGRATED") return 6;
   if (item.status === "APPROVED") return 1;
   if (inScope(item, "review")) return 2;
   if (inScope(item, "attention")) return 3;
@@ -173,7 +174,7 @@ export function EngineerSummary({
   selectScope,
   unavailable,
 }: {
-  items: MigrationSummary[];
+  items: DashboardItem[];
   scope: Scope;
   subject?: string;
   selectScope: (scope: Scope) => void;
