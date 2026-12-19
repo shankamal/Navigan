@@ -10,6 +10,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { SourceDiscoveryScreen } from "@/modules/migration-management/source-discovery-screen";
 import { deploymentDiscovery } from "@/modules/migration-management/deployment-evidence-service";
 import { sourceWorkspaceReady } from "@/modules/migration-management/source-discovery-state";
+const role = vi.hoisted(() => ({ engineer: false }));
+vi.mock("@/shared/auth/auth-provider", () => ({
+  useAuth: () => ({
+    identity: {
+      roles: [role.engineer ? "CLOUD_ENGINEER" : "PLATFORM_ARCHITECT"],
+    },
+  }),
+}));
 vi.mock("@/modules/migration-management/deployment-evidence-service", () => ({
   deploymentDiscovery: {
     evidence: vi.fn().mockResolvedValue({
@@ -104,6 +112,7 @@ async function openDiagnostics() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  role.engineer = false;
   vi.mocked(deploymentDiscovery.settings).mockResolvedValue({
     version: 2,
     sourceClusterId: "SRC-db",
@@ -577,4 +586,220 @@ it("keeps source access visible when readiness is already satisfied", async () =
   });
   expect(access).toBeVisible();
   expect(access).toHaveAttribute("href", "/migrations/MIG-demo/source-access");
+});
+
+function engineer(status: string) {
+  role.engineer = true;
+  api.get.mockResolvedValue({ ...migration, status });
+  if (status !== "ASSESSMENT_READY") {
+    api.assessment.mockResolvedValue({ assessment: null });
+    api.inventory.mockResolvedValue({ inventory: null });
+    if (status !== "INVENTORY_READY" && status !== "ASSESSING")
+      api.catalogue.mockResolvedValue({ catalogue: null });
+  }
+  open();
+}
+it("CE-10 uses the six-stage rail and requires a deliberate discovery action", async () => {
+  engineer("DRAFT");
+  await screen.findByText("Ready for source discovery");
+  const rail = screen.getByRole("list", { name: "Migration workflow" });
+  const stages = within(rail).getAllByRole("listitem");
+  expect(stages).toHaveLength(6);
+  expect(stages[1]).toHaveAttribute("aria-current", "step");
+  expect(screen.getByRole("button", { name: "Inventory" })).toBeDisabled();
+  expect(api.discover).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Discover source inventory" }),
+  );
+  await waitFor(() => expect(api.discover).toHaveBeenCalledWith("MIG-demo", 6));
+  expect(api.discover).toHaveBeenCalledTimes(1);
+});
+it.each([
+  ["INVENTORY_DISCOVERING", "Source discovery in progress"],
+  ["ASSESSING", "Source assessment in progress"],
+])("shows %s without another write", async (status, title) => {
+  engineer(status);
+  expect(await screen.findByText(title)).toBeVisible();
+  expect(screen.getByText("In progress")).toBeVisible();
+  expect(
+    screen.queryByRole("link", { name: "Continue to migration scope" }),
+  ).toBeNull();
+  expect(api.discover).not.toHaveBeenCalled();
+  expect(api.assess).not.toHaveBeenCalled();
+});
+it("CE-12 shows catalogue counts, reserves detailed evidence for assessment", async () => {
+  engineer("INVENTORY_READY");
+  expect(await screen.findByText("Namespace catalogue ready")).toBeVisible();
+  expect(screen.getByText("Storage claims")).toBeVisible();
+  expect(screen.getByRole("button", { name: "View resources" })).toBeDisabled();
+  const run = screen.getByRole("button", { name: "Run source assessment" });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(api.assess).toHaveBeenCalledWith("MIG-demo", 6));
+  expect(api.discover).not.toHaveBeenCalled();
+});
+it("CE-13 combines resource search, namespace and kind across pages", async () => {
+  api.inventory.mockResolvedValue({
+    inventory: {
+      ...inventory,
+      resourceCount: 102,
+      resources: [
+        ...Array.from({ length: 101 }, (_, i) => ({
+          ...inventory.resources[0],
+          name: "api-" + i,
+        })),
+        { ...inventory.resources[0], kind: "ConfigMap", name: "api-config" },
+      ],
+    },
+  });
+  engineer("ASSESSMENT_READY");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "View resources" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Next resources" }));
+  expect(screen.getByText("Page 2 of 2")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Resource kind"), {
+    target: { value: "ConfigMap" },
+  });
+  expect(screen.getByText("Page 1 of 1")).toBeVisible();
+  expect(screen.getByText("api-config")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Find resource"), {
+    target: { value: "api-100" },
+  });
+  expect(screen.queryByText("api-config")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Resource kind"), {
+    target: { value: "Deployment" },
+  });
+  expect(screen.getByText("api-100")).toBeVisible();
+  expect(screen.queryByText("api-10")).toBeNull();
+});
+it("CE-15/16 filters source findings and keeps remediation within the selected scope", async () => {
+  const app = {
+    code: "POLICY",
+    severity: "BLOCKER",
+    category: "WORKLOAD",
+    message: "Review policy",
+    resourceName: "pay",
+    namespace: "payments",
+    remediation: "Adjust permissions",
+    resolutionSteps: ["Confirm owner"],
+  };
+  api.assessment.mockResolvedValue({
+    assessment: {
+      ...assessment,
+      findings: [
+        app,
+        {
+          ...app,
+          code: "STORAGE",
+          severity: "WARNING",
+          namespace: "kube-system",
+          message: "Review platform storage",
+        },
+        { ...app, code: "TARGET_CHECK", message: "Hidden target finding" },
+      ],
+    },
+  });
+  engineer("ASSESSMENT_READY");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Assessment (2)" }),
+  );
+  expect(screen.queryByText("Hidden target finding")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Blockers 1/ }));
+  expect(screen.queryByText("Review platform storage")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Find observations"), {
+    target: { value: "permissions" },
+  });
+  fireEvent.click(screen.getByText("Review policy", { selector: "strong" }));
+  expect(screen.getByText("Confirm owner")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Findings view"), {
+    target: { value: "platform" },
+  });
+  expect(screen.getByText("No findings in this view.")).toBeVisible();
+  fireEvent.click(screen.getByText("Clear filters"));
+  expect(
+    screen.getByText("Review platform storage", { selector: "strong" }),
+  ).toBeVisible();
+  expect(api.assess).not.toHaveBeenCalled();
+});
+it("CE-17 opens a read-only summary and retains the existing scope link", async () => {
+  engineer("ASSESSMENT_READY");
+  await screen.findByText("Inventory & assessment complete");
+  fireEvent.click(screen.getByRole("button", { name: "Summary" }));
+  expect(screen.getByText("Evidence for scope selection")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Continue to migration scope" }),
+  ).toHaveAttribute("href", "/migrations/MIG-demo/plan");
+  expect(api.assess).not.toHaveBeenCalled();
+  expect(api.discover).not.toHaveBeenCalled();
+});
+it("keeps stale inventory out of the guided scope handoff", async () => {
+  api.assessment.mockResolvedValue({
+    assessment: { ...assessment, inventoryDigest: "changed" },
+  });
+  engineer("ASSESSMENT_READY");
+  await screen.findByText("Authorised source");
+  expect(screen.getByRole("button", { name: "Summary" })).toBeDisabled();
+  expect(
+    screen.queryByRole("link", { name: "Continue to migration scope" }),
+  ).toBeNull();
+});
+it("withholds source details and results for a different registration", async () => {
+  api.source.mockResolvedValue({
+    name: "Wrong source",
+    customerId: "CUS-db",
+    sourceClusterId: "SRC-other",
+    status: "CONNECTED",
+    connectorLastSeenAt: new Date().toISOString(),
+  });
+  engineer("ASSESSMENT_READY");
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Wrong source")).toBeNull();
+  expect(screen.getByRole("button", { name: "Inventory" })).toBeDisabled();
+  expect(
+    screen.queryByRole("link", { name: "Continue to migration scope" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Refresh discovery" }),
+  ).toBeDisabled();
+});
+
+it("CE-10 keeps source access setup separate and blocks writes until ready", async () => {
+  vi.mocked(deploymentDiscovery.settings).mockResolvedValue({
+    version: 1,
+    configuration: { repositories: [], registries: [] },
+    githubOrganizations: [],
+    registryAdapters: [],
+    sourceClusterId: "SRC-db",
+    readyForDiscovery: false,
+  });
+  engineer("DRAFT");
+  await screen.findByText(/discovery setup is incomplete/);
+  expect(
+    screen.getByRole("link", { name: "Configure source access" }),
+  ).toHaveAttribute("href", "/migrations/MIG-demo/source-access");
+  expect(
+    screen.getByRole("button", { name: "Discover source inventory" }),
+  ).toBeDisabled();
+  expect(api.discover).not.toHaveBeenCalled();
+});
+it("CE-11 preserves guarded recovery and never claims progress on a missing heartbeat", async () => {
+  api.source.mockResolvedValue({
+    sourceClusterId: "SRC-db",
+    customerId: "CUS-db",
+    status: "STALE",
+    name: "Stale source",
+    installationCheck: {
+      canRestore: true,
+      message: "Check installation",
+      conflicts: [],
+    },
+  });
+  engineer("DISCOVERY_PENDING");
+  await screen.findByText("Waiting for source connector");
+  expect(screen.queryByText("In progress")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Restore source connection" }),
+  ).toBeEnabled();
+  expect(api.install).not.toHaveBeenCalled();
 });
