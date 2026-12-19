@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Users,
   XCircle,
   Trash2,
@@ -29,7 +30,7 @@ import {
   isMigrationPreviewEnabled,
 } from "@/shared/auth/permissions";
 import { normalizeApiError } from "@/shared/api/client";
-import { Button, PageHeading } from "@/shared/components/ui";
+import { Button, PageHeading, Pagination } from "@/shared/components/ui";
 import {
   useCancelMigration,
   useDeleteMigrationAssessment,
@@ -40,6 +41,18 @@ import { PlatformIcon } from "./platform-icon";
 import { MigrationPortfolioSummary } from "./migration-portfolio-summary";
 import overview from "./migration-overview.module.css";
 
+import {
+  ClusterPath,
+  EngineerSummary,
+  inScope,
+  scopes,
+  stageInfo,
+  platformName,
+  type Scope,
+} from "./engineer-dashboard";
+import dashboard from "./engineer-dashboard.module.css";
+
+const pageSize = 5;
 const lifecycle = [
   {
     label: "Draft",
@@ -112,11 +125,37 @@ function formatUpdated(value: string) {
 
 export function MigrationManagementPage() {
   const { identity } = useAuth();
-  const migrationsQuery = useMigrations();
-  const migrationItems = migrationsQuery.data?.items ?? [];
+  const engineer = identity?.roles.includes("CLOUD_ENGINEER") ?? false;
+  return (
+    <MigrationDashboard
+      key={`${identity?.subject}-${engineer}`}
+      engineer={engineer}
+      identity={identity}
+    />
+  );
+}
+
+function MigrationDashboard({
+  engineer,
+  identity,
+}: {
+  engineer: boolean;
+  identity: ReturnType<typeof useAuth>["identity"];
+}) {
+  const [batch, setBatch] = useState(0);
+  const migrationsQuery = useMigrations(engineer ? batch : 0);
+  const pagination = migrationsQuery.data?.pagination;
+  const [page, setPage] = useState(0);
+  const [scope, setScope] = useState<Scope>("all");
+  const migrationItems =
+    engineer && migrationsQuery.isError
+      ? []
+      : (migrationsQuery.data?.items ?? []);
   const [view, setView] = useState<"LIST" | "BOARD">("LIST");
   const [search, setSearch] = useState("");
-  const [stage, setStage] = useState("ACTIVE");
+  const [statusFilter, setStatusFilter] = useState(engineer ? "ALL" : "ACTIVE");
+  const [phase, setPhase] = useState("ALL");
+  const [showPlatforms, setShowPlatforms] = useState(false);
   const [source, setSource] = useState("ALL");
   const [target, setTarget] = useState("ALL");
   const canCreate =
@@ -131,27 +170,94 @@ export function MigrationManagementPage() {
   const targetPlatforms = [
     ...new Set(migrationItems.map((item) => item.targetPlatform)),
   ];
+  function selectScope(key: Scope) {
+    setScope(key);
+    setSearch("");
+    setSource("ALL");
+    setTarget("ALL");
+    setStatusFilter("ALL");
+    setPhase("ALL");
+    setPage(0);
+  }
   const filteredMigrations = useMemo(() => {
     const term = search.trim().toLowerCase();
     return migrationItems.filter((migration) => {
+      if (
+        engineer &&
+        (!inScope(migration, scope, identity?.subject) ||
+          (phase !== "ALL" && stageInfo(migration.status)[0] !== phase))
+      )
+        return false;
       const isArchived = ["CANCELLED"].includes(migration.status);
-      const stageMatches =
-        stage === "ALL" ||
-        (stage === "ACTIVE" && !isArchived) ||
-        migration.status === stage;
+      const statusMatches =
+        statusFilter === "ALL" ||
+        (statusFilter === "ACTIVE" && !isArchived) ||
+        migration.status === statusFilter;
       const searchMatches =
         !term ||
         migration.name.toLowerCase().includes(term) ||
         migration.migrationId.toLowerCase().includes(term) ||
-        migration.customerName.toLowerCase().includes(term);
+        migration.customerName.toLowerCase().includes(term) ||
+        (engineer &&
+          [migration.sourcePlatform, migration.targetPlatform].some(
+            (platform) =>
+              platformLabel(platform).includes(term) ||
+              platformName(platform).toLowerCase().includes(term),
+          ));
       return (
-        stageMatches &&
+        statusMatches &&
         searchMatches &&
         (source === "ALL" || migration.sourcePlatform === source) &&
         (target === "ALL" || migration.targetPlatform === target)
       );
     });
-  }, [migrationItems, search, source, stage, target]);
+  }, [
+    migrationItems,
+    search,
+    source,
+    statusFilter,
+    phase,
+    target,
+    engineer,
+    scope,
+    identity?.subject,
+  ]);
+  const filteredStatuses = new Set(
+    migrationItems
+      .filter((item) => inScope(item, scope, identity?.subject))
+      .map((item) => item.status),
+  );
+  const pageCount = Math.ceil(filteredMigrations.length / pageSize);
+  const currentPage = Math.max(0, Math.min(page, pageCount - 1));
+  const visible =
+    engineer && view === "LIST"
+      ? filteredMigrations.slice(
+          currentPage * pageSize,
+          (currentPage + 1) * pageSize,
+        )
+      : filteredMigrations;
+  const boardStages = lifecycle.map((lane) =>
+    engineer && lane.tone === "blocked"
+      ? { ...lane, statuses: ["REJECTED", "FAILED"] }
+      : lane,
+  );
+  if (engineer && migrationItems.some((m) => m.status === "CANCELLED"))
+    boardStages.push({
+      label: "Archived",
+      statuses: ["CANCELLED"],
+      icon: FileText,
+      tone: "draft",
+    });
+  const extra = [...new Set(migrationItems.map((m) => m.status))].filter(
+    (status) => !boardStages.some((l) => l.statuses.includes(status)),
+  );
+  if (engineer && extra.length)
+    boardStages.push({
+      label: "Other",
+      statuses: extra,
+      icon: CircleAlert,
+      tone: "draft",
+    });
   const awaitingReview = migrationItems.filter((migration) =>
     ["ASSESSMENT_READY", "SUBMITTED", "UNDER_REVIEW"].includes(
       migration.status,
@@ -193,9 +299,11 @@ export function MigrationManagementPage() {
     .sort((a, b) => b.count - a.count);
 
   return (
-    <div className={`${styles.migrationWorkspace} ${overview.overview}`}>
+    <div
+      className={`${styles.migrationWorkspace} ${overview.overview} ${engineer ? dashboard.engineer : ""}`}
+    >
       <PageHeading
-        title="Migration Overview"
+        title={engineer ? "Migration dashboard" : "Migration Overview"}
         description={
           "Discover workloads, assess compatibility, and govern migration " +
           "approval across Kubernetes and cloud platforms."
@@ -233,16 +341,59 @@ export function MigrationManagementPage() {
           Assessment deleted. Audit history and source connectors were retained.
         </p>
       )}
-      <MigrationPortfolioSummary
-        total={migrationItems.length}
-        lifecycle={lifecycleCounts}
-        approved={approvedCount}
-        paths={pathCounts}
-        pending={migrationsQuery.isPending}
-        error={migrationsQuery.isError}
-      />
+      {engineer ? (
+        <>
+          {(batch > 0 || (pagination?.totalPages ?? 0) > 1) && (
+            <div className={dashboard.batch}>
+              <span>
+                Metrics and filters apply to this group of up to 100 assessments
+                {pagination
+                  ? ` · Group ${batch + 1} of ${pagination.totalPages}`
+                  : ""}
+                .
+              </span>
+              <button
+                type="button"
+                disabled={batch === 0}
+                onClick={() => {
+                  selectScope(scope);
+                  setBatch(batch - 1);
+                }}
+              >
+                Previous group
+              </button>
+              <button
+                type="button"
+                disabled={!pagination || batch + 1 >= pagination.totalPages}
+                onClick={() => {
+                  selectScope(scope);
+                  setBatch(batch + 1);
+                }}
+              >
+                Next group
+              </button>
+            </div>
+          )}
+          <EngineerSummary
+            items={migrationItems}
+            scope={scope}
+            selectScope={selectScope}
+            subject={identity?.subject}
+            unavailable={migrationsQuery.isPending || migrationsQuery.isError}
+          />
+        </>
+      ) : (
+        <MigrationPortfolioSummary
+          total={migrationItems.length}
+          lifecycle={lifecycleCounts}
+          approved={approvedCount}
+          paths={pathCounts}
+          pending={migrationsQuery.isPending}
+          error={migrationsQuery.isError}
+        />
+      )}
 
-      {!migrationsQuery.isPending && !migrationsQuery.isError && (
+      {!engineer && !migrationsQuery.isPending && !migrationsQuery.isError && (
         <details
           id="migration-attention"
           className={overview.attentionDisclosure}
@@ -317,19 +468,47 @@ export function MigrationManagementPage() {
             className={`${styles.portfolioHeading} ${overview.assessmentHeading}`}
           >
             <div>
-              <h2>Migration assessments</h2>
-              <p>
-                Track source discovery, compatibility analysis and approval.
-              </p>
+              {engineer ? (
+                <>
+                  <h2 className={dashboard.rowTitle}>
+                    <ListChecks size={18} aria-hidden="true" />
+                    {scope === "all"
+                      ? view === "LIST"
+                        ? "Assessment list"
+                        : "Assessment board"
+                      : scopes[scope]}
+                  </h2>
+                  {scope === "mine" && <p>Active assessments you created.</p>}
+                  {scope === "ready" && (
+                    <p>
+                      Your drafts, available inventories and completed
+                      assessments to review.
+                    </p>
+                  )}
+                  {scope === "attention" && (
+                    <p>Rejected or failed assessments.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <h2>Migration assessments</h2>
+                  <p>
+                    Track source discovery, compatibility analysis and approval.
+                  </p>
+                </>
+              )}
             </div>
             <span className={styles.assessmentOnly}>Assessment only</span>
             {!migrationsQuery.isPending && !migrationsQuery.isError && (
-              <span className={overview.resultCount}>
-                {filteredMigrations.length} of {migrationItems.length} shown
+              <span className={overview.resultCount} aria-live="polite">
+                {engineer
+                  ? filteredMigrations.length !== migrationItems.length &&
+                    `${filteredMigrations.length} of ${migrationItems.length} match · Charts show all`
+                  : `${filteredMigrations.length} of ${migrationItems.length} shown`}
               </span>
             )}
             <div
-              className={styles.viewToggle}
+              className={`${styles.viewToggle} ${engineer ? dashboard.toggle : ""}`}
               role="group"
               aria-label="Assessment display"
             >
@@ -352,63 +531,139 @@ export function MigrationManagementPage() {
             </div>
           </div>
 
-          <div className={styles.filters}>
+          <div
+            className={`${styles.filters} ${engineer ? dashboard.filters : ""}`}
+          >
             <label className={styles.search}>
               <span>Search migrations</span>
               <div>
                 <Search size={17} aria-hidden="true" />
                 <input
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Migration, customer or ID"
+                  onChange={(event) => {
+                    setPage(0);
+                    setSearch(event.target.value);
+                  }}
+                  placeholder={
+                    engineer
+                      ? "Assessment, customer, ID or platform"
+                      : "Migration, customer or ID"
+                  }
                 />
               </div>
             </label>
-            <label>
-              <span>Stage</span>
-              <select
-                value={stage}
-                onChange={(event) => setStage(event.target.value)}
-              >
-                <option value="ACTIVE">Active assessments</option>
-                <option value="ALL">All stages</option>
-                {lifecycle.flatMap((item) =>
-                  item.statuses.map((status) => (
-                    <option value={status} key={status}>
-                      {statusLabel(status)}
+            {engineer && (
+              <label>
+                <span>Stage</span>
+                <select
+                  value={phase}
+                  onChange={(event) => {
+                    setPage(0);
+                    setPhase(event.target.value);
+                    setStatusFilter("ALL");
+                  }}
+                >
+                  <option value="ALL">All stages</option>
+                  {[
+                    ...new Set(
+                      [...filteredStatuses].map(
+                        (status) => stageInfo(status)[0],
+                      ),
+                    ),
+                  ].map((name) => (
+                    <option key={name} value={name}>
+                      {name}
                     </option>
-                  )),
+                  ))}
+                </select>
+              </label>
+            )}
+            <label>
+              <span>{engineer ? "Status" : "Stage"}</span>
+              <select
+                value={statusFilter}
+                onChange={(event) => {
+                  setPage(0);
+                  setStatusFilter(event.target.value);
+                }}
+              >
+                {(!engineer || (scope === "all" && phase === "ALL")) && (
+                  <option value="ACTIVE">Active assessments</option>
+                )}
+                <option value="ALL">
+                  {engineer ? "All statuses" : "All stages"}
+                </option>
+                {boardStages.flatMap((item) =>
+                  item.statuses
+                    .filter(
+                      (status) =>
+                        !engineer ||
+                        (filteredStatuses.has(status) &&
+                          (phase === "ALL" || stageInfo(status)[0] === phase)),
+                    )
+                    .map((status) => (
+                      <option value={status} key={status}>
+                        {statusLabel(status)}
+                      </option>
+                    )),
                 )}
               </select>
             </label>
-            <label>
-              <span>Source platform</span>
-              <select
-                value={source}
-                onChange={(event) => setSource(event.target.value)}
+            {engineer && (
+              <button
+                type="button"
+                className={dashboard.filterButton}
+                aria-expanded={showPlatforms}
+                onClick={() => setShowPlatforms(!showPlatforms)}
+                aria-label="Filter platforms"
+                title="Filter platforms"
               >
-                <option value="ALL">All sources</option>
-                {sourcePlatforms.map((platform) => (
-                  <option value={platform} key={platform}>
-                    {platformLabel(platform)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>Target platform</span>
-              <select
-                value={target}
-                onChange={(event) => setTarget(event.target.value)}
-              >
-                <option value="ALL">All targets</option>
-                {targetPlatforms.map((platform) => (
-                  <option value={platform} key={platform}>
-                    {platformLabel(platform)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <SlidersHorizontal size={16} aria-hidden="true" />
+                {(source !== "ALL" || target !== "ALL") && (
+                  <span>
+                    {Number(source !== "ALL") + Number(target !== "ALL")}
+                  </span>
+                )}
+              </button>
+            )}
+            {(!engineer || showPlatforms) && (
+              <>
+                <label>
+                  <span>Source platform</span>
+                  <select
+                    value={source}
+                    onChange={(event) => {
+                      setPage(0);
+                      setSource(event.target.value);
+                    }}
+                  >
+                    <option value="ALL">All sources</option>
+                    {sourcePlatforms.map((platform) => (
+                      <option value={platform} key={platform}>
+                        {platformLabel(platform)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Target platform</span>
+                  <select
+                    value={target}
+                    onChange={(event) => {
+                      setPage(0);
+                      setTarget(event.target.value);
+                    }}
+                  >
+                    <option value="ALL">All targets</option>
+                    {targetPlatforms.map((platform) => (
+                      <option value={platform} key={platform}>
+                        {platformLabel(platform)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
           </div>
 
           {migrationsQuery.isPending && (
@@ -436,53 +691,105 @@ export function MigrationManagementPage() {
               <Search size={28} aria-hidden="true" />
               <h3>No matching migrations</h3>
               <p>Clear or change the filters to see other assessments.</p>
+              {engineer && (
+                <Button variant="secondary" onClick={() => selectScope("all")}>
+                  Reset filters
+                </Button>
+              )}
             </div>
           )}
           {filteredMigrations.length > 0 && view === "LIST" && (
-            <div className={styles.tableScroller}>
-              <table className={styles.portfolioTable}>
+            <div
+              className={`${styles.tableScroller} ${engineer ? dashboard.scroll : ""}`}
+            >
+              <table
+                className={`${styles.portfolioTable} ${engineer ? dashboard.table : ""}`}
+              >
                 <thead>
                   <tr>
-                    <th>Migration</th>
-                    <th>Customer</th>
-                    <th>Migration path</th>
+                    {engineer ? (
+                      <>
+                        <th>Assessment</th>
+                        <th>Cluster path (Source → Target)</th>
+                      </>
+                    ) : (
+                      <>
+                        <th>Migration</th>
+                        <th>Customer</th>
+                        <th>Migration path</th>
+                      </>
+                    )}
                     <th>Stage</th>
+                    {engineer && <th>Status</th>}
                     <th>Updated</th>
+                    {engineer && <th>Next action</th>}
                     <th aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredMigrations.map((migration) => (
+                  {visible.map((migration) => (
                     <tr key={migration.migrationId}>
-                      <td>
-                        <Link href={`/migrations/${migration.migrationId}`}>
-                          <strong>{migration.name}</strong>
-                          <span>{migration.migrationId}</span>
-                        </Link>
-                      </td>
-                      <td>{migration.customerName}</td>
-                      <td>
-                        <div className={styles.platformPath}>
-                          <span className={styles.sourcePlatform}>
-                            <PlatformIcon
-                              size="compact"
-                              platform={migration.sourcePlatform}
-                            />
-                            {platformLabel(migration.sourcePlatform)}
-                          </span>
-                          <ArrowRight size={14} aria-hidden="true" />
-                          <span className={styles.targetPlatform}>
-                            <PlatformIcon
-                              size="compact"
-                              platform={migration.targetPlatform}
-                            />
-                            {platformLabel(migration.targetPlatform)}
-                          </span>
-                        </div>
-                      </td>
+                      {engineer ? (
+                        <>
+                          <td>
+                            <Link
+                              href={`/migrations/${migration.migrationId}`}
+                              title={migration.migrationId}
+                              className={dashboard.rowTitle}
+                              data-platform={migration.sourcePlatform}
+                            >
+                              <Boxes aria-hidden="true" size={18} />
+                              <div>
+                                <strong>{migration.name}</strong>
+                                <span>{migration.customerName}</span>
+                              </div>
+                            </Link>
+                          </td>
+                          <td>
+                            <ClusterPath item={migration} />
+                          </td>
+                          <td>{stageInfo(migration.status)[0]}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td>
+                            <Link href={`/migrations/${migration.migrationId}`}>
+                              <strong>{migration.name}</strong>
+                              <span>{migration.migrationId}</span>
+                            </Link>
+                          </td>
+                          <td>{migration.customerName}</td>
+                          <td>
+                            <div className={styles.platformPath}>
+                              <span className={styles.sourcePlatform}>
+                                <PlatformIcon
+                                  size="compact"
+                                  platform={migration.sourcePlatform}
+                                />
+                                {platformLabel(migration.sourcePlatform)}
+                              </span>
+                              <ArrowRight size={14} aria-hidden="true" />
+                              <span className={styles.targetPlatform}>
+                                <PlatformIcon
+                                  size="compact"
+                                  platform={migration.targetPlatform}
+                                />
+                                {platformLabel(migration.targetPlatform)}
+                              </span>
+                            </div>
+                          </td>
+                        </>
+                      )}
                       <td>
                         <span
-                          className={`${styles.stageBadge} ${statusTone(
+                          data-tone={
+                            engineer
+                              ? boardStages.find((lane) =>
+                                  lane.statuses.includes(migration.status),
+                                )?.tone
+                              : undefined
+                          }
+                          className={`${engineer ? dashboard.pill : ""} ${styles.stageBadge} ${statusTone(
                             migration.status,
                           )}`}
                         >
@@ -490,13 +797,30 @@ export function MigrationManagementPage() {
                         </span>
                       </td>
                       <td>
-                        <span className={styles.updated}>
+                        <span
+                          className={`${styles.updated} ${engineer ? dashboard.time : ""}`}
+                        >
                           <Clock3 size={14} aria-hidden="true" />
                           {formatUpdated(migration.updatedAt)}
                         </span>
                       </td>
+                      {engineer && (
+                        <td>
+                          <Link
+                            className={dashboard.next}
+                            href={`/migrations/${migration.migrationId}${migration.status === "ASSESSMENT_READY" || migration.status === "APPROVED" ? "#assessment-report-title" : ""}`}
+                          >
+                            {stageInfo(migration.status)[1]}
+                          </Link>
+                        </td>
+                      )}
                       <td>
-                        <details className={styles.rowMenu}>
+                        <details
+                          className={styles.rowMenu}
+                          name={
+                            engineer ? "engineer-assessment-actions" : undefined
+                          }
+                        >
                           <summary aria-label={`Actions for ${migration.name}`}>
                             <MoreVertical size={18} />
                           </summary>
@@ -608,10 +932,10 @@ export function MigrationManagementPage() {
           )}
           {filteredMigrations.length > 0 && view === "BOARD" && (
             <div
-              className={styles.assessmentBoard}
+              className={`${styles.assessmentBoard} ${engineer ? dashboard.board : ""}`}
               aria-label="Assessment workflow board"
             >
-              {lifecycle.map((item) => {
+              {boardStages.map((item) => {
                 const items = filteredMigrations.filter((migration) =>
                   item.statuses.includes(migration.status),
                 );
@@ -651,7 +975,8 @@ export function MigrationManagementPage() {
                             </span>
                           </div>
                           <span
-                            className={`${styles.stageBadge} ${statusTone(migration.status)}`}
+                            data-tone={engineer ? item.tone : undefined}
+                            className={`${engineer ? dashboard.pill : ""} ${styles.stageBadge} ${statusTone(migration.status)}`}
                           >
                             {statusLabel(migration.status)}
                           </span>
@@ -667,6 +992,17 @@ export function MigrationManagementPage() {
                   </section>
                 );
               })}
+            </div>
+          )}
+          {engineer && view === "LIST" && filteredMigrations.length > 0 && (
+            <div className={dashboard.pager}>
+              <Pagination
+                page={currentPage}
+                pageSize={pageSize}
+                totalElements={filteredMigrations.length}
+                totalPages={pageCount}
+                onChange={setPage}
+              />
             </div>
           )}
         </section>

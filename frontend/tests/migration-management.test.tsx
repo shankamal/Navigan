@@ -408,7 +408,7 @@ describe("Migration UI", () => {
     render(<MigrationManagementPage />);
 
     expect(
-      screen.getByRole("heading", { name: "Migration Overview" }),
+      screen.getByRole("heading", { name: "Migration dashboard" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Assessment only")).toBeInTheDocument();
     expect(
@@ -752,7 +752,10 @@ it("offers delete for every assessment status and confirms the specific assessme
     fireEvent.change(screen.getByLabelText("Stage"), {
       target: { value: "ALL" },
     });
-    for (const status of statuses) {
+    for (const [index, status] of statuses.entries()) {
+      if (index > 0 && index % 5 === 0) {
+        fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+      }
       const actions = screen.getByLabelText(`Actions for Assessment ${status}`);
       fireEvent.click(actions);
       const button = within(actions.parentElement!).getByRole("button", {
