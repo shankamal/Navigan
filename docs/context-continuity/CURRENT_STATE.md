@@ -1,5 +1,41 @@
 # Navigan current state
 
+## 19 December 2026 — Cloud Engineer workload status, local review candidate
+
+The user supplied an authenticated Cloud Engineer screenshot of the CE-01 dashboard after release. It showed DBS_Migration_Assessment_Prod_02 as Assessment Ready even though the read-only staging verification had passed. This confirms the dashboard rendered for that account. Full post-release acceptance of both roles remains unconfirmed.
+
+The approved correction is limited to the Cloud Engineer dashboard for all qualifying assessments. GitHub main was rechecked at `5bd63daf9a51e2d3f31875ff4865899111a015ba` (PR #79). Review candidate `Navigan_CE01_Runtime_Status.patch` targets that revision on `review/migration-dashboard-runtime-status`. The frontend diff from `git diff --binary -- frontend` has SHA-256 `2637968639e6600e8ad02e9b325dcbfc98c83a3ac0bb53032eee67e375267866`. The local snapshot contains selected GitHub sources. No application changes have been published, merged or deployed for this correction.
+
+In `frontend/src/modules/migration-management/`, dashboard-runtime.ts uses existing authorized GET requests for the current validation plan, selected target and staging evidence. Reads are limited to two concurrent evidence lookups per dashboard and refreshed with the assessment list. No polling, verification requests, new API, database, infrastructure or permission changes. An original healthy STAGED report or a later PASSED healthy observation on a recorded stage qualifies only with matching assessment version, customer, target, current completed plan, confirmed receipts, resources and ready claims. Missing or inaccessible evidence preserves the assessment display.
+
+index.tsx, engineer-dashboard.tsx and engineer-dashboard.module.css show Workload migration, Workloads Migrated, Runtime verified and a View verification dialog with the observation time. The list, board, status chart, filters and Ready for me use the derived result. The original assessment controls governance queues, permissions, report access and actions. The Platform Architect overview and downstream workflows are unchanged. The observation is point-in-time evidence of controller readiness and claim binding.
+
+Focused validation passed. The three migration dashboard, management and portfolio summary suites passed 49 tests, up from the 20 passing baseline tests. Changes to tests are in frontend/tests/migration-dashboard.test.tsx and frontend/tests/migration-management.test.tsx. Focused strict TypeScript, Prettier and the isolated Next.js production build passed. Chromium exercised the fixture at nine widths from 390 to 1920 pixels, including the verification dialog, Escape, board, row menu and pagination. Full-checkout build, CI and authenticated acceptance of this candidate remain pending.
+
+Next, validate the patch in a clean WSL checkout at the pinned main revision, then review the staged diff. Publishing, merging and PROD deployment require separate approvals. After any approved release, compare the Cloud Engineer row and verification ID with the recorded evidence, check ordinary and archived assessments and verify the Platform Architect overview. Do not rerun staging.
+
+## 19 December 2026 — CE-01 PROD frontend deployed, authenticated acceptance pending
+
+The user approved a frontend-only PROD rollout. The WSL terminal log (SHA-256 `3401c1c27e0d3f11e74c7e59c88913da590c3be222c3188e1d34f98f7762f5ce`) records release of merge `5bd63daf9a51e2d3f31875ff4865899111a015ba` with the existing frontend deployment helper. The PROD API and public Cognito settings passed the preflight. Local DEV and PROD fixture checks used the same image. The service rolled from task 102 to task 103. The running digest matched the candidate `sha256:409fa4c5d7660c30dd39e2a3965c34f10915df9271139595dd947668e9d45514`. ECS stabilization, public health and login, and runtime configuration checks passed in the helper. No backend, database, IAM, DEV service or workload changes were part of this release.
+
+The saved WSL plan is `/var/tmp/navigan-ce01-prod-WJqmCdPu/navigan-prod-frontend-7v0m62bd/release-plan.json`. Keep it private. The recorded rollback task is revision 102. No rollback or repeat deployment is indicated by the log.
+
+Next action is read-only acceptance at /migrations with a Cloud Engineer and a Platform Architect account. Confirm the new dashboard tabs, cluster paths where available, filters, list/board and record navigation, and the retained architect overview and permissions. Do not change or resubmit an assessment during these checks. The public login check alone cannot establish authenticated behavior. This entry is a local continuity checkpoint pending future publication.
+
+## 19 December 2026 — CE-01 merged and main verified
+
+The user approved merging [PR #79](https://github.com/shankamal/Navigan/pull/79). GitHub merged the reviewed head `c8ed50bcb5dfd79c70cde4f17ab5b7f757edb28a` into `main` at `5bd63daf9a51e2d3f31875ff4865899111a015ba` on 19 December at 19:18 IST. The PR is closed. All eight merged file hashes matched the reviewed dashboard, tests and continuity files. No backend, API, database, RBAC, infrastructure or downstream workflow changes.
+
+All three post-merge workflows passed. Frontend verification (50495037493) passed 649 tests across 77 files, TypeScript, formatting, build, browser login and dual runtime configuration checks. Frontend container and Fargate templates (50495037486) and Python and PostgreSQL verification (50495037487) also passed. No release was executed. This entry is local for the next continuity publication.
+
+Next action requires separate PROD frontend release approval. Recheck the merged revision and current production baseline, preserve the live rollback task, follow the established frontend release procedure and verify authenticated Cloud Engineer and Platform Architect behavior after deployment.
+
+## 19 December 2026 — CE-01 published and CI verified, merge pending
+
+[PR #79](https://github.com/shankamal/Navigan/pull/79) is open from `review/migration-dashboard-ce01` at `c8ed50bcb5dfd79c70cde4f17ab5b7f757edb28a` against `main` at `70e3cfce0748973081086b54cdfcc43c3676b91e`. The published commit matches all eight reviewed file hashes. GitHub reported no conflict. Frontend verification (50494458628) passed 649 tests across 77 files. Frontend container and Fargate templates (50494458609), Python and PostgreSQL verification (50494458669) and DEV selective release planning (50494458653) passed. No merge or deployment occurred. Live role acceptance remains pending.
+
+Next action is to obtain merge approval and recheck the PR head and main before merging. Keep deployment approval separate. This post-CI note is a local checkpoint for the next continuity update.
+
 ## 19 December 2026 — Cloud Engineer migration dashboard, full frontend build verified locally
 
 PR #78 merged at `70e3cfce0748973081086b54cdfcc43c3676b91e`. The user subsequently approved implementation of the Cloud Engineer dashboard only. The local patch `Navigan_CE01_Migration_Dashboard.patch` targets this revision on the review branch `review/migration-dashboard-ce01`. The WSL validation ran before publication.
