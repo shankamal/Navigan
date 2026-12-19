@@ -10,10 +10,10 @@ export const useSourceClusters = (customerId: string) =>
     retry: false,
   });
 
-export const useMigrations = () =>
+export const useMigrations = (page = 0) =>
   useQuery({
-    queryKey: ["migrations"],
-    queryFn: ({ signal }) => migrations.list(signal),
+    queryKey: page === 0 ? ["migrations"] : ["migrations", "list", page],
+    queryFn: ({ signal }) => migrations.list(signal, page),
     retry: false,
   });
 

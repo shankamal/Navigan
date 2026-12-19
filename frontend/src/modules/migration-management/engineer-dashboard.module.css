@@ -1,0 +1,353 @@
+.tabs,
+.queues button,
+.endpoint,
+.path,
+.rowTitle,
+.batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tabs {
+  flex-wrap: wrap;
+  column-gap: 24px;
+  row-gap: 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.tabs button,
+.queues button,
+.batch button {
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  padding: 9px 0;
+}
+.tabs button {
+  border-bottom: 3px solid transparent;
+}
+.tabs button[aria-pressed="true"] {
+  color: var(--green-deep);
+  font-weight: 600;
+  border-color: currentColor;
+}
+.tabs button:hover,
+.queues button:hover,
+.queues button[aria-pressed="true"] {
+  color: var(--green-deep);
+  background: #f2f7ef;
+}
+.queues,
+.sources {
+  margin: 8px 0 0;
+}
+.queues button {
+  width: 100%;
+  padding: 7px 4px;
+  text-align: left;
+  min-height: 38px;
+}
+.queues button + button {
+  border-top: 1px solid var(--border);
+}
+.queues button svg:first-child {
+  color: var(--green-deep);
+}
+.queues strong {
+  margin-left: auto;
+  padding-inline: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.sources {
+  list-style: none;
+  padding: 0;
+  max-height: 140px;
+  overflow: auto;
+}
+.sources li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.3fr) minmax(42px, 1fr) 3ch;
+  gap: 8px;
+  align-items: center;
+  min-height: 33px;
+  overflow-wrap: anywhere;
+}
+.sources strong {
+  text-align: right;
+}
+.track,
+.track span {
+  display: block;
+  height: 8px;
+  border-radius: 6px;
+}
+.track {
+  background: #e8ecf0;
+}
+.path {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
+  color: var(--green-deep);
+}
+.path > span,
+.endpoint small {
+  color: var(--muted);
+}
+.endpoint {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.endpoint small {
+  display: block;
+  margin-top: 3px;
+}
+.engineer .table {
+  table-layout: fixed;
+  min-width: 1030px;
+}
+.engineer .table th:nth-child(1) {
+  width: 19%;
+}
+.engineer .table th:nth-child(2) {
+  width: 32%;
+}
+.engineer .table th:nth-child(3) {
+  width: 11%;
+}
+.engineer .table th:nth-child(4) {
+  width: 13%;
+}
+.engineer .table th:nth-child(5) {
+  width: 12%;
+}
+.engineer .table th:last-child {
+  width: 52px;
+}
+.engineer .table td {
+  overflow-wrap: anywhere;
+}
+.engineer .table th {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.engineer .table .rowTitle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.rowTitle div {
+  min-width: 0;
+}
+.rowTitle svg {
+  flex: none;
+  color: var(--green-deep);
+}
+.engineer .table .rowTitle span {
+  color: var(--muted);
+  max-width: 100%;
+}
+.engineer .table .time {
+  white-space: normal;
+}
+.engineer .pill {
+  min-width: 78px;
+  justify-content: center;
+  text-transform: capitalize;
+  white-space: normal;
+  text-align: center;
+  border-radius: 12px;
+  background: #f1f4f6;
+  color: #485865;
+}
+.engineer .pill[data-tone="approved"] {
+  background: #e6f2e5;
+  color: #295c2e;
+}
+.engineer .pill[data-tone="blocked"] {
+  background: #fae9e7;
+  color: #843e38;
+}
+.engineer .pill[data-tone="review"],
+.engineer .pill[data-tone="assessment"] {
+  background: #fff4df;
+  color: #805614;
+}
+.engineer .pill[data-tone="discovery"] {
+  background: #e8f1fa;
+  color: #315578;
+}
+.engineer .next,
+.engineer .batch button {
+  color: var(--green-deep);
+  font-weight: 600;
+  text-decoration: none;
+}
+.engineer .next:hover,
+.engineer .batch button:hover {
+  text-decoration: underline;
+}
+.batch {
+  flex-wrap: wrap;
+  font-size: var(--navigan-font-caption);
+  margin: 0 0 10px;
+}
+.engineer .batch button:disabled {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: none;
+}
+.engineer .pager {
+  border-top: 1px solid var(--border);
+}
+.engineer .table tbody td:last-child {
+  text-align: right;
+}
+.engineer .table tbody td:last-child details {
+  display: inline-block;
+  text-align: left;
+}
+@media (max-width: 650px) {
+  .tabs {
+    column-gap: 15px;
+  }
+  .tabs button {
+    min-height: 44px;
+  }
+  .engineer .pager :global(.pagination) {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px;
+  }
+  .engineer .pager nav {
+    flex-wrap: wrap;
+  }
+}
+.engineer .filters {
+  grid-template-columns: minmax(180px, 2.8fr) repeat(2, minmax(154px, 1fr)) auto;
+  align-items: end;
+}
+.engineer .filters label,
+.engineer .filters input {
+  min-width: 0;
+}
+.engineer .filters label:nth-child(5) {
+  grid-column: 1 / 2;
+}
+.engineer .filters label:nth-child(6) {
+  grid-column: 2 / 4;
+}
+.engineer .filters label > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.filterButton {
+  background: white;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  border: 1px solid #ccd5ca;
+  border-radius: 5px;
+  min-height: 32px;
+  justify-content: center;
+  padding: 6px 10px;
+}
+.filterButton[aria-expanded="true"],
+.engineer .toggle button[aria-pressed="true"] {
+  background: #eaf4e8;
+  color: var(--green-deep);
+}
+.engineer .filters > label:focus-within > div {
+  outline: 2px solid var(--green-deep);
+}
+.engineer .scroll {
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+/* Reserve space only when the open menu cannot fit below its row. */
+.engineer .scroll:has(tr:nth-last-child(-n + 4) details[open]) {
+  padding-bottom: 210px;
+}
+.engineer .scroll:has(tr:nth-child(n + 5) details[open]) {
+  padding-bottom: 0;
+}
+.engineer .table tr:nth-child(n + 5) details[open] > div {
+  top: auto;
+  bottom: 34px;
+}
+.engineer .summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.chart {
+  margin-top: 10px;
+  min-height: 120px;
+}
+.engineer .queues button svg:first-child,
+.rowTitle[data-platform] > svg {
+  box-sizing: content-box;
+  padding: 5px;
+  border-radius: 6px;
+  background: #edf5eb;
+  flex-shrink: 0;
+}
+.engineer .queues button:nth-child(2) svg:first-child,
+.rowTitle[data-platform="AKS"] > svg {
+  background: #edf3f9;
+  color: #52789b;
+}
+.engineer .queues button:last-child svg:first-child,
+.rowTitle[data-platform="GKE"] > svg {
+  background: #fcf4e7;
+  color: #926525;
+}
+.rowTitle[data-platform="OPENSHIFT"] > svg {
+  background: #f4eef9;
+  color: #856399;
+}
+.engineer .table .endpoint strong {
+  font-weight: 600;
+}
+.engineer .table .endpoint small {
+  font-size: 12px;
+}
+.engineer .table .rowTitle strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1180px) {
+  .engineer .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 950px) {
+  .engineer .filters {
+    grid-template-columns: 1fr 1fr;
+  }
+  .engineer .filters label:nth-child(6) {
+    grid-column: auto;
+  }
+}
+@media (max-width: 650px) {
+  .engineer .summary,
+  .engineer .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.engineer .board {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(200px, 1fr);
+}
+.engineer .pager :global(.pagination) {
+  padding-inline: 12px;
+}
+.engineer .filters > label:first-child > div,
+.engineer .filters > label select,
+.engineer .filters .filterButton {
+  height: 36px;
+}
