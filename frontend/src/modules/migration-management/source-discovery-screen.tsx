@@ -27,6 +27,9 @@ import {
   sourceWorkspaceReady,
 } from "./source-discovery-state";
 import { deploymentDiscovery } from "./deployment-evidence-service";
+import { useAuth } from "@/shared/auth/auth-provider";
+import { DiscoveryGuide, SeverityOverview } from "./discovery-guide";
+import guidedStyles from "./discovery-guide.module.css";
 import { MigrationWorkflow } from "./migration-workflow";
 import shared from "./source-connection-screen.module.css";
 import styles from "./source-discovery-screen.module.css";
@@ -77,13 +80,25 @@ export function SourceDiscoveryScreen({
 }: {
   migrationId: string;
 }) {
+  const guided = useAuth().identity?.roles.includes("CLOUD_ENGINEER") ?? false;
+  const [severity, setSeverity] = useState("");
+  const [findingSearch, setFindingSearch] = useState("");
+  const [resourceSearch, setResourceSearch] = useState("");
+  const [resourceKind, setResourceKind] = useState("");
   const [timedOut, setTimedOut] = useState(false);
   const query = useSourceDiscoverySnapshot(migrationId, !timedOut);
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const [reviewView, setReviewView] = useState<"inventory" | "assessment">(
-    "inventory",
-  );
+  const [selection, setSelection] = useState<{
+    view: "inventory" | "assessment";
+    status?: string;
+  }>();
+  const reviewView =
+    selection && (!guided || selection.status === query.data?.migration.status)
+      ? selection.view
+      : "inventory";
+  const setReviewView = (view: "inventory" | "assessment") =>
+    setSelection({ view, status: query.data?.migration.status });
   const [repairUntil, setRepairUntil] = useState(0);
   const [recoveryMessage, setRecoveryMessage] = useState("");
   const [error, setError] = useState("");
@@ -181,10 +196,28 @@ export function SourceDiscoveryScreen({
   const findings =
     assessment?.findings.filter((item) => !item.code.startsWith("TARGET_")) ??
     [];
-  const visibleFindings = findings.filter(
+  const scopedFindings = findings.filter(
     (item) =>
       findingGroup === "all" || discoveryScope(item.namespace) === findingGroup,
   );
+  const visibleFindings = guided
+    ? scopedFindings.filter(
+        (item) =>
+          (!severity || item.severity === severity) &&
+          [
+            item.code,
+            item.category,
+            item.message,
+            item.resourceName,
+            item.resourceKind,
+            item.namespace,
+            item.remediation,
+          ]
+            .join(" ")
+            .toLowerCase()
+            .includes(findingSearch.trim().toLowerCase()),
+      )
+    : scopedFindings;
   const groupedFindings = groupSourceFindings(visibleFindings);
   const allFindingGroups = groupSourceFindings(findings);
   const resources = inventory?.resources ?? [];
@@ -194,7 +227,14 @@ export function SourceDiscoveryScreen({
     item.name.toLowerCase().includes(filter.toLowerCase()),
   );
   const namespaceResources = resources.filter(
-    (item) => !namespace || item.namespace === namespace,
+    (item) =>
+      (!namespace || item.namespace === namespace) &&
+      (!guided ||
+        ((!resourceKind || item.kind === resourceKind) &&
+          [item.namespace, item.kind, item.name, item.apiVersion]
+            .join(" ")
+            .toLowerCase()
+            .includes(resourceSearch.trim().toLowerCase()))),
   );
   const pageCount = Math.max(1, Math.ceil(namespaceResources.length / 100));
   const currentPage = Math.min(resourcePage, pageCount - 1);
@@ -303,20 +343,26 @@ export function SourceDiscoveryScreen({
             ? "Source discovery in progress"
             : "Ready to discover your source";
 
+  const verifiedSource =
+    sourceOwned &&
+    sourceQuery.data?.sourceClusterId === sourceId &&
+    !sourceQuery.isError;
   const startDiscoveryControl = (
     <>
       {" "}
       {(canStart || canAssess) && (
         <button
-          className={flow.primary}
+          className={guided && ready ? undefined : flow.primary}
           disabled={
             busy ||
             recovering ||
             !sourceOwned ||
+            (guided && !verifiedSource) ||
             query.isError ||
             !sourceFresh ||
             !connectionSettings.data?.readyForDiscovery
           }
+          data-primary={(guided && !ready) || undefined}
           onClick={run}
         >
           {busy
@@ -326,6 +372,9 @@ export function SourceDiscoveryScreen({
               : ready
                 ? "Refresh discovery"
                 : "Discover source inventory"}
+          {guided && !ready && !busy && (
+            <ArrowRight size={16} aria-hidden="true" />
+          )}
         </button>
       )}
     </>
@@ -337,7 +386,7 @@ export function SourceDiscoveryScreen({
           <ArrowLeft size={15} /> Back to assessments
         </Link>
       }
-      status={phase}
+      status={guided ? undefined : phase}
     >
       {startDiscoveryControl}
       {ready && migration.status === "ASSESSMENT_READY" && (
@@ -346,6 +395,7 @@ export function SourceDiscoveryScreen({
             busy ||
             recovering ||
             !sourceOwned ||
+            (guided && !verifiedSource) ||
             query.isError ||
             !sourceFresh ||
             !connectionSettings.data?.readyForDiscovery
@@ -355,11 +405,11 @@ export function SourceDiscoveryScreen({
           {busy ? "Starting…" : "Refresh discovery"}
         </button>
       )}
-      {ready && !query.isError ? (
+      {ready && !query.isError && (!guided || verifiedSource) ? (
         <Link className={flow.primary} href={`/migrations/${migrationId}/plan`}>
           Continue to migration scope <ArrowRight size={16} />
         </Link>
-      ) : (
+      ) : guided && !ready ? null : (
         <button
           className={flow.primary}
           disabled
@@ -370,6 +420,62 @@ export function SourceDiscoveryScreen({
       )}
     </MigrationActions>
   );
+  const catalogueWorkloads = (counts: Record<string, number>) =>
+    Object.entries(counts).reduce(
+      (n, [kind, count]) => n + (workloadKinds.has(kind) ? count : 0),
+      0,
+    );
+  const metrics =
+    guided && catalogue && !inventory
+      ? [
+          ["Namespaces", namespaces.length, "Namespace catalogue records"],
+          [
+            "Workload controllers",
+            namespaces.reduce(
+              (n, item) => n + catalogueWorkloads(item.resourceCounts),
+              0,
+            ),
+            "Catalogue count including Jobs and CronJobs",
+          ],
+          [
+            "Services",
+            namespaces.reduce(
+              (n, item) => n + (item.resourceCounts.Service ?? 0),
+              0,
+            ),
+            "Services across discovered namespaces",
+          ],
+          [
+            "Storage claims",
+            namespaces.reduce(
+              (n, item) => n + (item.resourceCounts.PersistentVolumeClaim ?? 0),
+              0,
+            ),
+            "Persistent volume claims in the namespace catalogue",
+          ],
+        ]
+      : [
+          [
+            "Namespaces",
+            catalogue ? namespaces.length : null,
+            "Discovered namespace records",
+          ],
+          [
+            "Workload controllers",
+            inventory ? summary.controllers + summary.batch : null,
+            `${summary.controllers} Deployment / StatefulSet / DaemonSet · ${summary.batch} Job / CronJob`,
+          ],
+          [
+            "Resources collected",
+            inventory?.resourceCount ?? null,
+            "All supported objects, including dependencies and cluster-scoped resources",
+          ],
+          [
+            "Finding observations",
+            assessment ? findings.length : null,
+            `${allFindingGroups.length} issue group${allFindingGroups.length === 1 ? "" : "s"} · one resource can have several observations`,
+          ],
+        ];
   const discoveryDiagnostics = (
     <>
       <div
@@ -378,28 +484,7 @@ export function SourceDiscoveryScreen({
         hidden={reviewView !== "inventory"}
       >
         <div className={styles.metrics}>
-          {[
-            [
-              "Namespaces",
-              catalogue ? namespaces.length : null,
-              "Discovered namespace records",
-            ],
-            [
-              "Workload controllers",
-              inventory ? summary.controllers + summary.batch : null,
-              `${summary.controllers} Deployment / StatefulSet / DaemonSet · ${summary.batch} Job / CronJob`,
-            ],
-            [
-              "Resources collected",
-              inventory?.resourceCount ?? null,
-              "All supported objects, including dependencies and cluster-scoped resources",
-            ],
-            [
-              "Finding observations",
-              assessment ? findings.length : null,
-              `${allFindingGroups.length} issue group${allFindingGroups.length === 1 ? "" : "s"} · one resource can have several observations`,
-            ],
-          ].map(([label, count, description]) => (
+          {metrics.map(([label, count, description]) => (
             <div className={shared.panel} key={String(label)}>
               <span>
                 {label}
@@ -498,18 +583,22 @@ export function SourceDiscoveryScreen({
                         <td>
                           <strong>{item.name}</strong>
                         </td>
-                        <td>
-                          {Object.entries(item.resourceCounts)
-                            .filter(([kind]) => workloadKinds.has(kind))
-                            .reduce((sum, [, count]) => sum + count, 0)}
-                        </td>
+                        <td>{catalogueWorkloads(item.resourceCounts)}</td>
                         <td>{item.resourceCounts.Service ?? 0}</td>
                         <td>
                           {item.resourceCounts.PersistentVolumeClaim ?? 0}
                         </td>
                         <td>
                           <button
+                            disabled={guided && !inventory}
+                            title={
+                              guided && !inventory
+                                ? "Run source assessment to collect detailed resources"
+                                : undefined
+                            }
                             onClick={() => {
+                              setResourceSearch("");
+                              setResourceKind("");
                               setNamespace(item.name);
                               setResourcePage(0);
                               setShowResources(true);
@@ -600,6 +689,37 @@ export function SourceDiscoveryScreen({
               </select>
             </label>
           </div>
+          {guided && inventory && (
+            <div className={guidedStyles.filters}>
+              <label>
+                Find resource
+                <input
+                  type="search"
+                  value={resourceSearch}
+                  placeholder="Resource, namespace or API version"
+                  onChange={(e) => {
+                    setResourcePage(0);
+                    setResourceSearch(e.target.value);
+                  }}
+                />
+              </label>
+              <label>
+                Resource kind
+                <select
+                  value={resourceKind}
+                  onChange={(e) => {
+                    setResourcePage(0);
+                    setResourceKind(e.target.value);
+                  }}
+                >
+                  <option value="">All kinds</option>
+                  {summary.kinds.map(([kind]) => (
+                    <option key={kind}>{kind}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           {!inventory ? (
             <p className={shared.empty}>
               Run the source assessment to collect detailed resources.
@@ -663,7 +783,7 @@ export function SourceDiscoveryScreen({
         hidden={reviewView !== "assessment"}
       >
         <summary>
-          Source assessment findings{" "}
+          {guided ? "Assessment overview" : "Source assessment findings"}{" "}
           <span>
             {assessment
               ? `${allFindingGroups.length} issue group${allFindingGroups.length === 1 ? "" : "s"} · ${findings.length} observation${findings.length === 1 ? "" : "s"}`
@@ -673,64 +793,110 @@ export function SourceDiscoveryScreen({
         <section className={shared.panel} aria-labelledby="source-findings">
           <div className={styles.sectionHeading}>
             <div>
-              <h2 id="source-findings">Source assessment findings</h2>
+              <h2 id="source-findings">
+                {guided ? "Findings by severity" : "Source assessment findings"}
+              </h2>
               <p>
                 Source concerns to review during planning. These are not target
                 compatibility results.
               </p>
             </div>
             <span className={shared.badge}>
-              {ready ? "Assessment complete" : "Awaiting assessment"}
+              {ready
+                ? "Assessment complete"
+                : guided && assessment
+                  ? "Previous assessment"
+                  : "Awaiting assessment"}
             </span>
           </div>
           {assessment && (
-            <div className={styles.findingControls}>
-              <label>
-                Findings view
-                <select
-                  aria-label="Findings view"
-                  value={findingGroup}
-                  onChange={(event) => setFindingGroup(event.target.value)}
-                >
-                  <option value="application">
-                    Application and shared dependencies (
-                    {
-                      findings.filter(
-                        (item) =>
-                          discoveryScope(item.namespace) === "application",
-                      ).length
-                    }{" "}
-                    observations)
-                  </option>
-                  <option value="platform">
-                    Known platform namespaces (
-                    {
-                      findings.filter(
-                        (item) => discoveryScope(item.namespace) === "platform",
-                      ).length
-                    }{" "}
-                    observations)
-                  </option>
-                  <option value="cluster">
-                    Cluster-scoped / no namespace (
-                    {
-                      findings.filter(
-                        (item) => discoveryScope(item.namespace) === "cluster",
-                      ).length
-                    }{" "}
-                    observations)
-                  </option>
-                  <option value="all">
-                    All findings ({findings.length} observations)
-                  </option>
-                </select>
-              </label>
-              <p>
-                All findings are shown by default. Namespace classification is a
-                viewing hint; cluster-scoped resources are listed separately.
-                Confirm ownership and dependencies during scope selection.
-              </p>
-            </div>
+            <>
+              {guided && (
+                <SeverityOverview
+                  items={scopedFindings}
+                  selected={severity}
+                  select={setSeverity}
+                />
+              )}
+              <div
+                className={
+                  guided ? guidedStyles.filters : styles.findingControls
+                }
+              >
+                {guided && (
+                  <label>
+                    Find observations
+                    <input
+                      type="search"
+                      placeholder="Resource, namespace or recommendation"
+                      value={findingSearch}
+                      onChange={(e) => setFindingSearch(e.target.value)}
+                    />
+                  </label>
+                )}
+                <label>
+                  Findings view
+                  <select
+                    aria-label="Findings view"
+                    value={findingGroup}
+                    onChange={(event) => setFindingGroup(event.target.value)}
+                  >
+                    <option value="application">
+                      Application and shared dependencies (
+                      {
+                        findings.filter(
+                          (item) =>
+                            discoveryScope(item.namespace) === "application",
+                        ).length
+                      }{" "}
+                      observations)
+                    </option>
+                    <option value="platform">
+                      Known platform namespaces (
+                      {
+                        findings.filter(
+                          (item) =>
+                            discoveryScope(item.namespace) === "platform",
+                        ).length
+                      }{" "}
+                      observations)
+                    </option>
+                    <option value="cluster">
+                      Cluster-scoped / no namespace (
+                      {
+                        findings.filter(
+                          (item) =>
+                            discoveryScope(item.namespace) === "cluster",
+                        ).length
+                      }{" "}
+                      observations)
+                    </option>
+                    <option value="all">
+                      All findings ({findings.length} observations)
+                    </option>
+                  </select>
+                </label>
+                {guided && (
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => {
+                      setFindingGroup("all");
+                      setSeverity("");
+                      setFindingSearch("");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                )}
+                <p>
+                  All findings are shown by default. Namespace classification is
+                  a viewing hint; cluster-scoped resources are listed
+                  separately. Confirm ownership and dependencies during scope
+                  selection.
+                </p>
+              </div>
+            </>
           )}
           {!assessment ? (
             <p className={shared.empty}>No assessment has completed yet.</p>
@@ -752,7 +918,12 @@ export function SourceDiscoveryScreen({
               {groupedFindings.map((group) => (
                 <details key={group.key} className={styles.findingIssue}>
                   <summary>
-                    <span className={styles.severity}>{group.severity}</span>
+                    <span
+                      className={guided ? guidedStyles.level : styles.severity}
+                      data-level={group.severity}
+                    >
+                      {group.severity}
+                    </span>
                     <span>
                       <strong>{group.observations[0].message}</strong>
                       <small>
@@ -784,7 +955,22 @@ export function SourceDiscoveryScreen({
                             "Cluster-scoped / no namespace reported"}
                         </p>
                         <p>{item.message}</p>
-                        {item.remediation && <p>{item.remediation}</p>}
+                        {item.remediation && (
+                          <p>
+                            {guided && <strong>Recommendation · </strong>}
+                            {item.remediation}
+                          </p>
+                        )}
+                        {guided && item.resolutionSteps?.length ? (
+                          <>
+                            <strong>Resolution steps</strong>
+                            <ol>
+                              {item.resolutionSteps.map((step, n) => (
+                                <li key={n}>{step}</li>
+                              ))}
+                            </ol>
+                          </>
+                        ) : null}
                       </div>
                     </article>
                   ))}
@@ -796,6 +982,194 @@ export function SourceDiscoveryScreen({
       </details>
     </>
   );
+  const contextAlert = (
+    <>
+      {" "}
+      {(sourceQuery.isError ||
+        customerQuery.isError ||
+        (sourceQuery.data && !sourceOwned)) && (
+        <p role="alert" className={shared.error}>
+          Unable to confirm the customer and source registration. Discovery is
+          unavailable until ownership can be verified.{" "}
+          <button
+            onClick={() => {
+              void sourceQuery.refetch();
+              void customerQuery.refetch();
+            }}
+          >
+            Retry context
+          </button>
+        </p>
+      )}
+    </>
+  );
+  const connectionNotices = (
+    <>
+      {" "}
+      {(canStart || canAssess) &&
+        !connectionSettings.data?.readyForDiscovery && (
+          <p role="status">
+            {connectionSettings.isError
+              ? "Unable to check repository and registry access."
+              : connectionSettings.isPending
+                ? "Checking repository and registry access…"
+                : "Repository and registry discovery setup is incomplete. Verify the required source access, or explicitly choose inventory-only discovery."}{" "}
+            Use Configure source access in the page header.
+          </p>
+        )}
+      <div className={ready ? styles.completedActions : styles.runActions}>
+        {waitingForConnector && installationCheck?.canRestore && (
+          <button
+            className={shared.primary}
+            disabled={
+              busy || recovering || !sourceOwned || (guided && !verifiedSource)
+            }
+            onClick={restoreConnection}
+          >
+            {recovering
+              ? "Restoring connection…"
+              : busy
+                ? "Checking recovery…"
+                : "Restore source connection"}
+          </button>
+        )}
+        {(query.isError || sourceQuery.isError || timedOut) && (
+          <button
+            disabled={busy}
+            aria-busy={query.isFetching || sourceQuery.isFetching}
+            onClick={refreshStatus}
+          >
+            Retry status check
+          </button>
+        )}
+      </div>
+      {waitingForConnector && (!guided || verifiedSource) && (
+        <div className={styles.caution} role="status">
+          <strong>Source registration: {sourceId}</strong>
+          <p>
+            Last heartbeat: {typeof seen === "string" ? seen : "Not reported"}.
+          </p>
+          <p>
+            {installationCheck?.message ??
+              "Recovery diagnostics are unavailable. Deploy the latest DEV backend and refresh status."}
+          </p>
+          {Boolean(installationCheck?.conflicts.length) && (
+            <p>
+              Other live registrations on this host:{" "}
+              {installationCheck!.conflicts
+                .map((item) => `${item.customerName} (${item.sourceClusterId})`)
+                .join(", ")}
+              . Restoring replaces the connector credentials on this
+              installation; those registrations will stop receiving heartbeats.
+            </p>
+          )}
+          <p>
+            The existing registration is reused. No customer ownership,
+            assessment scope, target environment or application workload is
+            changed.
+          </p>
+        </div>
+      )}
+      {recoveryMessage && <p role="status">{recoveryMessage}</p>}
+    </>
+  );
+  const statusNotices = (
+    <>
+      {" "}
+      {timedOut && !waitingForConnector && !recovering && (
+        <p role="status" className={styles.caution}>
+          Discovery is taking longer than expected. Check the source connector
+          and API access; use Retry status check to check progress. No completed
+          assessment has been inferred.
+        </p>
+      )}
+      {query.isError && (
+        <p role="alert" className={shared.error}>
+          Status refresh failed. Displaying the last received evidence. Refresh
+          successfully before opening the workspace.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className={shared.error}>
+          {error}
+        </p>
+      )}
+    </>
+  );
+  const accessLink = (
+    <>
+      {sourceId && (
+        <Link
+          className="button button-secondary"
+          href={`/migrations/${migrationId}/source-access`}
+        >
+          Configure source access
+        </Link>
+      )}
+    </>
+  );
+  if (guided) {
+    const current = verifiedSource && ready && !query.isError;
+    return (
+      <DiscoveryGuide
+        key={migrationId + ":" + migration.status}
+        name={migration.name}
+        customer={customerQuery.data?.name ?? migration.customerId}
+        source={verifiedSource ? sourceQuery.data : undefined}
+        fresh={verifiedSource && sourceFresh}
+        headingAction={accessLink}
+        notices={
+          <div className={guidedStyles.notices}>
+            {contextAlert}
+            {sourceOwned &&
+              sourceQuery.data &&
+              !verifiedSource &&
+              !sourceQuery.isError && (
+                <p role="alert" className={shared.error}>
+                  The source registration differs from this assessment. Reload
+                  the page.
+                </p>
+              )}
+            {verifiedSource &&
+              !sourceFresh &&
+              !waitingForConnector &&
+              (canStart || canAssess) && (
+                <p role="status" className={styles.caution}>
+                  A recent heartbeat is required. Check the source connector,
+                  then reload this page.
+                </p>
+              )}
+            {connectionNotices}
+            {statusNotices}
+          </div>
+        }
+        actions={workspaceControls}
+        status={migration.status}
+        running={running}
+        waiting={waitingForConnector}
+        recovering={recovering}
+        timedOut={timedOut}
+        canDiscover={Boolean(
+          canStart &&
+          verifiedSource &&
+          sourceFresh &&
+          connectionSettings.data?.readyForDiscovery &&
+          !query.isError,
+        )}
+        ready={current}
+        catalogue={verifiedSource && catalogue ? namespaces.length : undefined}
+        inventory={verifiedSource ? inventory?.resourceCount : undefined}
+        controllers={summary.controllers + summary.batch}
+        findings={verifiedSource ? findings : []}
+        groups={allFindingGroups.length}
+        hasAssessment={Boolean(verifiedSource && assessment)}
+        view={reviewView}
+        selectView={setReviewView}
+      >
+        {verifiedSource && discoveryDiagnostics}
+      </DiscoveryGuide>
+    );
+  }
   return (
     <div
       data-source-discovery
@@ -809,18 +1183,7 @@ export function SourceDiscoveryScreen({
             : "Discover the source cluster and assess its workloads before choosing migration scope."
         }
         icon={<Network size={20} />}
-        action={
-          <>
-            {sourceId && (
-              <Link
-                className="button button-secondary"
-                href={`/migrations/${migrationId}/source-access`}
-              >
-                Configure source access
-              </Link>
-            )}
-          </>
-        }
+        action={accessLink}
       />
       <div className={journey.workflow}>
         {" "}
@@ -860,22 +1223,7 @@ export function SourceDiscoveryScreen({
         </div>
       </section>
 
-      {(sourceQuery.isError ||
-        customerQuery.isError ||
-        (sourceQuery.data && !sourceOwned)) && (
-        <p role="alert" className={shared.error}>
-          Unable to confirm the customer and source registration. Discovery is
-          unavailable until ownership can be verified.{" "}
-          <button
-            onClick={() => {
-              void sourceQuery.refetch();
-              void customerQuery.refetch();
-            }}
-          >
-            Retry context
-          </button>
-        </p>
-      )}
+      {contextAlert}
       <section
         className={`${shared.panel} ${styles.run} ${ready ? styles.runComplete : ""}`}
         aria-label="Discovery progress"
@@ -913,73 +1261,7 @@ export function SourceDiscoveryScreen({
             </p>
           </div>
         </div>
-        {(canStart || canAssess) &&
-          !connectionSettings.data?.readyForDiscovery && (
-            <p role="status">
-              {connectionSettings.isError
-                ? "Unable to check repository and registry access."
-                : connectionSettings.isPending
-                  ? "Checking repository and registry access…"
-                  : "Repository and registry discovery setup is incomplete. Verify the required source access, or explicitly choose inventory-only discovery."}{" "}
-              Use Configure source access in the page header.
-            </p>
-          )}
-        <div className={ready ? styles.completedActions : styles.runActions}>
-          {waitingForConnector && installationCheck?.canRestore && (
-            <button
-              className={shared.primary}
-              disabled={busy || recovering || !sourceOwned}
-              onClick={restoreConnection}
-            >
-              {recovering
-                ? "Restoring connection…"
-                : busy
-                  ? "Checking recovery…"
-                  : "Restore source connection"}
-            </button>
-          )}
-          {(query.isError || sourceQuery.isError || timedOut) && (
-            <button
-              disabled={busy}
-              aria-busy={query.isFetching || sourceQuery.isFetching}
-              onClick={refreshStatus}
-            >
-              Retry status check
-            </button>
-          )}
-        </div>
-        {waitingForConnector && (
-          <div className={styles.caution} role="status">
-            <strong>Source registration: {sourceId}</strong>
-            <p>
-              Last heartbeat: {typeof seen === "string" ? seen : "Not reported"}
-              .
-            </p>
-            <p>
-              {installationCheck?.message ??
-                "Recovery diagnostics are unavailable. Deploy the latest DEV backend and refresh status."}
-            </p>
-            {Boolean(installationCheck?.conflicts.length) && (
-              <p>
-                Other live registrations on this host:{" "}
-                {installationCheck!.conflicts
-                  .map(
-                    (item) => `${item.customerName} (${item.sourceClusterId})`,
-                  )
-                  .join(", ")}
-                . Restoring replaces the connector credentials on this
-                installation; those registrations will stop receiving
-                heartbeats.
-              </p>
-            )}
-            <p>
-              The existing registration is reused. No customer ownership,
-              assessment scope, target environment or application workload is
-              changed.
-            </p>
-          </div>
-        )}
-        {recoveryMessage && <p role="status">{recoveryMessage}</p>}
+        {connectionNotices}
         {!ready && (
           <ol className={styles.phases}>
             {[
@@ -1006,24 +1288,7 @@ export function SourceDiscoveryScreen({
             ))}
           </ol>
         )}
-        {timedOut && !waitingForConnector && !recovering && (
-          <p role="status" className={styles.caution}>
-            Discovery is taking longer than expected. Check the source connector
-            and API access; use Retry status check to check progress. No
-            completed assessment has been inferred.
-          </p>
-        )}
-        {query.isError && (
-          <p role="alert" className={shared.error}>
-            Status refresh failed. Displaying the last received evidence.
-            Refresh successfully before opening the workspace.
-          </p>
-        )}
-        {error && (
-          <p role="alert" className={shared.error}>
-            {error}
-          </p>
-        )}
+        {statusNotices}
       </section>
       {sourceOwned && (
         <>
