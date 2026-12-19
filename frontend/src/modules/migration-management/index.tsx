@@ -337,19 +337,31 @@ function MigrationDashboard({
             <strong>
               {records.find((m) => m.migrationId === selected)?.name}
             </strong>
-            <p>Runtime verified on {formatUpdated(verification.observedAt)}</p>
-            <p>
-              {verification.resources} resources confirmed ·{" "}
-              {verification.claims} controller-managed claims ready
+            <p className={dashboard.confirmation}>
+              <CheckCircle2 size={17} aria-hidden="true" /> Runtime verified on{" "}
+              {formatUpdated(verification.observedAt)}
             </p>
-            <p>
-              Stage ID <code>{verification.stageId}</code>
-            </p>
-            {verification.jobId && (
+            <dl className={dashboard.counts}>
+              <div>
+                <dt>Resources confirmed</dt>
+                <dd>{verification.resources}</dd>
+              </div>
+              <div>
+                <dt>Controller-managed claims ready</dt>
+                <dd>{verification.claims}</dd>
+              </div>
+            </dl>
+            <details>
+              <summary>Technical details</summary>
               <p>
-                Verification ID <code>{verification.jobId}</code>
+                Stage ID <code>{verification.stageId}</code>
               </p>
-            )}
+              {verification.jobId && (
+                <p>
+                  Verification ID <code>{verification.jobId}</code>
+                </p>
+              )}
+            </details>
             <Link
               className={dashboard.next}
               href={`/migrations/${selected}/plan`}
@@ -867,6 +879,11 @@ function MigrationDashboard({
                           <Clock3 size={14} aria-hidden="true" />
                           {formatUpdated(migration.updatedAt)}
                         </span>
+                        <VerifiedDate
+                          value={
+                            evidence.get(migration.migrationId)?.observedAt
+                          }
+                        />
                       </td>
                       {engineer && (
                         <td>
@@ -1069,6 +1086,11 @@ function MigrationDashboard({
                             </>
                           )}
                           <small>{formatUpdated(migration.updatedAt)}</small>
+                          <VerifiedDate
+                            value={
+                              evidence.get(migration.migrationId)?.observedAt
+                            }
+                          />
                           <Link href={`/migrations/${migration.migrationId}`}>
                             View assessment <ArrowRight size={14} />
                           </Link>
@@ -1114,4 +1136,12 @@ function RuntimeVerified({ assessment }: { assessment: string }) {
       )}
     </>
   );
+}
+
+function VerifiedDate({ value }: { value?: string }) {
+  return value ? (
+    <small className={dashboard.observed}>
+      Verified <time dateTime={value}>{formatUpdated(value)}</time>
+    </small>
+  ) : null;
 }

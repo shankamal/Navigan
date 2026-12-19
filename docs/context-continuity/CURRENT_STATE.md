@@ -1,5 +1,51 @@
 # Navigan current state
 
+## 19 December 2026 — New migration assessment UI, local review candidate
+
+The user requested one Cloud Engineer change covering CE-02 through CE-09 and the minor CE-01 verification display improvements. The approved scope is screens and navigation only. The source-first route now steps through assessment details, customer-scoped reuse or registration, connector setup, verification and recovery. A verified heartbeat leads to the existing source-access or discovery route according to discovery settings. Kubernetes access and inventory are checked later. The guide preserves the current self-managed Kubernetes options and the existing AWS Systems Manager, Helm and GitOps delivery methods. Installation is still an explicit source-changing action. Saving a draft alone does not send an installation command.
+
+Changes under `frontend/src/modules/migration-management/` include `source-connection-screen.tsx`, new `source-guide.tsx` and `source-guide.module.css`, `index.tsx` and `engineer-dashboard.module.css`. Dashboard verification dates are separate from assessment updates, with counts and expandable technical IDs in the dialog. Tests changed in `frontend/tests/source-connection-screen.test.tsx` and `frontend/tests/migration-dashboard.test.tsx`. Other roles retain the previous source connection layout. The legacy creation route and subsequent workflow pages are unchanged. No API, permission, backend, database, infrastructure, dependency, data migration or traffic cutover changes.
+
+GitHub main and affected base files verified at `d71a2a90d4941a72e450fc1b9f7b20ce0c3ef42f` (PR #80). Local partial checkout on `review/new-migration-assessment`. Recover from `Navigan_CE02_09_New_Migration_Assessment.patch` against that main revision. The binary full-index frontend-only diff has SHA-256 `ed3cdf55e5efc962339ac0975853389f29afd63b9702b7bab83e216e8e513899`. The local snapshot commit is not a publishable parent.
+
+Six focused suites passed with 86 tests before and 96 after. Scoped TypeScript, formatting and isolated Next.js production-mode build passed. A comparison of service calls, draft and registration inputs and redirect expressions matched the base. Chromium exercised simulated reuse, registration, host conflict, pending and verified states, both file downloads, both route destinations and the verification dialog at widths from 390 to 1920 pixels. These checks used fixture services and did not contact a cluster. Full repository CI and authenticated integration are outstanding.
+
+The changes are local and unpublished. No environment changed. After publication approval, check main again, apply the patch to a clean branch from the verified GitHub base, review the nine files and open a draft PR for CI. Merge and rollout require separate approval. Retain the previous PR #80 deployment and acceptance evidence below. Do not repeat that deployment.
+
+## 19 December 2026 — PR #80 Cloud Engineer PROD screenshots reviewed
+
+The user supplied authenticated Cloud Engineer screenshots of the dashboard, Workload verification dialog and Target & compatibility workspace. DBS_Migration_Assessment_Prod_02 shows navigan-migration-lab to dbs-sims-clus2, Workload migration, Workloads Migrated, Runtime verified and View verification. The chart counts four assessments with one each in progress, approved, archived and migrated. The three other rows retain their prior statuses. The dialog matches stage STG-32e0eb4cb2bc4a679a34b11b342e9a60 and verification VRF-1d3156a6de7b43b5bc601fc3b8aef97d observed at 17:04 IST, including 17 resources and two ready claims. The dashboard Updated date is the assessment timestamp.
+
+The workspace shows the expected assessment, namespace and target. It also shows the earlier admission run as stale. This is separate from the saved runtime observation. The screenshots do not establish current live readiness or the underlying reason for stale admission. No new staging, verification or reassessment is needed for this UI check. Remaining authenticated checks include refresh, filters, board, existing report access, the Platform Architect overview and read-only regression navigation. Keep this checkpoint local pending approval.
+
+## 19 December 2026 — PR #80 PROD frontend deployed, authenticated acceptance pending
+
+The user's WSL deployment log (SHA-256 `129cdde434fb5392ab0e632dc6d7607ae7166162a9f31a794c59556f1e6aaf07`) confirms the image-only release of [PR #80](https://github.com/shankamal/Navigan/pull/80) at `d71a2a90d4941a72e450fc1b9f7b20ce0c3ef42f`. ECS moved from revision 103 to 104 with one completed deployment, one desired task, one running and none pending. The verified frontend image digest was `sha256:67198271a938f2ebd207e3e8c807e331e7f983454a0c65f2b2898b6899044c10`. Health, login and public runtime configuration checks passed. Retain rollback task 103 and the private WSL plan at `/var/tmp/navigan-pr80-prod-ll20veve/navigan-prod-frontend-p37yu5z9/release-plan.json`.
+
+Next, confirm the Cloud Engineer list, evidence dialog, filters, board, report access and unchanged assessments, then check the retained Platform Architect overview and existing read-only navigation. Use the existing recorded verification. Do not rerun staging or execute a new verification for acceptance. Keep the checkpoint local until publication is approved.
+
+## 19 December 2026 — PR #80 PROD frontend approved, awaiting WSL execution evidence
+
+The user explicitly approved frontend-only PROD release of merge `d71a2a90d4941a72e450fc1b9f7b20ce0c3ef42f`. Main and the three successful post-merge workflows were rechecked. Local launcher `Navigan_PR80_PROD_Frontend.py` (SHA-256 `897ac38c4c0da57c36503caf38d9283a057f7a4052162526d8cabfaa971d865e`) uses the approved repository helper, verifies the recorded task 103 and image, checks deployment capacity and the runtime settings, and allows only an image change. Ten local simulated cases passed, including refusal on baseline drift and detection of a reverted service. These are simulated checks only.
+
+Live AWS and Docker are available through the user's WSL release workflow. No live change has been verified at this checkpoint. Run the launcher once with --apply after checksum validation. Retain the private release plan, verify the deployed task and digest, and perform authenticated read-only acceptance for both roles. If interrupted, reconcile ECS and the private plan before any repeat deployment. Do not publish this local checkpoint separately without approval.
+
+## 19 December 2026 — PR #80 merged and main verified, PROD on hold
+
+The user approved marking [PR #80](https://github.com/shankamal/Navigan/pull/80) ready for review and merging it into main. GitHub merged reviewed head `921acf1b2bc23f15b491ad052e62b2b00f407a68` from `review/migration-dashboard-runtime-status` into `main` at `d71a2a90d4941a72e450fc1b9f7b20ce0c3ef42f` and closed the PR. All eight published files matched the reviewed hashes, with no differences between the reviewed head and the merged content. The Cloud Engineer dashboard derives workload status from existing read-only evidence. Backend, database, infrastructure and permissions are unchanged.
+
+All three main workflows passed. Frontend verification 50509443440 passed 678 tests across 77 files, including 37 dashboard tests, TypeScript, formatting, the production build, browser login and both runtime configurations. Python and PostgreSQL verification 50509443419 passed 3,131 tests and infrastructure checks. Frontend container and Fargate templates 50509443482 passed.
+
+The user explicitly withheld PROD deployment. No release was started. Keep this checkpoint local for the next continuity publication. Only after separate approval, confirm the intended release commit and live frontend rollback task before following the established frontend release and authenticated acceptance checks.
+
+## 19 December 2026 — Dashboard status draft PR #80, CI passed
+
+The laptop restarted before local full-checkout validation completed. The user approved draft publication and CI only. [Draft PR #80](https://github.com/shankamal/Navigan/pull/80) is open from `review/migration-dashboard-runtime-status` at `921acf1b2bc23f15b491ad052e62b2b00f407a68` against main `5bd63daf9a51e2d3f31875ff4865899111a015ba`. All eight published file hashes matched the reviewed patch (SHA-256 `042a7f2aecb901199e9bc442e4d611017d0fbf3808dcb1c11a300728e170b9ca`).
+
+All seven workflow runs succeeded. PR frontend verification 50508762915 passed 678 tests in 77 files, including 37 dashboard tests, typechecking, formatting, the production build, browser login and dual runtime configuration. PR Python and PostgreSQL verification 50508762847 passed 3,131 tests. PR frontend container and Fargate template checks 50508762934 and the non-deploying DEV plan 50508762871 passed. Branch runs 50508725879, 50508726006 and 50508725897 also passed.
+
+Keep this checkpoint local for the next continuity publication. No merge, release or environment changes. Leave the PR in draft pending further instructions. Recheck its head, base and CI before any separately approved merge. Deployment and authenticated PROD acceptance remain pending.
+
 ## 19 December 2026 — Cloud Engineer workload status, local review candidate
 
 The user supplied an authenticated Cloud Engineer screenshot of the CE-01 dashboard after release. It showed DBS_Migration_Assessment_Prod_02 as Assessment Ready even though the read-only staging verification had passed. This confirms the dashboard rendered for that account. Full post-release acceptance of both roles remains unconfirmed.

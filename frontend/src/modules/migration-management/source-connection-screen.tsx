@@ -1,9 +1,17 @@
 "use client";
+import { useAuth } from "@/shared/auth/auth-provider";
+import { SourceGuide, type SourceStep } from "./source-guide";
 import { WorkspaceHeading } from "@/shared/components/workspace-heading";
 
 import { runtimeConfig } from "@/shared/config/runtime-config";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import {
@@ -43,6 +51,18 @@ const journey = [
   "Execute",
 ];
 
+function availableSource(
+  item: SourceClusterRegistration,
+  customer: string,
+  expectedId: string,
+) {
+  return (
+    item.sourceClusterId === expectedId &&
+    item.customerId === customer &&
+    item.status !== "REVOKED"
+  );
+}
+
 function installationBlock(source: SourceClusterRegistration): string | null {
   const check = source.installationCheck;
   if (!check)
@@ -56,10 +76,15 @@ function installationBlock(source: SourceClusterRegistration): string | null {
 export function SourceConnectionScreen({
   initialDraftId,
 }: { initialDraftId?: string } = {}) {
+  const { identity } = useAuth();
+  const guided = identity?.roles.includes("CLOUD_ENGINEER");
+  const [page, setPage] = useState<SourceStep>("assessment");
   const [name, setName] = useState("");
   const [customer, setCustomer] = useState("");
   const [search, setSearch] = useState("");
-  const [mode, setMode] = useState<"REGISTER" | "EXISTING">("REGISTER");
+  const [mode, setMode] = useState<"REGISTER" | "EXISTING">(
+    guided ? "EXISTING" : "REGISTER",
+  );
   const [clusterName, setClusterName] = useState("");
   const [platform, setPlatform] = useState("SELF_MANAGED");
   const [distribution, setDistribution] = useState("Kubernetes (kubeadm)");
@@ -187,14 +212,26 @@ export function SourceConnectionScreen({
           migration.sourceConfiguration.sourceClusterId ?? "",
         );
         const registered = await sourceClusters.get(sourceId);
+        if (guided && registered.sourceClusterId !== sourceId)
+          throw new Error("This draft’s source registration is unavailable.");
         if (registered.customerId !== migration.customerId)
           throw new Error("Source cluster customer mismatch.");
         if (!active) return;
         setName(migration.name);
         setCustomer(migration.customerId);
         setDraft(migration);
-        setSource(registered);
         setMode("EXISTING");
+        if (guided && registered.status === "REVOKED") {
+          setSource(null);
+          setExistingId("");
+          setPage("cluster");
+          setError(
+            "The saved registration was revoked. Select another source for this draft.",
+          );
+          return;
+        }
+        if (guided) setPage("verification");
+        setSource(registered);
         setExistingId(registered.sourceClusterId);
         setClusterName(registered.name);
         setDistribution(registered.distribution || "Kubernetes (kubeadm)");
@@ -231,9 +268,12 @@ export function SourceConnectionScreen({
     return () => {
       active = false;
     };
-  }, [initialDraftId]);
+  }, [initialDraftId, guided]);
 
-  function validateAction(action: "save" | "verify" | "continue") {
+  function validateAction(
+    action: "save" | "verify" | "continue",
+    section?: "assessment" | "cluster",
+  ) {
     const next = validateSourceConnection(
       {
         name,
@@ -256,6 +296,24 @@ export function SourceConnectionScreen({
       action,
       verifiedAt,
     );
+    // Partial steps are local. Always validate the whole form before writing.
+    if (section) {
+      const keys =
+        section === "assessment"
+          ? ["name", "customer"]
+          : [
+              "clusterName",
+              "platform",
+              "distribution",
+              "location",
+              "provider",
+              "region",
+              "sourceId",
+            ];
+      for (const key of Object.keys(next) as (keyof ConnectionFieldErrors)[]) {
+        if (!keys.includes(key)) delete next[key];
+      }
+    }
     setFieldErrors(next);
     const first = Object.keys(next)[0];
     if (first) {
@@ -275,6 +333,15 @@ export function SourceConnectionScreen({
 
   async function continueToDiscovery() {
     if (busy || !validateAction("continue") || !draft || !source) return;
+    if (
+      guided &&
+      (draft.name !== name.trim() ||
+        draft.sourceConfiguration.sourceClusterId !== source.sourceClusterId)
+    ) {
+      setVerifiedAt("");
+      setError("Save and verify your changes before continuing.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -304,8 +371,11 @@ export function SourceConnectionScreen({
     setBusy(true);
     setError("");
     setVerifiedAt("");
+    setNotice("");
     try {
       const current = await sourceClusters.get(source.sourceClusterId);
+      if (guided && !availableSource(current, customer, source.sourceClusterId))
+        throw new Error("The selected source registration is unavailable.");
       setSource(current);
       const seen =
         typeof current.connectorLastSeenAt === "string"
@@ -356,6 +426,12 @@ export function SourceConnectionScreen({
               ? current.connectorLastSeenAt
               : "",
           );
+        if (guided && !availableSource(current, customer, pollingSourceId!)) {
+          setCheckingUntil(0);
+          setError("The selected source registration is unavailable.");
+          setNotice("");
+          return;
+        }
         if (current.status === "CONNECTED" && age >= -30_000 && age < 120_000) {
           setSource(current);
           setVerifiedAt(new Date().toISOString());
@@ -375,11 +451,16 @@ export function SourceConnectionScreen({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [checkingUntil, pollingSourceId]);
+  }, [checkingUntil, pollingSourceId, guided, customer]);
 
   async function deliver(registered: SourceClusterRegistration) {
     if (registered.deliveryMethod === "AWS_SSM") {
       const latest = await sourceClusters.get(registered.sourceClusterId, true);
+      if (
+        guided &&
+        !availableSource(latest, customer, registered.sourceClusterId)
+      )
+        throw new Error("The selected source registration is unavailable.");
       setSource(latest);
       const heartbeatAge =
         Date.now() -
@@ -423,6 +504,11 @@ export function SourceConnectionScreen({
           "The platform administrator must configure the connector API endpoint and pinned image before Helm or GitOps delivery is available.",
         );
       const latest = await sourceClusters.get(registered.sourceClusterId);
+      if (
+        guided &&
+        !availableSource(latest, customer, registered.sourceClusterId)
+      )
+        throw new Error("The selected source registration is unavailable.");
       setSource(latest);
       setEnrollment(
         await sourceClusters.enroll(latest.sourceClusterId, latest.version),
@@ -435,12 +521,13 @@ export function SourceConnectionScreen({
 
   async function register(event: FormEvent) {
     event.preventDefault();
-    if (busy || !validateAction("save")) return;
+    if (locked || !canSave || !validateAction("save")) return;
     const installNow =
       (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") !==
       "draft";
     setBusy(true);
     setError("");
+    setNotice("");
     setVerifiedAt("");
     try {
       let registered = source;
@@ -507,6 +594,16 @@ export function SourceConnectionScreen({
         setSource(registered);
         void sourcesQuery.refetch();
       }
+      const expectedSourceId =
+        mode === "EXISTING"
+          ? existingId
+          : reuseMatch
+            ? possibleMatch.sourceClusterId
+            : registered.sourceClusterId;
+      if (guided && !availableSource(registered, customer, expectedSourceId)) {
+        setSource(null);
+        throw new Error("The selected source registration is unavailable.");
+      }
       if (draft) {
         setDraft(
           await migrations.update(draft.migrationId, {
@@ -551,6 +648,7 @@ export function SourceConnectionScreen({
         url.searchParams.set("draft", created.migrationId);
         window.history.replaceState(null, "", url);
       }
+      if (guided) setPage("verification");
       if (
         installNow &&
         mode === "REGISTER" &&
@@ -579,6 +677,7 @@ export function SourceConnectionScreen({
     setBusy(true);
     setError("");
     setVerifiedAt("");
+    setNotice("");
     try {
       await deliver(source);
     } catch (failure) {
@@ -591,6 +690,14 @@ export function SourceConnectionScreen({
 
   function downloadEnrollment() {
     if (!enrollment || !source) return;
+    if (
+      guided &&
+      (enrollment.sourceClusterId !== source.sourceClusterId ||
+        !(Date.parse(enrollment.expiresAt) > Date.now()))
+    ) {
+      setError("Generate a fresh enrollment configuration for this source.");
+      return;
+    }
     const url = URL.createObjectURL(
       new Blob(
         [
@@ -648,7 +755,20 @@ export function SourceConnectionScreen({
             item.name.toLowerCase() === clusterName.trim().toLowerCase(),
         )
       : undefined);
+  function resetConnection() {
+    setCommandId("");
+    setEnrollment(null);
+    setError("");
+    setNotice("");
+    setFieldErrors({});
+    setSource(null);
+    setVerifiedAt("");
+  }
   function chooseExisting(item: SourceClusterRegistration) {
+    if (guided) {
+      resetConnection();
+      setPage("cluster");
+    }
     setMode("EXISTING");
     setFieldErrors({});
     setExistingId(item.sourceClusterId);
@@ -668,6 +788,581 @@ export function SourceConnectionScreen({
   });
   const canSave = !locked && (!resumeId || Boolean(draft));
 
+  const validation = (
+    <>
+      {Object.values(fieldErrors).some(Boolean) && (
+        <div
+          className={styles.validationSummary}
+          role="alert"
+          tabIndex={-1}
+          data-validation-summary
+        >
+          <strong>Check the highlighted fields</strong>
+          <ul>
+            {Object.entries(fieldErrors)
+              .filter(([, message]) => Boolean(message))
+              .map(([key, message]) => (
+                <li key={key} id={`source-error-${key}`}>
+                  {message}
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+  const assessmentFields = (
+    <>
+      <fieldset disabled={locked} className={styles.identityGrid}>
+        <label>
+          Assessment name <span>*</span>
+          <input
+            required
+            minLength={8}
+            maxLength={100}
+            name="name"
+            title="Use 8–100 characters to identify this migration assessment."
+            aria-invalid={Boolean(fieldErrors.name)}
+            aria-errormessage={
+              fieldErrors.name ? "source-error-name" : undefined
+            }
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Payments migration"
+          />
+          <small>
+            A unique name for this assessment. {name.length}/100 characters.
+          </small>
+        </label>
+        <div className={styles.customerField}>
+          <label>
+            Active customer <span>*</span>
+            <select
+              required
+              name="customer"
+              title="Select an active customer within your access. Cluster connections belong to that customer."
+              aria-invalid={Boolean(fieldErrors.customer)}
+              aria-errormessage={
+                fieldErrors.customer ? "source-error-customer" : undefined
+              }
+              value={customer}
+              disabled={
+                Boolean(draft) ||
+                locked ||
+                customersQuery.isPending ||
+                customersQuery.isError
+              }
+              onChange={(e) => {
+                if (guided) {
+                  resetConnection();
+                  setClusterName("");
+                  setAccount("");
+                  setRole("");
+                  setInstance("");
+                  setRegion("");
+                  setKubeconfig("/etc/kubernetes/admin.conf");
+                  setMode("EXISTING");
+                  setLocation("CLOUD");
+                  setDelivery("AWS_SSM");
+                  setProvider("AWS");
+                  setPlatform("SELF_MANAGED");
+                  setDistribution("Kubernetes (kubeadm)");
+                }
+                setCustomer(e.target.value);
+                setSource(null);
+                setVerifiedAt("");
+                setCommandId("");
+                setEnrollment(null);
+                setExistingId("");
+                setSearch("");
+              }}
+            >
+              <option value="">
+                {customersQuery.isPending
+                  ? "Loading active customers…"
+                  : "Select an active customer"}
+              </option>
+              {customerOptions.map((item) => (
+                <option key={item.customerId} value={item.customerId}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <small>Select the customer that owns this migration.</small>
+          </label>
+          <details className={styles.customerSearch}>
+            <summary>Find customer by name or ID</summary>
+            <label>
+              Search active customers
+              <input
+                disabled={locked}
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Customer name or ID"
+              />
+            </label>
+          </details>
+        </div>
+      </fieldset>
+      {customersQuery.isError && (
+        <p role="alert" className={styles.error}>
+          Unable to load customers.{" "}
+          <button type="button" onClick={() => customersQuery.refetch()}>
+            Retry customer list
+          </button>
+        </p>
+      )}
+      {customersQuery.isSuccess && !customersQuery.data.length && (
+        <p>No active customers are available within your access.</p>
+      )}
+    </>
+  );
+  const reuse = (
+    <>
+      {reuseCandidate && (
+        <div className={styles.reuseBanner}>
+          <img src="/logos/kubernetes.svg" alt="" />
+          <div>
+            <strong>{reuseCandidate.name}</strong>
+            <span>
+              <CheckCircle2 size={14} />
+              Existing registration available
+            </span>
+            <p>
+              {possibleMatch
+                ? "The same SSM host and kubeconfig are already registered for this customer."
+                : "A cluster with this name is already registered. Check its details before registering another connection."}
+            </p>
+          </div>
+          <button type="button" onClick={() => chooseExisting(reuseCandidate)}>
+            Reuse connection <ArrowRight size={15} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+  const clusterFields = (
+    <>
+      <fieldset disabled={locked || busy} className={styles.grid}>
+        <label>
+          Source cluster name <span>*</span>
+          <input
+            required
+            minLength={3}
+            maxLength={100}
+            pattern="[A-Za-z0-9][A-Za-z0-9._ \-]*"
+            name="clusterName"
+            title="A friendly name for the source Kubernetes cluster. Register a cluster once and reuse its connection."
+            aria-invalid={Boolean(fieldErrors.clusterName)}
+            aria-errormessage={
+              fieldErrors.clusterName ? "source-error-clusterName" : undefined
+            }
+            value={clusterName}
+            onChange={(e) => setClusterName(e.target.value)}
+            placeholder="navigan-migration-lab"
+          />
+          <small>Name of your Kubernetes cluster.</small>
+        </label>
+        <label>
+          Source platform <span>*</span>
+          <select
+            required
+            name="platform"
+            title="Select the source platform. Kubernetes installed on EC2 is Self-managed Kubernetes."
+            aria-invalid={Boolean(fieldErrors.platform)}
+            aria-errormessage={
+              fieldErrors.platform ? "source-error-platform" : undefined
+            }
+            value={platform}
+            onChange={(e) => setPlatform(e.target.value)}
+          >
+            <option value="SELF_MANAGED">Self-managed Kubernetes</option>
+            <option value="AWS" disabled={guided}>
+              AWS
+            </option>
+            <option disabled>Azure — planned</option>
+            <option disabled>Google Cloud — planned</option>
+            <option disabled>Red Hat OpenShift — planned</option>
+            <option disabled>Other — planned</option>
+          </select>
+          <small>Where your Kubernetes cluster is hosted.</small>
+        </label>
+        <label>
+          Kubernetes distribution <span>*</span>
+          <select
+            required
+            name="distribution"
+            title="Select the Kubernetes distribution or installation method."
+            aria-invalid={Boolean(fieldErrors.distribution)}
+            aria-errormessage={
+              fieldErrors.distribution ? "source-error-distribution" : undefined
+            }
+            value={distribution}
+            onChange={(e) => setDistribution(e.target.value)}
+          >
+            {[
+              "Kubernetes (kubeadm)",
+              "K3s",
+              "RKE2",
+              "Other self-managed Kubernetes",
+            ].map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+          <small>Kubernetes distribution or installer.</small>
+        </label>
+        <label>
+          Cluster location <span>*</span>
+          <select
+            required
+            name="location"
+            title="Choose customer data centre, cloud virtual machines or another location."
+            aria-invalid={Boolean(fieldErrors.location)}
+            aria-errormessage={
+              fieldErrors.location ? "source-error-location" : undefined
+            }
+            value={location}
+            onChange={(e) => {
+              const next = e.target.value as typeof location;
+              setLocation(next);
+              if (next !== "CLOUD") setDelivery("MANUAL_HELM");
+            }}
+          >
+            <option value="CLOUD">Cloud virtual machines</option>
+            <option value="ON_PREMISES">
+              Customer data centre / On-premises
+            </option>
+            <option value="OTHER">Other location</option>
+          </select>
+          <small>Location of the source infrastructure.</small>
+        </label>
+        {location === "CLOUD" && (
+          <label>
+            Cloud provider <span>*</span>
+            <select
+              required
+              name="provider"
+              title="Select the provider hosting the source cluster virtual machines."
+              aria-invalid={Boolean(fieldErrors.provider)}
+              aria-errormessage={
+                fieldErrors.provider ? "source-error-provider" : undefined
+              }
+              value={provider}
+              onChange={(e) => setProvider(e.target.value)}
+            >
+              <option value="AWS">AWS EC2</option>
+              <option disabled>Azure — planned</option>
+              <option disabled>Google Cloud — planned</option>
+              <option disabled>OCI — planned</option>
+              <option disabled>Other cloud — planned</option>
+            </select>
+            <small>Kubernetes on EC2 is self-managed.</small>
+          </label>
+        )}
+        <label>
+          {location === "CLOUD" ? "AWS region" : "Region or site location"}{" "}
+          <span>*</span>
+          <input
+            required
+            maxLength={64}
+            name="region"
+            title="AWS region such as ap-south-1, or the site name for an on-premises cluster."
+            aria-invalid={Boolean(fieldErrors.region)}
+            aria-errormessage={
+              fieldErrors.region ? "source-error-region" : undefined
+            }
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+            placeholder={location === "CLOUD" ? "ap-south-1" : "Chennai DC1"}
+          />
+          <small>
+            {location === "CLOUD"
+              ? "AWS region of the source cluster."
+              : "Customer site or data-centre location."}
+          </small>
+        </label>
+      </fieldset>
+    </>
+  );
+  const ssmFields = (
+    <>
+      <div className={styles.grid}>
+        <label>
+          AWS account ID <span>*</span>
+          <input
+            required
+            inputMode="numeric"
+            pattern="[0-9]{12}"
+            maxLength={12}
+            name="account"
+            title="Exactly 12 digits for the AWS account that owns the managed source host."
+            aria-invalid={Boolean(fieldErrors.account)}
+            aria-errormessage={
+              fieldErrors.account ? "source-error-account" : undefined
+            }
+            value={account}
+            onChange={(e) => setAccount(e.target.value)}
+            placeholder="123456789012"
+          />
+          <small>12-digit source AWS account ID.</small>
+        </label>
+        <label>
+          SSM managed instance ID <span>*</span>
+          <input
+            required
+            pattern="(i-[0-9a-f]{8,17}|mi-[A-Za-z0-9\-]+)"
+            name="instance"
+            title="The SSM managed control-plane or administration host with Kubernetes API access."
+            aria-invalid={Boolean(fieldErrors.instance)}
+            aria-errormessage={
+              fieldErrors.instance ? "source-error-instance" : undefined
+            }
+            value={instance}
+            onChange={(e) => setInstance(e.target.value)}
+            placeholder="i-0123456789abcdef0"
+          />
+          <small>
+            Control-plane or administration host with cluster access.
+          </small>
+        </label>
+        <label className={styles.full}>
+          Kubeconfig path on the source host <span>*</span>
+          <input
+            required
+            pattern="/[A-Za-z0-9._\/\-]+"
+            maxLength={512}
+            name="kubeconfig"
+            title="An absolute path on the source host, not a path on your laptop."
+            aria-invalid={Boolean(fieldErrors.kubeconfig)}
+            aria-errormessage={
+              fieldErrors.kubeconfig ? "source-error-kubeconfig" : undefined
+            }
+            value={kubeconfig}
+            onChange={(e) => setKubeconfig(e.target.value)}
+          />
+          <small>Path on the managed host, not your laptop.</small>
+        </label>
+      </div>
+      <details className={styles.advanced}>
+        <summary>
+          Advanced <small>(optional)</small>
+          <span>Cross-account role</span>
+        </summary>
+        <label>
+          Cross-account role ARN
+          <input
+            pattern="arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_\/\-]+"
+            maxLength={2048}
+            name="role"
+            title="Optional for same-account access; supply the approved IAM role ARN when using a cross-account role."
+            aria-invalid={Boolean(fieldErrors.role)}
+            aria-errormessage={
+              fieldErrors.role ? "source-error-role" : undefined
+            }
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            placeholder="arn:aws:iam::123456789012:role/NaviganSourceConnector"
+          />
+          <small>Required when using a cross-account role.</small>
+        </label>
+      </details>
+    </>
+  );
+  const hostCheck = (
+    <>
+      {source &&
+        draft &&
+        source.deliveryMethod === "AWS_SSM" &&
+        !verifiedAt &&
+        !checkingUntil && (
+          <div>
+            {installationQuery.isFetching ? (
+              <p>Checking source host availability…</p>
+            ) : installationQuery.isError || hostBlock ? (
+              <p role="status">
+                {installationQuery.isError
+                  ? "Unable to check source host availability. Installation is unavailable until the check succeeds."
+                  : hostBlock}{" "}
+                <button
+                  type="button"
+                  disabled={locked}
+                  className={guided ? "button button-secondary" : undefined}
+                  onClick={() => {
+                    if (guided && error === hostBlock) setError("");
+                    void installationQuery.refetch();
+                  }}
+                >
+                  Check host again
+                </button>
+              </p>
+            ) : null}
+          </div>
+        )}
+    </>
+  );
+  const references = (
+    <>
+      {(draft || commandId) && (
+        <details className={styles.technical}>
+          <summary>Connection reference</summary>
+          {draft && <p>Assessment ID: {draft.migrationId}</p>}
+          {source && <p>Source ID: {source.sourceClusterId}</p>}
+          {commandId && <p>SSM command: {commandId}</p>}
+        </details>
+      )}
+    </>
+  );
+  function fieldChanged(event: ChangeEvent<HTMLFormElement>) {
+    const target: EventTarget = event.target;
+    if (!(
+      target instanceof HTMLInputElement || target instanceof HTMLSelectElement
+    ))
+      return;
+    const key = target.name as keyof ConnectionFieldErrors;
+    if (
+      mode === "REGISTER" &&
+      source &&
+      key &&
+      key !== "name" &&
+      key !== "customer"
+    ) {
+      setSource(null);
+      setVerifiedAt("");
+      setCommandId("");
+      setEnrollment(null);
+    }
+    if (key && fieldErrors[key])
+      setFieldErrors((current) => ({ ...current, [key]: undefined }));
+    if (guided && key) {
+      if (key === "name") setVerifiedAt("");
+      setNotice("");
+      setError("");
+    }
+  }
+  const canDeliver = Boolean(
+    draft &&
+    source &&
+    !verifiedAt &&
+    !checkingUntil &&
+    (source.deliveryMethod !== "AWS_SSM" ||
+      (installationQuery.isSuccess &&
+        !installationQuery.isFetching &&
+        !hostBlock)),
+  );
+  if (guided) {
+    const saved = Boolean(
+      draft &&
+      source &&
+      draft.name === name.trim() &&
+      draft.sourceConfiguration.sourceClusterId === source.sourceClusterId,
+    );
+    return (
+      <form
+        ref={formRef}
+        noValidate
+        onChange={fieldChanged}
+        onSubmit={(event) => {
+          const intent = (
+            event.nativeEvent as SubmitEvent
+          ).submitter?.getAttribute("value");
+          if (
+            (intent === "draft" || intent === "connect") &&
+            (page === "setup" || (page === "cluster" && mode === "EXISTING"))
+          )
+            void register(event);
+          else event.preventDefault();
+        }}
+      >
+        <SourceGuide
+          journey={journey}
+          page={page}
+          navigate={(next) => {
+            if (locked) return;
+            if (
+              page === "assessment" &&
+              next === "cluster" &&
+              !validateAction("save", "assessment")
+            )
+              return;
+            if (
+              page === "cluster" &&
+              next === "setup" &&
+              !validateAction("save", "cluster")
+            )
+              return;
+            setFieldErrors({});
+            setError("");
+            setNotice("");
+            setPage(next);
+          }}
+          name={name}
+          customer={
+            customersQuery.data?.find((item) => item.customerId === customer)
+              ?.name
+          }
+          customerReady={Boolean(
+            customersQuery.data?.some((item) => item.customerId === customer),
+          )}
+          assessmentFields={assessmentFields}
+          clusterFields={clusterFields}
+          ssmFields={ssmFields}
+          validation={validation}
+          reuse={reuse}
+          references={references}
+          hostCheck={hostCheck}
+          sources={connectedSources}
+          selected={displaySource}
+          loading={sourcesQuery.isPending}
+          listError={sourcesQuery.isError}
+          refresh={() => void sourcesQuery.refetch()}
+          existing={mode === "EXISTING"}
+          choose={chooseExisting}
+          toggleMode={(existing) => {
+            resetConnection();
+            setMode(existing ? "EXISTING" : "REGISTER");
+            setExistingId("");
+          }}
+          clusterName={clusterName}
+          region={region}
+          aws={location === "CLOUD" && provider === "AWS"}
+          delivery={delivery}
+          changeDelivery={(method) => {
+            resetConnection();
+            setDelivery(method);
+          }}
+          saved={saved}
+          draft={Boolean(draft)}
+          match={Boolean(possibleMatch)}
+          locked={locked}
+          canSave={canSave}
+          canDeliver={canDeliver}
+          command={Boolean(commandId)}
+          polling={Boolean(checkingUntil)}
+          verifiedAt={verifiedAt}
+          expires={enrollment?.expiresAt}
+          notice={notice}
+          error={
+            page === "verification" &&
+            error === hostBlock &&
+            !installationQuery.isError &&
+            !verifiedAt
+              ? ""
+              : error
+          }
+          download={downloadEnrollment}
+          blocked={Boolean(
+            !verifiedAt &&
+            !checkingUntil &&
+            (hostBlock || installationQuery.isError),
+          )}
+          retry={retryDelivery}
+          verify={verifyConnection}
+          proceed={continueToDiscovery}
+        />
+      </form>
+    );
+  }
   return (
     <div className={styles.screen}>
       <WorkspaceHeading>
@@ -694,53 +1389,13 @@ export function SourceConnectionScreen({
         ))}
       </ol>
       <form
-        onChange={(event) => {
-          const target: EventTarget = event.target;
-          if (!(
-            target instanceof HTMLInputElement ||
-            target instanceof HTMLSelectElement
-          ))
-            return;
-          const key = target.name as keyof ConnectionFieldErrors;
-          if (
-            mode === "REGISTER" &&
-            source &&
-            key &&
-            key !== "name" &&
-            key !== "customer"
-          ) {
-            setSource(null);
-            setVerifiedAt("");
-            setCommandId("");
-            setEnrollment(null);
-          }
-          if (key && fieldErrors[key])
-            setFieldErrors((current) => ({ ...current, [key]: undefined }));
-        }}
+        onChange={fieldChanged}
         ref={formRef}
         noValidate
         onSubmit={register}
         className={styles.form}
       >
-        {Object.values(fieldErrors).some(Boolean) && (
-          <div
-            className={styles.validationSummary}
-            role="alert"
-            tabIndex={-1}
-            data-validation-summary
-          >
-            <strong>Check the highlighted fields</strong>
-            <ul>
-              {Object.entries(fieldErrors)
-                .filter(([, message]) => Boolean(message))
-                .map(([key, message]) => (
-                  <li key={key} id={`source-error-${key}`}>
-                    {message}
-                  </li>
-                ))}
-            </ul>
-          </div>
-        )}
+        {validation}
         <section
           className={`${styles.panel} ${styles.identity}`}
           aria-labelledby="assessment-details-title"
@@ -751,94 +1406,7 @@ export function SourceConnectionScreen({
               <p>Provide a name for this assessment and select the customer.</p>
             </div>
           </div>
-          <fieldset disabled={locked} className={styles.identityGrid}>
-            <label>
-              Assessment name <span>*</span>
-              <input
-                required
-                minLength={8}
-                maxLength={100}
-                name="name"
-                title="Use 8–100 characters to identify this migration assessment."
-                aria-invalid={Boolean(fieldErrors.name)}
-                aria-errormessage={
-                  fieldErrors.name ? "source-error-name" : undefined
-                }
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Payments migration"
-              />
-              <small>
-                A unique name for this assessment. {name.length}/100 characters.
-              </small>
-            </label>
-            <div className={styles.customerField}>
-              <label>
-                Active customer <span>*</span>
-                <select
-                  required
-                  name="customer"
-                  title="Select an active customer within your access. Cluster connections belong to that customer."
-                  aria-invalid={Boolean(fieldErrors.customer)}
-                  aria-errormessage={
-                    fieldErrors.customer ? "source-error-customer" : undefined
-                  }
-                  value={customer}
-                  disabled={
-                    Boolean(draft) ||
-                    locked ||
-                    customersQuery.isPending ||
-                    customersQuery.isError
-                  }
-                  onChange={(e) => {
-                    setCustomer(e.target.value);
-                    setSource(null);
-                    setVerifiedAt("");
-                    setCommandId("");
-                    setEnrollment(null);
-                    setExistingId("");
-                    setSearch("");
-                  }}
-                >
-                  <option value="">
-                    {customersQuery.isPending
-                      ? "Loading active customers…"
-                      : "Select an active customer"}
-                  </option>
-                  {customerOptions.map((item) => (
-                    <option key={item.customerId} value={item.customerId}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-                <small>Select the customer that owns this migration.</small>
-              </label>
-              <details className={styles.customerSearch}>
-                <summary>Find customer by name or ID</summary>
-                <label>
-                  Search active customers
-                  <input
-                    disabled={locked}
-                    type="search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Customer name or ID"
-                  />
-                </label>
-              </details>
-            </div>
-          </fieldset>
-          {customersQuery.isError && (
-            <p role="alert" className={styles.error}>
-              Unable to load customers.{" "}
-              <button type="button" onClick={() => customersQuery.refetch()}>
-                Retry customer list
-              </button>
-            </p>
-          )}
-          {customersQuery.isSuccess && !customersQuery.data.length && (
-            <p>No active customers are available within your access.</p>
-          )}
+          {assessmentFields}
           {activeCustomerSources.length > 0 && !source && (
             <div className={styles.reuseBanner} role="status">
               <CheckCircle2 size={20} aria-hidden="true" />
@@ -860,29 +1428,7 @@ export function SourceConnectionScreen({
               </button>
             </div>
           )}
-          {reuseCandidate && (
-            <div className={styles.reuseBanner}>
-              <img src="/logos/kubernetes.svg" alt="" />
-              <div>
-                <strong>{reuseCandidate.name}</strong>
-                <span>
-                  <CheckCircle2 size={14} />
-                  Existing registration available
-                </span>
-                <p>
-                  {possibleMatch
-                    ? "The same SSM host and kubeconfig are already registered for this customer."
-                    : "A cluster with this name is already registered. Check its details before registering another connection."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => chooseExisting(reuseCandidate)}
-              >
-                Reuse connection <ArrowRight size={15} />
-              </button>
-            </div>
-          )}
+          {reuse}
           {displaySource && (
             <div className={styles.reuseBanner}>
               <img src="/logos/kubernetes.svg" alt="" />
@@ -1077,155 +1623,7 @@ export function SourceConnectionScreen({
                 )}
               </>
             ) : (
-              <fieldset disabled={locked || busy} className={styles.grid}>
-                <label>
-                  Source cluster name <span>*</span>
-                  <input
-                    required
-                    minLength={3}
-                    maxLength={100}
-                    pattern="[A-Za-z0-9][A-Za-z0-9._ -]*"
-                    name="clusterName"
-                    title="A friendly name for the source Kubernetes cluster. Register a cluster once and reuse its connection."
-                    aria-invalid={Boolean(fieldErrors.clusterName)}
-                    aria-errormessage={
-                      fieldErrors.clusterName
-                        ? "source-error-clusterName"
-                        : undefined
-                    }
-                    value={clusterName}
-                    onChange={(e) => setClusterName(e.target.value)}
-                    placeholder="navigan-migration-lab"
-                  />
-                  <small>Name of your Kubernetes cluster.</small>
-                </label>
-                <label>
-                  Source platform <span>*</span>
-                  <select
-                    required
-                    name="platform"
-                    title="Select the source platform. Kubernetes installed on EC2 is Self-managed Kubernetes."
-                    aria-invalid={Boolean(fieldErrors.platform)}
-                    aria-errormessage={
-                      fieldErrors.platform ? "source-error-platform" : undefined
-                    }
-                    value={platform}
-                    onChange={(e) => setPlatform(e.target.value)}
-                  >
-                    <option value="SELF_MANAGED">
-                      Self-managed Kubernetes
-                    </option>
-                    <option value="AWS">AWS</option>
-                    <option disabled>Azure — planned</option>
-                    <option disabled>Google Cloud — planned</option>
-                    <option disabled>Red Hat OpenShift — planned</option>
-                    <option disabled>Other — planned</option>
-                  </select>
-                  <small>Where your Kubernetes cluster is hosted.</small>
-                </label>
-                <label>
-                  Kubernetes distribution <span>*</span>
-                  <select
-                    required
-                    name="distribution"
-                    title="Select the Kubernetes distribution or installation method."
-                    aria-invalid={Boolean(fieldErrors.distribution)}
-                    aria-errormessage={
-                      fieldErrors.distribution
-                        ? "source-error-distribution"
-                        : undefined
-                    }
-                    value={distribution}
-                    onChange={(e) => setDistribution(e.target.value)}
-                  >
-                    {[
-                      "Kubernetes (kubeadm)",
-                      "K3s",
-                      "RKE2",
-                      "Other self-managed Kubernetes",
-                    ].map((item) => (
-                      <option key={item}>{item}</option>
-                    ))}
-                  </select>
-                  <small>Kubernetes distribution or installer.</small>
-                </label>
-                <label>
-                  Cluster location <span>*</span>
-                  <select
-                    required
-                    name="location"
-                    title="Choose customer data centre, cloud virtual machines or another location."
-                    aria-invalid={Boolean(fieldErrors.location)}
-                    aria-errormessage={
-                      fieldErrors.location ? "source-error-location" : undefined
-                    }
-                    value={location}
-                    onChange={(e) => {
-                      const next = e.target.value as typeof location;
-                      setLocation(next);
-                      if (next !== "CLOUD") setDelivery("MANUAL_HELM");
-                    }}
-                  >
-                    <option value="CLOUD">Cloud virtual machines</option>
-                    <option value="ON_PREMISES">
-                      Customer data centre / On-premises
-                    </option>
-                    <option value="OTHER">Other location</option>
-                  </select>
-                  <small>Location of the source infrastructure.</small>
-                </label>
-                {location === "CLOUD" && (
-                  <label>
-                    Cloud provider <span>*</span>
-                    <select
-                      required
-                      name="provider"
-                      title="Select the provider hosting the source cluster virtual machines."
-                      aria-invalid={Boolean(fieldErrors.provider)}
-                      aria-errormessage={
-                        fieldErrors.provider
-                          ? "source-error-provider"
-                          : undefined
-                      }
-                      value={provider}
-                      onChange={(e) => setProvider(e.target.value)}
-                    >
-                      <option value="AWS">AWS EC2</option>
-                      <option disabled>Azure — planned</option>
-                      <option disabled>Google Cloud — planned</option>
-                      <option disabled>OCI — planned</option>
-                      <option disabled>Other cloud — planned</option>
-                    </select>
-                    <small>Kubernetes on EC2 is self-managed.</small>
-                  </label>
-                )}
-                <label>
-                  {location === "CLOUD"
-                    ? "AWS region"
-                    : "Region or site location"}{" "}
-                  <span>*</span>
-                  <input
-                    required
-                    maxLength={64}
-                    name="region"
-                    title="AWS region such as ap-south-1, or the site name for an on-premises cluster."
-                    aria-invalid={Boolean(fieldErrors.region)}
-                    aria-errormessage={
-                      fieldErrors.region ? "source-error-region" : undefined
-                    }
-                    value={region}
-                    onChange={(e) => setRegion(e.target.value)}
-                    placeholder={
-                      location === "CLOUD" ? "ap-south-1" : "Chennai DC1"
-                    }
-                  />
-                  <small>
-                    {location === "CLOUD"
-                      ? "AWS region of the source cluster."
-                      : "Customer site or data-centre location."}
-                  </small>
-                </label>
-              </fieldset>
+              clusterFields
             )}
             {platform === "AWS" && mode === "REGISTER" && (
               <p className={styles.warning}>
@@ -1344,97 +1742,7 @@ export function SourceConnectionScreen({
                   </small>
                 </label>
                 {delivery === "AWS_SSM" ? (
-                  <>
-                    <div className={styles.grid}>
-                      <label>
-                        AWS account ID <span>*</span>
-                        <input
-                          required
-                          inputMode="numeric"
-                          pattern="[0-9]{12}"
-                          maxLength={12}
-                          name="account"
-                          title="Exactly 12 digits for the AWS account that owns the managed source host."
-                          aria-invalid={Boolean(fieldErrors.account)}
-                          aria-errormessage={
-                            fieldErrors.account
-                              ? "source-error-account"
-                              : undefined
-                          }
-                          value={account}
-                          onChange={(e) => setAccount(e.target.value)}
-                          placeholder="123456789012"
-                        />
-                        <small>12-digit source AWS account ID.</small>
-                      </label>
-                      <label>
-                        SSM managed instance ID <span>*</span>
-                        <input
-                          required
-                          pattern="(i-[0-9a-f]{8,17}|mi-[A-Za-z0-9-]+)"
-                          name="instance"
-                          title="The SSM managed control-plane or administration host with Kubernetes API access."
-                          aria-invalid={Boolean(fieldErrors.instance)}
-                          aria-errormessage={
-                            fieldErrors.instance
-                              ? "source-error-instance"
-                              : undefined
-                          }
-                          value={instance}
-                          onChange={(e) => setInstance(e.target.value)}
-                          placeholder="i-0123456789abcdef0"
-                        />
-                        <small>
-                          Control-plane or administration host with cluster
-                          access.
-                        </small>
-                      </label>
-                      <label className={styles.full}>
-                        Kubeconfig path on the source host <span>*</span>
-                        <input
-                          required
-                          pattern="/[A-Za-z0-9._/-]+"
-                          maxLength={512}
-                          name="kubeconfig"
-                          title="An absolute path on the source host, not a path on your laptop."
-                          aria-invalid={Boolean(fieldErrors.kubeconfig)}
-                          aria-errormessage={
-                            fieldErrors.kubeconfig
-                              ? "source-error-kubeconfig"
-                              : undefined
-                          }
-                          value={kubeconfig}
-                          onChange={(e) => setKubeconfig(e.target.value)}
-                        />
-                        <small>
-                          Path on the managed host, not your laptop.
-                        </small>
-                      </label>
-                    </div>
-                    <details className={styles.advanced}>
-                      <summary>
-                        Advanced <small>(optional)</small>
-                        <span>Cross-account role</span>
-                      </summary>
-                      <label>
-                        Cross-account role ARN
-                        <input
-                          pattern="arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+"
-                          maxLength={2048}
-                          name="role"
-                          title="Optional for same-account access; supply the approved IAM role ARN when using a cross-account role."
-                          aria-invalid={Boolean(fieldErrors.role)}
-                          aria-errormessage={
-                            fieldErrors.role ? "source-error-role" : undefined
-                          }
-                          value={role}
-                          onChange={(e) => setRole(e.target.value)}
-                          placeholder="arn:aws:iam::123456789012:role/NaviganSourceConnector"
-                        />
-                        <small>Required when using a cross-account role.</small>
-                      </label>
-                    </details>
-                  </>
+                  <>{ssmFields}</>
                 ) : (
                   <p className={styles.methodNote}>
                     Download the short-lived enrollment configuration and apply
@@ -1568,29 +1876,17 @@ export function SourceConnectionScreen({
                       : "Use source connection"}
                 </button>
               )}
-              {draft &&
-                source &&
-                !verifiedAt &&
-                !checkingUntil &&
-                (source.deliveryMethod !== "AWS_SSM" ||
-                  (installationQuery.isSuccess &&
-                    !installationQuery.isFetching &&
-                    !hostBlock)) && (
-                  <button
-                    type="button"
-                    onClick={retryDelivery}
-                    disabled={locked}
-                  >
-                    {source.deliveryMethod === "AWS_SSM"
-                      ? commandId
-                        ? "Retry installation"
-                        : source.lastConnectedAt ||
-                            source.status === "CONNECTED"
-                          ? "Restore connector"
-                          : "Install connector"
-                      : "Generate enrollment configuration"}
-                  </button>
-                )}
+              {canDeliver && source && (
+                <button type="button" onClick={retryDelivery} disabled={locked}>
+                  {source.deliveryMethod === "AWS_SSM"
+                    ? commandId
+                      ? "Retry installation"
+                      : source.lastConnectedAt || source.status === "CONNECTED"
+                        ? "Restore connector"
+                        : "Install connector"
+                    : "Generate enrollment configuration"}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={locked || !draft || !verifiedAt}
@@ -1602,30 +1898,7 @@ export function SourceConnectionScreen({
             </div>
           </div>
           <div aria-live="polite" className={styles.feedback}>
-            {source &&
-              draft &&
-              source.deliveryMethod === "AWS_SSM" &&
-              !verifiedAt &&
-              !checkingUntil && (
-                <div>
-                  {installationQuery.isFetching ? (
-                    <p>Checking source host availability…</p>
-                  ) : installationQuery.isError || hostBlock ? (
-                    <p role="status">
-                      {installationQuery.isError
-                        ? "Unable to check source host availability. Installation is unavailable until the check succeeds."
-                        : hostBlock}{" "}
-                      <button
-                        type="button"
-                        disabled={locked}
-                        onClick={() => installationQuery.refetch()}
-                      >
-                        Check host again
-                      </button>
-                    </p>
-                  ) : null}
-                </div>
-              )}
+            {hostCheck}
             {notice && <p>{notice}</p>}
             {verifiedAt && (
               <small>Verified {new Date(verifiedAt).toLocaleString()}</small>
@@ -1647,14 +1920,7 @@ export function SourceConnectionScreen({
               </small>
             </p>
           )}
-          {(draft || commandId) && (
-            <details className={styles.technical}>
-              <summary>Connection reference</summary>
-              {draft && <p>Assessment ID: {draft.migrationId}</p>}
-              {source && <p>Source ID: {source.sourceClusterId}</p>}
-              {commandId && <p>SSM command: {commandId}</p>}
-            </details>
-          )}
+          {references}
         </section>
       </form>
     </div>
