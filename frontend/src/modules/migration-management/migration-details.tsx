@@ -16,6 +16,8 @@ import { useEffect, useRef, useState } from "react";
 import { useClusters } from "@/modules/cluster-management/hooks/queries";
 import { normalizeApiError } from "@/shared/api/client";
 import { MigrationNavigation, ViewTabs } from "./migration-navigation";
+import { Guidance, RecordFields } from "./migration-evidence";
+import evidenceUI from "./migration-evidence.module.css";
 import { Facts } from "./migration-views";
 import reviewStyles from "./migration-navigation.module.css";
 import { useAuth } from "@/shared/auth/auth-provider";
@@ -673,7 +675,7 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
           <div className={styles.migrationContextPath}>
             <span>
               {persistedNamespaces.length > 0
-                ? `${persistedNamespaces.length} namespaces`
+                ? `${persistedNamespaces.length} namespace${persistedNamespaces.length === 1 ? "" : "s"}`
                 : "Selected workloads"}
             </span>
             <ArrowRight size={20} aria-hidden="true" />
@@ -1245,6 +1247,42 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
         </>
       )}
 
+      {assessment &&
+        migration &&
+        (canSubmit ||
+          migration.status === "SUBMITTED" ||
+          migration.status === "UNDER_REVIEW") && (
+          <div className={evidenceUI.layout}>
+            <section className={evidenceUI.card}>
+              <h3>
+                <ShieldCheck size={18} aria-hidden />
+                {canSubmit
+                  ? "Review the feasibility assessment"
+                  : "Track assessment review"}
+              </h3>
+              <RecordFields
+                items={[
+                  ["Assessment", migration.name],
+                  ["Status", migration.status.replaceAll("_", " ")],
+                  [
+                    "Assessed resources",
+                    assessment.inventorySummary.resourceCount,
+                  ],
+                  ["Critical findings", criticalFindingCount],
+                  [
+                    "Report generated",
+                    new Date(assessment.createdAt).toLocaleString(),
+                  ],
+                ]}
+              />
+            </section>
+            <Guidance title="Feasibility review">
+              Review findings and remediation before the assessment decision.
+              Feasibility approval covers planning only. Admission and workload
+              staging have separate authorization steps.
+            </Guidance>
+          </div>
+        )}
       {assessment && decision && (
         <section className={reviewStyles.section}>
           <h2>Decide on the assessment</h2>

@@ -223,3 +223,105 @@
     order: 2;
   }
 }
+.stage .main {
+  background: transparent;
+  border: none;
+  padding: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.stage .board[data-destination="false"] {
+  display: block;
+}
+.stage .main > .card,
+.stage .sidebar > .card {
+  background: white;
+  border: 1px solid #dce4eb;
+  border-radius: 10px;
+  padding: 19px 22px;
+  min-width: 0;
+  gap: 15px;
+}
+.stage .main > .card h3,
+.sidebar > .card h3,
+.stage .hero h2,
+.stage .metrics dt {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.stage .main > .card h3,
+.stage .sidebar > .card h3,
+.stage .hero h2 {
+  font-size: 17px !important;
+  color: #172c42;
+}
+.stage .card h3 svg,
+.metrics svg {
+  color: #285a90;
+  flex: none;
+}
+.stage .hero .metrics div {
+  border-left: 1px solid #dce4eb;
+  padding-left: 20px;
+}
+.stage .hero .metrics dd {
+  margin-left: 25px;
+  font-size: 20px;
+}
+.stage .card summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #2c662a;
+}
+.stage .card select {
+  max-width: 100%;
+  min-width: 0;
+}
+.stage .evidenceStatus {
+  background: transparent;
+  color: #2e567b;
+}
+.stage .storageSummary > li {
+  flex-wrap: wrap;
+}
+.stage .metadata > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 8px;
+  border-bottom: 1px solid #e1e8ed;
+}
+.stage .metadata dd {
+  text-align: right;
+}
+.stage .metadata > div:last-child {
+  border: 0;
+}
+.stage .metadata dt {
+  font-size: 14px;
+}
+.stage .main > div {
+  min-width: 0;
+}
+.stage nav[aria-label="Migration step actions"] button {
+  min-height: 40px;
+  border-radius: 5px;
+}
+@container (max-width:720px) {
+  .stage .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stage .hero .metrics div {
+    padding: 2px 6px;
+  }
+  .stage .metrics dt {
+    flex-wrap: wrap;
+  }
+  .stage .metrics dd {
+    margin: 0;
+  }
+  .stage .main > .card,
+  .stage .sidebar > .card {
+    padding: 15px;
+  }
+}

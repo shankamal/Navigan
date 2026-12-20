@@ -1,0 +1,565 @@
+.stack,
+.form,
+.card,
+.layout,
+.inset,
+.storage,
+.record,
+.modal {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #192e42;
+}
+.stack,
+.form,
+.card,
+.inset,
+.storage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 15px;
+}
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2.43fr) minmax(245px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.card,
+.guidance,
+.modal {
+  border: 1px solid #d9e2eb;
+  border-radius: 11px;
+  padding: 21px 23px;
+  background: white;
+  box-shadow: 0 2px 5px #192e4204;
+}
+.guidance {
+  display: grid;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: #16666d;
+  border: 0;
+  padding: 17px 20px;
+}
+.guidance strong,
+.heading,
+.card h3,
+.between h3,
+.modal h3,
+.inset > strong,
+.between strong,
+.state,
+.progress,
+.link,
+.tools label,
+.steps button,
+.reference,
+.between {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.guidance p {
+  color: #16666d !important;
+  margin: 0;
+  line-height: 1.5 !important;
+}
+.card h3 svg,
+.between svg,
+.inset svg,
+.form legend svg,
+.modal h3 svg,
+.heading svg {
+  color: #275890;
+  flex: none;
+}
+.between {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.between small,
+.stack small,
+.card small,
+.storageRow small {
+  color: #51677f;
+  display: block;
+  overflow-wrap: anywhere;
+}
+.state {
+  font-size: 13px;
+  font-weight: 650;
+  gap: 6px;
+  color: #32577d;
+}
+.state svg,
+.link svg,
+.tools svg,
+.progress svg {
+  flex: none;
+  color: inherit;
+}
+.state[data-tone="ok"] {
+  color: #28642b;
+}
+.state[data-tone="attention"] {
+  color: #95420d;
+}
+.record {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.record > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e3e9ef;
+  flex-wrap: wrap;
+}
+.record > div:last-child {
+  border-bottom: none;
+}
+.record dt {
+  color: #526880;
+  margin: 0;
+}
+.record dd {
+  color: #192e42;
+  font-weight: 600;
+  text-align: right;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 0 auto;
+  overflow-wrap: anywhere;
+}
+.record dd .reference {
+  text-align: left;
+}
+.reference {
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.reference code,
+.table code {
+  font-size: 12px;
+  font-family: ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.link[class] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent !important;
+  border: none !important;
+  color: #245787 !important;
+  padding: 3px 0 !important;
+  min-height: 0 !important;
+  text-align: left;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: none !important;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.form,
+.storage {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+.form legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 650;
+  margin-bottom: 14px;
+  padding: 0;
+  color: #162c43;
+}
+.form label,
+.fields label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  max-width: none;
+  font-weight: 600;
+  color: #304961;
+}
+.form :is(input, select),
+.storageRow input,
+.tools :is(input, select) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 37px;
+  box-sizing: border-box;
+  border: 1px solid #bfcede;
+  background: #fff;
+  color: #172d43;
+  padding: 8px 10px;
+  font: inherit;
+  font-weight: 400;
+  border-radius: 6px;
+  text-overflow: ellipsis;
+}
+.form :is(select, input):focus,
+.storageRow input:focus {
+  outline: 2px solid #2c689d;
+  outline-offset: 2px;
+}
+.form :is(button, select, input):disabled {
+  cursor: not-allowed;
+}
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.tools label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  border: 1px solid #c4d2df;
+  border-radius: 6px;
+  padding: 0 10px;
+  color: #526982;
+  min-width: 0;
+  flex: 1 1 145px;
+  background: white;
+}
+.tools label:first-child {
+  flex: 3 1 220px;
+}
+.tools label:focus-within {
+  outline: 2px solid #3066a0;
+}
+.tools label :is(input, select) {
+  border: none !important;
+  outline: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  min-height: 35px;
+  flex: 1;
+}
+.scroll {
+  overflow: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.table {
+  width: 100%;
+  table-layout: fixed;
+  min-width: 552px;
+  border-collapse: collapse;
+  text-align: left;
+}
+.table[class] thead th,
+.storageHeader {
+  position: static;
+  color: #3a526b;
+  background: #f3f6f9;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: normal;
+}
+.table[class] :is(th, td) {
+  padding: 10px 9px;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #e3eaf1;
+}
+.table[class] thead th:first-child {
+  width: 27%;
+}
+.table[class] thead .destination {
+  width: 40%;
+}
+.table[class] tbody tr[data-selected="true"] td {
+  background: #f3f7fd;
+}
+.table[class] tbody tr[data-selected="true"] td:first-child {
+  box-shadow: inset 3px 0 #245790;
+}
+.table .state {
+  font-size: 13px;
+}
+.table td select {
+  width: 100%;
+  padding: 6px 7px;
+}
+.detail {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.inset {
+  padding: 15px 16px;
+  border: 1px solid #dce5ef;
+  border-radius: 8px;
+  gap: 12px;
+}
+.binding,
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 12px;
+}
+.binding > div {
+  display: grid;
+  gap: 4px;
+}
+.fields {
+  margin-top: 12px;
+}
+.stack summary,
+.form summary,
+.storageRow summary,
+.card summary {
+  color: #2d682b;
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.stack summary svg,
+.form summary svg {
+  display: inline;
+  vertical-align: middle;
+  margin-inline: 3px;
+}
+.stack details[open] > summary {
+  margin-bottom: 10px;
+}
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 8px 25px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #dbe3ec;
+  background: white;
+  padding: 0 16px;
+}
+.steps[class] button[type="button"] {
+  color: #506580;
+  font: inherit;
+  border: 0 !important;
+  border-bottom: 3px solid transparent !important;
+  background: white !important;
+  box-shadow: none !important;
+  padding: 11px 0 !important;
+  border-radius: 0 !important;
+  font-weight: 600;
+}
+.steps[class] button[type="button"][aria-current] {
+  color: #2c662a !important;
+  border-bottom-color: currentColor !important;
+}
+.storage {
+  gap: 0;
+  container-type: inline-size;
+}
+.storageHeader,
+.storageRow {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 17px minmax(134px, 1.24fr) 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+}
+.storageRow {
+  padding-block: 15px;
+  border-bottom: 1px solid #dde5ee;
+}
+.storageRow > *,
+.storageRow label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.storageRow > svg {
+  color: #147574;
+}
+.storageRow button[type="button"] {
+  font-weight: 650;
+  color: #29662c;
+  background: white;
+  border: 1px solid #c6d3de;
+  border-radius: 6px;
+  padding: 7px 9px;
+  white-space: normal;
+}
+.rowNote {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 8px 14px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: #526882;
+  font-size: 14px;
+}
+.rowNote details[open] {
+  flex-basis: 100%;
+}
+.mobileLabel {
+  display: none;
+}
+.modal {
+  color: #182c41;
+  width: min(92vw, 540px);
+  margin: auto;
+  box-shadow: 0 18px 45px #13283d26;
+  max-height: 92vh;
+  overflow: auto;
+}
+.modal::backdrop {
+  background: #172c4166;
+}
+.progress {
+  padding: 16px;
+  color: #285887 !important;
+  background: #f3f7fd;
+  border-radius: 8px;
+}
+@container (max-width:925px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .layout > aside {
+    grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  }
+}
+@container (max-width:650px) {
+  .storageHeader,
+  .storageRow > svg {
+    display: none;
+  }
+  .storageRow {
+    grid-template-columns: 1fr 1fr;
+    padding-inline: 2px;
+  }
+  .mobileLabel {
+    display: block;
+    font-size: 13px;
+    color: #53677a;
+  }
+  .card {
+    padding: 15px;
+  }
+  .storageRow button {
+    align-self: end;
+  }
+}
+@media (max-width: 700px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .steps {
+    gap: 4px 14px;
+  }
+  .card {
+    padding: 14px;
+  }
+  .record > div {
+    flex-wrap: wrap;
+  }
+  .modal {
+    padding: 14px;
+  }
+}
+.scroll {
+  max-height: min(56vh, 640px);
+  scrollbar-gutter: stable;
+}
+.scroll .table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.stack .table .detail {
+  line-height: 1.5;
+}
+@media print {
+  .scroll {
+    max-height: none;
+  }
+}
+.link[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.table [hidden] {
+  display: none !important;
+}
+.table td[colspan] {
+  background: #f8fafd;
+}
+.table td[colspan] .detail {
+  margin: 0;
+  padding: 4px 8px;
+}
+@container (max-width:650px) {
+  .scroll {
+    scrollbar-gutter: auto;
+    max-height: none;
+  }
+  .scroll .table {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .scroll .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .scroll .table tbody {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scroll .table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid #dce4eb;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .scroll .table tr td {
+    border: 0;
+    padding: 6px 12px;
+    min-width: 0;
+    white-space: normal;
+  }
+  .scroll .table td[data-column]:before {
+    display: block;
+    content: attr(data-column);
+    font-size: 12px;
+    color: #546883;
+    margin: 2px 0 4px;
+  }
+  .scroll .table td[data-column] select {
+    max-width: 100%;
+  }
+}

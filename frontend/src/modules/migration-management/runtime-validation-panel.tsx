@@ -1,18 +1,42 @@
 "use client";
 
-import { useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  CircleCheck,
+  ClipboardCheck,
+  ClipboardList,
+  Clock3,
+  Container,
+  Eye,
+  FileArchive,
+  FileCheck2,
+  ListChecks,
+  Package,
+  Play,
+  RefreshCw,
+  Rocket,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import { ImageMappings, ClaimBindings } from "./migration-mappings";
+import {
+  EvidenceTable,
+  State,
+  Guidance,
+  Reference,
+  RecordFields,
+} from "./migration-evidence";
+import ui from "./migration-evidence.module.css";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { Facts, type MigrationView } from "./migration-views";
 import { MigrationActions } from "./migration-actions";
 import nav from "./migration-navigation.module.css";
 import { runtimeConfig } from "@/shared/config/runtime-config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CheckCircle2,
-  Clock3,
-  ClipboardCheck,
-  Play,
-  ShieldCheck,
-} from "lucide-react";
+
 import { z } from "zod";
 import {
   apiClient,
@@ -355,7 +379,13 @@ function AdmissionResults({
     );
   }
   if (run?.status === "QUEUED" || run?.status === "RUNNING") {
-    return <p>Admission validation is {run.status.toLowerCase()}.</p>;
+    return (
+      <p role="status" className={ui.progress}>
+        <Clock3 size={20} aria-hidden /> Admission validation is{" "}
+        {run.status.toLowerCase()}. Results appear as the validator reports
+        them.
+      </p>
+    );
   }
   if (!run?.admissionFindings.length) {
     return <p>No current admission results are available.</p>;
@@ -383,29 +413,36 @@ function AdmissionResults({
           ],
         ]}
       />
-      <ul>
-        {run.admissionFindings.map(
-          ({ taskId, resource, outcome, reason, placement }) => (
-            <li key={taskId}>
-              {resource.kind} {resource.namespace}/{resource.name} ·{" "}
-              {outcome === "PASSED"
-                ? "Admission passed"
-                : (admissionNextActions[reason ?? ""] ??
-                  "Review the target admission result.")}
-              <small>
-                {" "}
-                · {resource.apiVersion} · {taskId}
-              </small>
-              {placement?.scheduling && (
-                <p>{schedulingMessages[placement.scheduling]}</p>
-              )}
-              {placement?.storage && (
-                <p>{storageMessages[placement.storage]}</p>
-              )}
-            </li>
-          ),
+      <EvidenceTable
+        title="Admission checks"
+        rows={run.admissionFindings.map(
+          ({ taskId, resource, outcome, reason, placement }) => ({
+            ...resource,
+            key: taskId,
+            status: outcome,
+            detail: (
+              <>
+                <strong>
+                  {outcome === "PASSED"
+                    ? "Admission passed"
+                    : (admissionNextActions[reason ?? ""] ??
+                      "Review the target admission result.")}
+                </strong>
+                <p>{reason}</p>
+                <small>
+                  {resource.apiVersion} · {taskId}
+                </small>
+                {placement?.scheduling && (
+                  <p>{schedulingMessages[placement.scheduling]}</p>
+                )}
+                {placement?.storage && (
+                  <p>{storageMessages[placement.storage]}</p>
+                )}
+              </>
+            ),
+          }),
         )}
-      </ul>
+      />
       {Array.from(namespaceFindings, ([namespace, policy]) => (
         <p key={namespace}>
           {namespace} ·{" "}
@@ -439,6 +476,8 @@ export function RuntimeValidationPanel({
   view,
   onView,
   onBusy,
+  onPackageStep,
+  onFiles,
 }: {
   migrationId: string;
   version: number;
@@ -456,6 +495,8 @@ export function RuntimeValidationPanel({
   embedded?: boolean;
   view?: MigrationView;
   onView?: (view: MigrationView) => void;
+  onPackageStep?: (step: number) => void;
+  onFiles?: () => void;
   onBusy?: (busy: boolean) => void;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
@@ -475,6 +516,14 @@ export function RuntimeValidationPanel({
   const [reviewedPlanId, setReviewedPlanId] = useState("");
   const [exportId, setExportId] = useState(sessionExport?.exportId ?? "");
   const [step, setStep] = useState(0);
+  useEffect(() => {
+    onPackageStep?.(step);
+  }, [step, onPackageStep]);
+  const [imageKey, setImageKey] = useState("");
+  const [dialog, setDialog] = useState<{
+    type: "draft" | "deploy" | "stage";
+    record: z.infer<typeof planSchema>;
+  } | null>(null);
   const [imageOverrides, setImageOverrides] = useState<Record<string, string>>(
     {},
   );
@@ -509,6 +558,7 @@ export function RuntimeValidationPanel({
     ).size === claimRows.length;
 
   function clearMappings() {
+    setImageKey("");
     setImageOverrides({});
     setImageRows([]);
     setClaimRows([]);
@@ -649,6 +699,10 @@ export function RuntimeValidationPanel({
           imageOverrides[sourceImage] ?? suggestedRepository ?? "",
       }))
     : imageRows;
+  const activeImage =
+    step === 1 && guidedChoices
+      ? resolvedImages.find((row) => row.sourceImage === imageKey)
+      : undefined;
   const imagesValid =
     (guidedChoices !== undefined || manualFallback) &&
     resolvedImages.every(
@@ -850,13 +904,59 @@ export function RuntimeValidationPanel({
     const created = receipts.filter((r) => r.status === "CREATED").length;
     return (
       <section aria-label="Workload staging" className={admission.evidence}>
-        <h4>
+        <h4 className={ui.heading}>
+          {staging ? (
+            <Rocket size={18} aria-hidden />
+          ) : observe ? (
+            <Eye size={18} aria-hidden />
+          ) : (
+            <FileCheck2 size={18} aria-hidden />
+          )}
           {staging
-            ? "Workload staging"
+            ? stage
+              ? stage.nextAction === "execute"
+                ? "Confirm workload deployment"
+                : stage.nextAction === "approve"
+                  ? "Review workload staging"
+                  : stage.status === "SUBMITTED"
+                    ? "Waiting for staging approval"
+                    : stage.status === "RUNNING"
+                      ? "Staging workloads"
+                      : stage.status === "RECONCILIATION_REQUIRED"
+                        ? "Reconcile an uncertain creation"
+                        : stage.status === "CLEANUP_REQUIRED"
+                          ? "Review required cleanup"
+                          : "Workload staging"
+              : detail.stagingCanSubmit
+                ? "Request workload staging"
+                : preflight && ["RUNNING", "QUEUED"].includes(preflight.status)
+                  ? "Staging preflight in progress"
+                  : "Check staging prerequisites"
             : observe
-              ? "Runtime verification"
+              ? latest?.status === "PASSED"
+                ? "Runtime verified"
+                : latest?.status === "FAILED"
+                  ? "Runtime needs attention"
+                  : latest
+                    ? "Verifying staged workloads"
+                    : "Verify staged workloads"
               : "Original staging record"}
         </h4>
+        {current && !detail.planDigest && (
+          <p role="alert">
+            A sealed validation plan is required before continuing.
+          </p>
+        )}
+        {staging &&
+          !stage &&
+          preflight?.status === "COMPLETED" &&
+          canEdit &&
+          (!detail.stagingExecutionAvailable || !detail.stagingCanSubmit) && (
+            <p role="status">
+              Staging submission is unavailable. Review preflight results and
+              refresh the current authorization.
+            </p>
+          )}
         {!stage && !staging && (
           <p>No staging record is available for this plan.</p>
         )}
@@ -866,15 +966,57 @@ export function RuntimeValidationPanel({
               Admission dry-run does not deploy workloads. Staging requires
               separately verified prerequisites and approval.
             </p>
-            <p>
-              Preflight: {preflight?.status.replaceAll("_", " ") ?? "Not run"}
-            </p>
+            <RecordFields
+              items={[
+                [
+                  "Preflight",
+                  preflight ? <State value={preflight.status} /> : "Not run",
+                ],
+                ["Preflight expires", evidenceDeadline(preflight?.expiresAt)],
+                [
+                  "Readiness",
+                  detail.stagingReadiness?.status.replaceAll("_", " ") ??
+                    "Not reported",
+                ],
+              ]}
+            />
             {preflight && (
-              <p>
-                Preflight expires:{" "}
-                {new Date(preflight.expiresAt).toLocaleString()}
-              </p>
+              <details>
+                <summary>Preflight details</summary>
+                <RecordFields
+                  items={[
+                    ["Job ID", preflight.jobId],
+                    ["Plan", detail.planId],
+                    [
+                      "Target",
+                      current ? targetName : detail.context.targetClusterId,
+                    ],
+                    ["Expires", evidenceDeadline(preflight.expiresAt)],
+                  ]}
+                />
+              </details>
             )}
+            {detail.validationRun?.admissionFindings.length ? (
+              <details>
+                <summary>
+                  Inspect {detail.validationRun.admissionFindings.length}{" "}
+                  admission resources
+                </summary>
+                <p>
+                  Resources from the dry run. Check creation receipts for actual
+                  staging outcomes.
+                </p>
+                <EvidenceTable
+                  title="Admission resources"
+                  rows={detail.validationRun.admissionFindings.map((f) => ({
+                    ...f.resource,
+                    status: f.outcome,
+                    key: f.taskId,
+                    detail: f.reason,
+                  }))}
+                />
+              </details>
+            ) : null}
             {detail.stagingReadiness && !stage && (
               <ul className={admission.evidenceList}>
                 {detail.stagingReadiness.blockers.map((blocker) => (
@@ -884,61 +1026,65 @@ export function RuntimeValidationPanel({
                 ))}
               </ul>
             )}
-            {current &&
-              canEdit &&
-              !stage &&
-              !["QUEUED", "RUNNING", "COMPLETED"].includes(
-                preflight?.status ?? "",
-              ) && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void changeStage(detail, "preflight")}
-                >
-                  Run staging preflight
-                </button>
-              )}
-            {current &&
-              detail.stagingExecutionAvailable &&
-              detail.stagingCanSubmit &&
-              canEdit &&
-              !stage && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void changeStage(detail, "submit")}
-                >
-                  Submit workload staging for approval
-                </button>
-              )}
+            {!view && current && preflightControls(detail)}
           </>
         )}
         {stage && (
           <>
-            <Facts
-              entries={[
-                ["Expected creates", stage.expectedResources],
-                ["Confirmed creates", created],
-                ["Unconfirmed intents", receipts.length - created],
-              ]}
-            />
-            <p>
-              Target cluster · {targetName} /{" "}
-              {namespaces.join(", ") || "See submitted scope"}
-            </p>
-            <p>
-              Submitted by · {stage.submittedBy} · Version {stage.version}
-            </p>
-            <p>
-              <strong>{stage.status.replaceAll("_", " ")}</strong> ·{" "}
-              {stage.stageId}
-            </p>
-            <p>Target evidence: {stage.targetEvidenceReference}</p>
-            <p>Independent approval: {stage.approvedBy ?? "Pending"}</p>
-            <p>
-              Staging deadline: {new Date(stage.expiresAt).toLocaleString()}
-            </p>
-
+            <details open={staging || undefined} key={view ?? "all"}>
+              <summary>
+                {staging
+                  ? "Deployment details"
+                  : "Original staging authorization and counts"}
+              </summary>{" "}
+              <Facts
+                entries={[
+                  ["Expected creates", stage.expectedResources],
+                  ["Confirmed creates", created],
+                  ["Unconfirmed intents", receipts.length - created],
+                ]}
+              />
+              <RecordFields
+                items={[
+                  [
+                    "Target cluster",
+                    current ? targetName : detail.context.targetClusterId,
+                  ],
+                  [
+                    "Namespaces",
+                    current
+                      ? namespaces.join(", ") || "See submitted scope"
+                      : Array.from(
+                          new Set(receipts.map((r) => r.resource.namespace)),
+                        ).join(", ") || "See historical scope",
+                  ],
+                  [
+                    staging ? "Staging status" : "Original staging status",
+                    <State value={stage.status} />,
+                  ],
+                  ["Submitted by", stage.submittedBy],
+                  ["Independent approval", stage.approvedBy ?? "Pending"],
+                  ["Staging deadline", evidenceDeadline(stage.expiresAt)],
+                ]}
+              />
+              <details>
+                <summary>Staging authorization</summary>
+                <RecordFields
+                  items={[
+                    ["Staging ID", stage.stageId],
+                    ["Version", stage.version],
+                    ["Target evidence", stage.targetEvidenceReference],
+                    [
+                      "Digest",
+                      <Reference
+                        value={stage.stageDigest}
+                        label="stage digest"
+                      />,
+                    ],
+                  ]}
+                />
+              </details>
+            </details>{" "}
             {staging && current && (
               <>
                 {!view && stageControls(detail)}
@@ -953,12 +1099,25 @@ export function RuntimeValidationPanel({
               "RECONCILIATION_REQUIRED",
               "CLEANUP_REQUIRED",
               "VERIFICATION_PENDING",
-            ].includes(stage.status) && (
-              <p role="alert">
-                Do not retry. Review recorded intents and target ownership
-                before recovery.
-              </p>
-            )}
+            ].includes(stage.status) &&
+              (!observe ||
+                !latest ||
+                stage.status !== "VERIFICATION_PENDING") && (
+                <p role="alert">
+                  {stage.status === "VERIFICATION_PENDING"
+                    ? "Do not retry deployment. The original staging record is unchanged by a later read-only observation."
+                    : "Do not retry. Review recorded intents and target ownership before recovery."}
+                </p>
+              )}
+            {observe &&
+              verification &&
+              !verification.latest &&
+              !stage.canVerify && (
+                <p role="status">
+                  The service has not authorized a new observation. Check the
+                  original receipts and refresh verification eligibility.
+                </p>
+              )}
             {observe && !verification && (
               <p>
                 No post-expiry observation is available. See the original
@@ -979,6 +1138,34 @@ export function RuntimeValidationPanel({
                       {" · "}
                       {latest.jobId}
                     </p>
+                    <details>
+                      <summary>Verification record</summary>
+                      <RecordFields
+                        items={[
+                          ["Requested", evidenceDeadline(latest.requestedAt)],
+                          ["Expires", evidenceDeadline(latest.expiresAt)],
+                          ["Observed", evidenceDeadline(latest.observedAt)],
+                          [
+                            "Report digest",
+                            latest.reportDigest ? (
+                              <Reference
+                                value={latest.reportDigest}
+                                label="report digest"
+                              />
+                            ) : (
+                              "Pending"
+                            ),
+                          ],
+                        ]}
+                      />
+                    </details>
+                    {latest.status === "FAILED" && (
+                      <p role="alert">
+                        The latest observation failed. Inspect reported
+                        resources and original receipts before considering
+                        another check.
+                      </p>
+                    )}
                     {latest.observedAt && (
                       <p>
                         Observed at:{" "}
@@ -1013,19 +1200,33 @@ export function RuntimeValidationPanel({
                       />
                     )}
                     {latest.report && (
-                      <ul className={admission.evidenceList}>
-                        {[
+                      <EvidenceTable
+                        title="Runtime observations"
+                        rows={[
                           ...latest.report.resources,
                           ...latest.report.controllerManagedClaims,
-                        ].map((item) => (
-                          <li
-                            key={`verification/${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}
-                          >
-                            {item.kind} {item.namespace}/{item.name}:{" "}
-                            {item.status}
-                          </li>
-                        ))}
-                      </ul>
+                        ].map((item) => ({
+                          ...item,
+                          key: JSON.stringify([
+                            item.apiVersion,
+                            item.kind,
+                            item.namespace,
+                            item.name,
+                          ]),
+                          detail: (
+                            <RecordFields
+                              items={[
+                                ["API version", item.apiVersion],
+                                [
+                                  "Observed",
+                                  evidenceDeadline(latest.observedAt),
+                                ],
+                                ["State", item.status],
+                              ]}
+                            />
+                          ),
+                        }))}
+                      />
                     )}
                   </>
                 ) : (
@@ -1037,7 +1238,7 @@ export function RuntimeValidationPanel({
                   unchanged. Claim ownership, application functionality, data
                   migration and traffic cutover are not verified.
                 </p>
-                {stage.canVerify && canEdit && (
+                {(!view || !current) && stage.canVerify && canEdit && (
                   <button
                     type="button"
                     disabled={busy}
@@ -1058,18 +1259,29 @@ export function RuntimeValidationPanel({
             {original && stage.receipts.length > 0 && (
               <details>
                 <summary>Resource creation receipts</summary>
-                <ul className={admission.evidenceList}>
-                  {stage.receipts.map((receipt) => (
-                    <li key={receipt.taskId}>
-                      <small>
-                        {receipt.taskId} · {receipt.resource.apiVersion} · UID{" "}
-                        {receipt.uid ?? "Pending"}
-                      </small>{" "}
-                      {receipt.resource.kind} {receipt.resource.namespace}/
-                      {receipt.resource.name}: {receipt.status}
-                    </li>
-                  ))}
-                </ul>
+                <EvidenceTable
+                  title="Creation records"
+                  rows={stage.receipts.map((receipt) => ({
+                    ...receipt.resource,
+                    key: receipt.taskId,
+                    status: receipt.status,
+                    detail: (
+                      <RecordFields
+                        items={[
+                          ["Task", receipt.taskId],
+                          ["API version", receipt.resource.apiVersion],
+                          ["UID", receipt.uid ?? "Pending"],
+                          [
+                            "Receipt",
+                            receipt.status === "INTENT"
+                              ? "Unconfirmed. Reconcile target ownership before any retry."
+                              : "Creation recorded",
+                          ],
+                        ]}
+                      />
+                    ),
+                  }))}
+                />
               </details>
             )}
             {original && stage.runtimeReport && (
@@ -1082,23 +1294,68 @@ export function RuntimeValidationPanel({
                   Application functional health not tested. Data migration and
                   traffic cutover not performed.
                 </p>
-                <ul className={admission.evidenceList}>
-                  {[
+                <EvidenceTable
+                  title="Original staging observations"
+                  rows={[
                     ...stage.runtimeReport.resources,
                     ...stage.runtimeReport.controllerManagedClaims,
-                  ].map((item) => (
-                    <li
-                      key={`${item.apiVersion}/${item.kind}/${item.namespace}/${item.name}`}
-                    >
-                      {item.kind} {item.name}: {item.status}
-                    </li>
-                  ))}
-                </ul>
+                  ].map((item) => ({
+                    ...item,
+                    key: JSON.stringify([
+                      item.apiVersion,
+                      item.kind,
+                      item.namespace,
+                      item.name,
+                    ]),
+                    detail: (
+                      <small>
+                        {item.apiVersion} · {stage.runtimeReport?.healthScope}
+                      </small>
+                    ),
+                  }))}
+                />
               </>
             )}
           </>
         )}
       </section>
+    );
+  }
+  function preflightControls(detail: z.infer<typeof planSchema>) {
+    if (
+      !canEdit ||
+      detail.status !== "COMPLETED" ||
+      !detail.stagingPreflightAvailable ||
+      detail.stagingExecution
+    )
+      return null;
+    const showPreflight = !["QUEUED", "RUNNING", "COMPLETED"].includes(
+      detail.stagingPreflight?.status ?? "",
+    );
+    return (
+      <>
+        {showPreflight && (
+          <button
+            type="button"
+            className={flow.primary}
+            disabled={busy || !detail.planDigest}
+            onClick={() => void changeStage(detail, "preflight")}
+          >
+            <ClipboardCheck size={16} aria-hidden /> Run staging preflight
+          </button>
+        )}
+        {detail.stagingExecutionAvailable && detail.stagingCanSubmit && (
+          <button
+            type="button"
+            className={flow.primary}
+            disabled={busy || !detail.planDigest}
+            onClick={() => void changeStage(detail, "submit")}
+          >
+            <ClipboardCheck size={16} aria-hidden /> Submit workload staging for
+            approval
+          </button>
+        )}
+      </>
     );
   }
   function stageControls(detail: z.infer<typeof planSchema>) {
@@ -1114,7 +1371,7 @@ export function RuntimeValidationPanel({
         {stage.nextAction === "approve" && canApprove && (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !detail.planDigest}
             className={flow.primary}
             onClick={() => void changeStage(detail, "approve")}
           >
@@ -1124,16 +1381,9 @@ export function RuntimeValidationPanel({
         {stage.nextAction === "execute" && canEdit && (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !detail.planDigest}
             className={flow.primary}
-            onClick={() => {
-              if (
-                window.confirm(
-                  "Create the approved workloads on the target cluster? This is not a dry-run.",
-                )
-              )
-                void changeStage(detail, "execute");
-            }}
+            onClick={() => setDialog({ type: "deploy", record: detail })}
           >
             Deploy approved workloads
           </button>
@@ -1141,8 +1391,8 @@ export function RuntimeValidationPanel({
         {stage.canCancel && canEdit && (
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void changeStage(detail, "cancel")}
+            disabled={busy || !detail.planDigest}
+            onClick={() => setDialog({ type: "stage", record: detail })}
           >
             Cancel staging
           </button>
@@ -1181,7 +1431,7 @@ export function RuntimeValidationPanel({
             <button
               className={flow.primary}
               type="button"
-              disabled={busy}
+              disabled={busy || !plan.planDigest}
               onClick={() => void changePlan(plan, action)}
             >
               {admissionActionLabels[action]}
@@ -1191,7 +1441,7 @@ export function RuntimeValidationPanel({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void changePlan(plan, "cancel")}
+              onClick={() => setDialog({ type: "draft", record: plan })}
             >
               Cancel draft
             </button>
@@ -1245,9 +1495,10 @@ export function RuntimeValidationPanel({
         className={current ? admission.plan : admission.historyEntry}
       >
         {current && !showPlan ? (
-          <p>
-            <strong>{plan.status.replaceAll("_", " ")}</strong> · {plan.planId}
-          </p>
+          <div className={ui.between}>
+            <span>Admission plan · {plan.planId}</span>
+            <State value={plan.status} />
+          </div>
         ) : current ? (
           <>
             <div className={admission.planHeader}>
@@ -1295,6 +1546,28 @@ export function RuntimeValidationPanel({
                     </div>
                   )}
                 </dl>
+                <details>
+                  <summary>Inspect the admission plan</summary>
+                  <RecordFields
+                    items={[
+                      ["Plan version", plan.version],
+                      ["Migration version", plan.context.migrationVersion],
+                      ["Workspace", plan.context.workspaceId],
+                      ["Target registration", plan.context.targetClusterId],
+                      [
+                        "Plan digest",
+                        plan.planDigest ? (
+                          <Reference
+                            value={plan.planDigest}
+                            label="plan digest"
+                          />
+                        ) : (
+                          "Unavailable"
+                        ),
+                      ],
+                    ]}
+                  />
+                </details>
                 {architectReview && coverage && (
                   <p className={admission.scopeNote}>
                     Source evidence covers {coverage.admissionShapeVerified} of{" "}
@@ -1351,6 +1624,22 @@ export function RuntimeValidationPanel({
                     )}
                   </p>
                 )}
+                {!blockerMessage && (
+                  <p>
+                    {plan.status === "SUBMITTED"
+                      ? "An independent Platform Architect reviews this exact plan before the Cloud Engineer can run admission."
+                      : plan.status === "DRAFT"
+                        ? "Submission requests approval for a dry run only."
+                        : plan.status === "APPROVED"
+                          ? "Admission verifies resource definitions without creating workloads."
+                          : "Review the recorded results before continuing."}
+                  </p>
+                )}
+                {current && action && !plan.planDigest && (
+                  <p role="alert">
+                    A sealed plan digest is required. Prepare a current plan.
+                  </p>
+                )}
                 {!view && planControls(plan)}
               </div>
             </div>
@@ -1386,6 +1675,29 @@ export function RuntimeValidationPanel({
               {plan.planId}
             </p>
             <p>Previous plan · retained for reference.</p>
+            <details>
+              <summary>Inspect historical plan</summary>
+              <RecordFields
+                items={[
+                  ["Plan version", plan.version],
+                  ["Migration version", plan.context.migrationVersion],
+                  ["Target ID", plan.context.targetClusterId],
+                  ["Workspace", plan.context.workspaceId],
+                  ["Submitted by", plan.submittedBy],
+                  ["Plan digest", plan.planDigest],
+                  [
+                    "Sealed plan expires",
+                    evidenceDeadline(plan.admissionReadiness?.planExpiresAt),
+                  ],
+                  [
+                    "Evidence expires",
+                    evidenceDeadline(
+                      plan.admissionReadiness?.targetEvidenceExpiresAt,
+                    ),
+                  ],
+                ]}
+              />
+            </details>
             {awaitingAdmission && blockerMessage && (
               <p role="alert" className={admission.blocker}>
                 {blockerMessage}
@@ -1404,6 +1716,7 @@ export function RuntimeValidationPanel({
         {(!current || showRun) &&
           admissionResultStatuses.includes(plan.status) && (
             <button
+              className={ui.link}
               type="button"
               onClick={() => {
                 if (resultPlanId === plan.planId) {
@@ -1413,6 +1726,7 @@ export function RuntimeValidationPanel({
                 }
               }}
             >
+              <RefreshCw size={15} aria-hidden />
               {resultPlanId === plan.planId
                 ? "Refresh target validation results"
                 : "View target validation results"}
@@ -1595,6 +1909,107 @@ export function RuntimeValidationPanel({
           : "Target deployment preparation"
       }
     >
+      {dialog && (
+        <Confirmation
+          key={dialog.type}
+          title={
+            dialog.type === "deploy"
+              ? "Confirm workload deployment"
+              : dialog.type === "draft"
+                ? "Cancel this validation draft?"
+                : "Cancel the staging request?"
+          }
+          close={() => setDialog(null)}
+          action={
+            dialog.type === "deploy"
+              ? "Deploy approved workloads"
+              : dialog.type === "draft"
+                ? "Cancel validation draft"
+                : "Confirm cancellation"
+          }
+          confirm={() => {
+            const { type, record } = dialog;
+            setDialog(null);
+            if (type === "draft") {
+              if (
+                enabled &&
+                canEdit &&
+                plans.isSuccess &&
+                currentPlan?.status === "DRAFT" &&
+                currentPlan.planId === record.planId &&
+                currentPlan.version === record.version
+              )
+                void changePlan(currentPlan, "cancel");
+              else setError("This draft changed. Review the current plan.");
+              return;
+            }
+            const fresh = planDetail.data,
+              stage = fresh?.stagingExecution,
+              old = record.stagingExecution;
+            if (
+              !canEdit ||
+              !enabled ||
+              !plans.isSuccess ||
+              !planDetail.isSuccess ||
+              !fresh ||
+              fresh.status !== "COMPLETED" ||
+              !fresh.stagingPreflightAvailable ||
+              fresh.planDigest !== record.planDigest ||
+              fresh.planId !== currentPlan?.planId ||
+              fresh.planId !== record.planId ||
+              !stage ||
+              !old ||
+              stage.stageId !== old.stageId ||
+              stage.version !== old.version ||
+              stage.stageDigest !== old.stageDigest ||
+              stage.status !== old.status ||
+              (type === "deploy"
+                ? stage.nextAction !== "execute"
+                : !stage.canCancel)
+            ) {
+              setError(
+                "Staging changed. Refresh and review the current authorization.",
+              );
+              return;
+            }
+            void changeStage(fresh, type === "deploy" ? "execute" : "cancel");
+          }}
+        >
+          <p>
+            {dialog.type === "deploy"
+              ? "This creates approved workloads on the target cluster. This is not a dry run."
+              : dialog.type === "draft"
+                ? "The draft will be cancelled. Its validation history will remain available."
+                : "This cancels the current staging request. Review the recorded evidence before continuing."}
+          </p>
+          <RecordFields
+            items={[
+              ["Target", targetName],
+              ["Namespaces", namespaces.join(", ") || "See scope"],
+              ["Plan", dialog.record.planId],
+              ...(dialog.type !== "draft"
+                ? ([
+                    ["Staging ID", dialog.record.stagingExecution?.stageId],
+                    [
+                      "Expected creates",
+                      dialog.record.stagingExecution?.expectedResources,
+                    ],
+                    [
+                      "Approved by",
+                      dialog.record.stagingExecution?.approvedBy ?? "Pending",
+                    ],
+                    [
+                      "Deadline",
+                      evidenceDeadline(
+                        dialog.record.stagingExecution?.expiresAt,
+                      ),
+                    ],
+                  ] as [string, ReactNode][])
+                : []),
+            ]}
+          />
+        </Confirmation>
+      )}
       {!embedded && <h3>{migrationName ?? "Target deployment preparation"}</h3>}
       {!enabled ? (
         <p className={styles.warning}>
@@ -1621,450 +2036,638 @@ export function RuntimeValidationPanel({
                 )}
               </p>
             )}
-          {(showPlan || showRun) &&
-            (currentPlan ? (
-              <section
-                className={admission.current}
-                aria-label="Current validation result"
-              >
-                <h4>
-                  {view && showRun
-                    ? "Validation results"
-                    : architectReview
-                      ? "Admission plan review"
-                      : "Current validation result"}
-                </h4>
-                {renderPlan(currentPlan, true)}
-              </section>
-            ) : (
-              plans.isSuccess && (
-                <div className={admission.empty} role="status">
+          <div
+            hidden={view === "package" || view === "target"}
+            className={
+              view && view !== "package" && view !== "target"
+                ? ui.layout
+                : ui.stack
+            }
+          >
+            <div className={ui.stack}>
+              {(showPlan || showRun) &&
+                (currentPlan ? (
+                  <section
+                    className={admission.current}
+                    aria-label="Current validation result"
+                  >
+                    <h4>
+                      {view && showRun
+                        ? view === "results"
+                          ? "Admission dry-run results"
+                          : view === "staging"
+                            ? "Deployment readiness"
+                            : view === "receipts"
+                              ? "Creation receipts"
+                              : "Runtime evidence"
+                        : architectReview
+                          ? "Admission plan review"
+                          : currentPlan.status === "DRAFT"
+                            ? "Request an admission dry-run"
+                            : currentPlan.status === "SUBMITTED"
+                              ? "Waiting for admission approval"
+                              : currentPlan.status === "APPROVED"
+                                ? "Run the approved dry-run"
+                                : "Current validation result"}
+                    </h4>
+                    {renderPlan(currentPlan, true)}
+                  </section>
+                ) : (
+                  plans.isSuccess && (
+                    <div className={admission.empty} role="status">
+                      <h3>
+                        {architectReview
+                          ? "Awaiting submission"
+                          : "Prepare admission plan"}
+                      </h3>
+                      <p>
+                        {architectReview
+                          ? "The Cloud Engineer’s submitted plan will appear here for review."
+                          : assessmentReady
+                            ? "Choose the source export and review the mappings to create a draft."
+                            : "Assess the saved target to prepare the admission plan."}
+                      </p>
+                    </div>
+                  )
+                ))}
+              {view === "history" && plans.isSuccess && !history.length && (
+                <section className={ui.card}>
+                  No earlier validation plans for this migration.
+                </section>
+              )}
+              {showHistory && history.length > 0 && view === "history" && (
+                <details open className={admission.history}>
+                  <summary>Validation history ({history.length})</summary>
+                  {history.map((plan) => renderPlan(plan))}
+                </details>
+              )}
+            </div>
+            {view && view !== "package" && view !== "target" && (
+              <aside className={ui.stack}>
+                <section className={ui.card}>
                   <h3>
-                    {architectReview
-                      ? "Awaiting submission"
-                      : "Prepare admission plan"}
+                    <ClipboardList size={18} aria-hidden />{" "}
+                    {view === "history" ? "Latest plan" : "Execution record"}
                   </h3>
-                  <p>
-                    {architectReview
-                      ? "The Cloud Engineer’s submitted plan will appear here for review."
-                      : assessmentReady
-                        ? "Choose the source export and review the mappings to create a draft."
-                        : "Assess the saved target to prepare the admission plan."}
-                  </p>
-                </div>
-              )
-            ))}
+                  <RecordFields
+                    items={[
+                      ["Target", targetName],
+                      ["Namespaces", namespaces.join(", ") || "See scope"],
+                      [
+                        "Admission status",
+                        currentPlan?.status.replaceAll("_", " ") ??
+                          "No current plan",
+                      ],
+                      ["Migration version", version],
+                      ["Workloads", workloadCount],
+                      ["Claims", claimCount],
+                    ]}
+                  />
+                </section>
+                <Guidance
+                  title={
+                    view === "history"
+                      ? "Historical evidence"
+                      : view === "verification"
+                        ? "Read-only check"
+                        : view === "receipts"
+                          ? "Creation evidence"
+                          : view === "staging"
+                            ? "Deployment approval"
+                            : "Admission boundary"
+                  }
+                >
+                  {view === "history"
+                    ? "Earlier plans retain their original target and scope. Open a result to inspect its recorded evidence."
+                    : view === "verification"
+                      ? "Observation checks controller readiness and PVC binding. It cannot verify application functionality, data transfer or traffic cutover."
+                      : view === "receipts"
+                        ? "Only a creation receipt confirms a resource was created. Reconcile unresolved intents before retrying."
+                        : view === "staging"
+                          ? "A successful admission dry run does not authorize staging. Check the preflight and independent approval for this exact plan."
+                          : "Admission tests definitions on the selected target without creating workloads. Changes to the plan or evidence can require fresh approval."}
+                </Guidance>
+                {view === "plan" && currentPlan?.context.sourcePreparation && (
+                  <section className={ui.card}>
+                    <h3>
+                      <ListChecks size={18} aria-hidden /> Definition coverage
+                    </h3>
+                    <RecordFields
+                      items={[
+                        [
+                          "Selected",
+                          currentPlan.context.sourcePreparation.coverage
+                            .selectedResources,
+                        ],
+                        [
+                          "Verified",
+                          currentPlan.context.sourcePreparation.coverage
+                            .admissionShapeVerified,
+                        ],
+                        [
+                          "Prerequisites",
+                          currentPlan.context.sourcePreparation.coverage
+                            .targetPrerequisiteCount,
+                        ],
+                      ]}
+                    />
+                  </section>
+                )}
+              </aside>
+            )}
+          </div>
           {showPackage && canEdit && assessmentReady && (
             <div className={styles.targetGuide}>
-              <ol aria-label="Target assessment steps">
-                <li>Assess target · Complete</li>
+              <nav className={ui.steps} aria-label="Target assessment steps">
+                {onView && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onView("target")}
+                  >
+                    <CircleCheck size={15} aria-hidden /> Target Compatibility
+                  </button>
+                )}
                 {[
                   "Source export",
                   "Image mappings",
                   "Storage and claims",
                   "Preview",
-                ].map((label, index) => (
-                  <li
-                    key={label}
-                    aria-current={step === index ? "step" : undefined}
+                ].map((text, index) => (
+                  <button
+                    type="button"
+                    key={text}
+                    aria-current={index === step ? "step" : undefined}
+                    disabled={busy || savedChoices.isFetching || index > step}
+                    onClick={() => setStep(index)}
                   >
-                    {label}
-                  </li>
+                    {step > index ? (
+                      <CircleCheck size={15} aria-hidden />
+                    ) : null}
+                    {text}
+                  </button>
                 ))}
-              </ol>
-              {step === 0 && (
-                <fieldset className={styles.deployment} disabled={busy}>
-                  <legend>Source export</legend>
-                  <label className={styles.field}>
-                    Artifact workspace
-                    <select
-                      value={workspace}
-                      onChange={(event) => {
-                        setWorkspace(event.target.value);
-                        setExportId("");
-                        clearMappings();
-                      }}
-                    >
-                      <option value="">
-                        Select a current artifact workspace
-                      </option>
-                      {choices.map((w) => (
-                        <option key={w.workspaceId} value={w.workspaceId}>
-                          {w.namespaces.join(", ")} · {w.workspaceId}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {workspace && (
-                    <>
-                      {savedChoices.isFetching && (
-                        <p role="status">Checking saved exports…</p>
+              </nav>
+              <div className={ui.layout}>
+                <div className={ui.card}>
+                  {step === 0 && (
+                    <fieldset className={ui.form} disabled={busy}>
+                      <legend>
+                        <FileArchive size={18} aria-hidden /> Select a source
+                        export
+                      </legend>
+                      <p>
+                        Choose an export from the current artifact workspace.
+                        Only use an export that belongs to the saved scope.
+                      </p>
+                      {workspaces.isPending && (
+                        <p role="status">Loading artifact workspaces…</p>
                       )}
-                      {savedChoices.isError && (
+                      {workspaces.isError && (
                         <p role="alert">
-                          Saved choices could not be loaded.{" "}
-                          {choicesError?.message}{" "}
+                          Unable to load workspaces.{" "}
                           <button
                             type="button"
-                            onClick={() => void savedChoices.refetch()}
+                            onClick={() => void workspaces.refetch()}
                           >
-                            Retry
+                            Retry workspaces
                           </button>
                         </p>
                       )}
+                      {workspaces.isSuccess && !choices.length && (
+                        <p>
+                          No current workspace is available. Review files and
+                          images to prepare an export.
+                        </p>
+                      )}
                       <label className={styles.field}>
-                        Eligible source export
+                        Artifact workspace
                         <select
-                          value={selectedExportId}
-                          onChange={(event) => chooseExport(event.target.value)}
+                          value={workspace}
+                          onChange={(event) => {
+                            setWorkspace(event.target.value);
+                            setExportId("");
+                            clearMappings();
+                          }}
                         >
-                          <option value="">Select a verified export</option>
-                          {available?.exports.map((item) => (
-                            <option key={item.exportId} value={item.exportId}>
-                              {item.createdAt
-                                ? new Date(item.createdAt).toLocaleString() +
-                                  " · "
-                                : ""}
-                              {item.exportId}
+                          <option value="">
+                            Select a current artifact workspace
+                          </option>
+                          {choices.map((w) => (
+                            <option key={w.workspaceId} value={w.workspaceId}>
+                              {w.namespaces.join(", ")} · {w.workspaceId}
                             </option>
                           ))}
                         </select>
                       </label>
-                      {available?.exports.length === 0 && (
-                        <p>
-                          Create an export from the completed workspace or enter
-                          an existing export ID.
-                        </p>
+                      {workspace && (
+                        <>
+                          {savedChoices.isFetching && (
+                            <p role="status">Checking saved exports…</p>
+                          )}
+                          {savedChoices.isError && (
+                            <p role="alert">
+                              Saved choices could not be loaded.{" "}
+                              {choicesError?.message}{" "}
+                              <button
+                                type="button"
+                                onClick={() => void savedChoices.refetch()}
+                              >
+                                Retry
+                              </button>
+                            </p>
+                          )}
+                          <label className={styles.field}>
+                            Eligible source export
+                            <select
+                              value={selectedExportId}
+                              onChange={(event) =>
+                                chooseExport(event.target.value)
+                              }
+                            >
+                              <option value="">Select a verified export</option>
+                              {available?.exports.map((item) => (
+                                <option
+                                  key={item.exportId}
+                                  value={item.exportId}
+                                >
+                                  {item.createdAt
+                                    ? new Date(
+                                        item.createdAt,
+                                      ).toLocaleString() + " · "
+                                    : ""}
+                                  {item.exportId}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {available?.exports.length === 0 && (
+                            <p>
+                              Create an export from the completed workspace or
+                              enter an existing export ID.
+                            </p>
+                          )}
+                          <details>
+                            <summary>Enter an export ID manually</summary>
+                            <label className={styles.field}>
+                              Existing workspace export ID
+                              <input
+                                value={exportId}
+                                onChange={(event) =>
+                                  chooseExport(event.target.value)
+                                }
+                                placeholder="EXP-…"
+                                maxLength={36}
+                                aria-invalid={!exportValid}
+                              />
+                            </label>
+                          </details>
+                          {!exportValid && (
+                            <p role="alert">
+                              Use EXP- followed by 32 lowercase hexadecimal
+                              characters.
+                            </p>
+                          )}
+                          <details>
+                            <summary>Prepare a source-only draft</summary>
+                            <p>
+                              Review source coverage without a rendered target
+                              package. No workloads are created.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={
+                                !selectedExportId ||
+                                !exportValid ||
+                                savedChoices.isFetching
+                              }
+                              onClick={() => void createDraft(false)}
+                            >
+                              Create source-only draft
+                            </button>
+                          </details>
+                        </>
                       )}
-                      <details>
-                        <summary>Enter an export ID manually</summary>
-                        <label className={styles.field}>
-                          Existing workspace export ID
-                          <input
-                            value={exportId}
-                            onChange={(event) =>
-                              chooseExport(event.target.value)
-                            }
-                            placeholder="EXP-…"
-                            maxLength={36}
-                            aria-invalid={!exportValid}
-                          />
-                        </label>
-                      </details>
-                      <div className={styles.guideActions}>
-                        <button
-                          type="button"
-                          disabled={
-                            !selectedExportId ||
-                            !exportValid ||
-                            savedChoices.isFetching ||
-                            (savedChoices.isError && !manualFallback)
-                          }
-                          onClick={() => setStep(1)}
-                        >
-                          Continue to image mappings
-                        </button>
-                        <button
-                          type="button"
-                          disabled={
-                            !selectedExportId ||
-                            !exportValid ||
-                            savedChoices.isFetching
-                          }
-                          onClick={() => void createDraft(false)}
-                        >
-                          Create source-only draft
-                        </button>
-                      </div>
-                    </>
+                    </fieldset>
                   )}
-                </fieldset>
-              )}
-              {step === 1 && (
-                <fieldset
-                  className={styles.deployment}
-                  disabled={busy || savedChoices.isFetching}
-                >
-                  <legend>Image mappings</legend>
-                  {guidedChoices ? (
-                    <>
-                      <p>
-                        Review the destination repository for each collected
-                        image.
-                      </p>
-                      {guidedChoices.images.length === 0 && (
-                        <p>
-                          No collected images are linked to the selected
-                          workloads.
-                        </p>
-                      )}
-                      {resolvedImages.map((image) => (
-                        <label key={image.sourceImage} className={styles.field}>
-                          <span className={styles.reference}>
-                            {image.sourceImage}
-                          </span>
-                          <select
-                            aria-label={`Destination repository for ${image.sourceImage}`}
-                            value={image.targetRepository}
-                            onChange={(event) =>
+                  {step === 1 && (
+                    <fieldset
+                      className={ui.form}
+                      disabled={busy || savedChoices.isFetching}
+                    >
+                      <legend className={ui.sr}>Map container images</legend>
+                      {guidedChoices ? (
+                        resolvedImages.length ? (
+                          <ImageMappings
+                            selected={imageKey}
+                            setSelected={setImageKey}
+                            rows={resolvedImages}
+                            repositories={guidedChoices.repositories}
+                            change={(source, target) =>
                               setImageOverrides((previous) => ({
                                 ...previous,
-                                [image.sourceImage]: event.target.value,
+                                [source]: target,
                               }))
                             }
-                          >
-                            <option value="">
-                              Choose an authorized repository
-                            </option>
-                            {guidedChoices.repositories.map((repository) => (
-                              <option key={repository}>{repository}</option>
-                            ))}
-                          </select>
-                        </label>
-                      ))}
-                    </>
-                  ) : (
-                    <>
-                      <p>
-                        Enter the exact collected source image and an authorized
-                        destination repository.
-                      </p>
-                      {imageRows.map((row, index) => (
-                        <div className={styles.guideRow} key={index}>
-                          {(["sourceImage", "targetRepository"] as const).map(
-                            (field) => (
-                              <label className={styles.field} key={field}>
-                                {field === "sourceImage"
-                                  ? "Source image"
-                                  : "Destination repository"}{" "}
-                                {index + 1}
-                                <input
-                                  value={row[field]}
-                                  maxLength={
-                                    field === "sourceImage" ? 1024 : 512
-                                  }
-                                  onChange={(event) =>
-                                    setImageRows((rows) =>
-                                      rows.map((item, i) =>
-                                        i === index
-                                          ? {
-                                              ...item,
-                                              [field]: event.target.value,
-                                            }
-                                          : item,
-                                      ),
-                                    )
-                                  }
-                                />
-                              </label>
-                            ),
-                          )}
+                          />
+                        ) : (
+                          <p>
+                            No collected images are linked to the selected
+                            workloads.
+                          </p>
+                        )
+                      ) : (
+                        <>
+                          <p>
+                            Enter the exact collected source image and an
+                            authorized destination repository.
+                          </p>
+                          {imageRows.map((row, index) => (
+                            <div className={styles.guideRow} key={index}>
+                              {(
+                                ["sourceImage", "targetRepository"] as const
+                              ).map((field) => (
+                                <label className={styles.field} key={field}>
+                                  {field === "sourceImage"
+                                    ? "Source image"
+                                    : "Destination repository"}{" "}
+                                  {index + 1}
+                                  <input
+                                    value={row[field]}
+                                    maxLength={
+                                      field === "sourceImage" ? 1024 : 512
+                                    }
+                                    onChange={(event) =>
+                                      setImageRows((rows) =>
+                                        rows.map((item, i) =>
+                                          i === index
+                                            ? {
+                                                ...item,
+                                                [field]: event.target.value,
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </label>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setImageRows((rows) =>
+                                    rows.filter((_, i) => i !== index),
+                                  )
+                                }
+                              >
+                                Remove image mapping
+                              </button>
+                            </div>
+                          ))}
                           <button
                             type="button"
+                            disabled={imageRows.length >= 100}
                             onClick={() =>
-                              setImageRows((rows) =>
-                                rows.filter((_, i) => i !== index),
-                              )
+                              setImageRows((rows) => [
+                                ...rows,
+                                { sourceImage: "", targetRepository: "" },
+                              ])
                             }
                           >
-                            Remove image mapping
+                            Add image mapping
                           </button>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        disabled={imageRows.length >= 100}
-                        onClick={() =>
-                          setImageRows((rows) => [
-                            ...rows,
-                            { sourceImage: "", targetRepository: "" },
-                          ])
-                        }
-                      >
-                        Add image mapping
-                      </button>
-                    </>
+                        </>
+                      )}
+                      {!imagesValid && (
+                        <p role="status">
+                          Every source image must be unique and have an
+                          authorized destination.
+                        </p>
+                      )}
+                    </fieldset>
                   )}
-                  <div className={styles.guideActions}>
-                    <button type="button" onClick={() => setStep(0)}>
-                      Back to export
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!imagesValid}
-                      onClick={() => setStep(2)}
+                  {step === 2 && (
+                    <fieldset
+                      className={ui.form}
+                      disabled={busy || savedChoices.isFetching}
                     >
-                      Continue to storage and claims
-                    </button>
-                  </div>
-                </fieldset>
-              )}
-              {step === 2 && (
-                <fieldset
-                  className={styles.deployment}
-                  disabled={busy || savedChoices.isFetching}
-                >
-                  <legend>Storage and claims</legend>
-                  {storageReviewPending > 0 && (
-                    <p role="status">
-                      Review the {storageReviewPending} pending{" "}
-                      <a href="#target-storage-mappings">
-                        target storage mappings
-                      </a>{" "}
-                      before preparing the preview.
-                    </p>
+                      <legend className={ui.sr}>
+                        Confirm controller-managed claims
+                      </legend>
+                      {storageReviewPending > 0 && (
+                        <p role="status">
+                          Review the {storageReviewPending} pending{" "}
+                          {onView ? (
+                            <button
+                              type="button"
+                              className={ui.link}
+                              onClick={() => onView("target")}
+                            >
+                              target storage mappings
+                            </button>
+                          ) : (
+                            <a href="#target-storage-mappings">
+                              target storage mappings
+                            </a>
+                          )}{" "}
+                          before preparing the preview.
+                        </p>
+                      )}
+                      <ClaimBindings
+                        rows={claimRows}
+                        candidates={available?.claimCandidates ?? []}
+                        onChange={setClaimRows}
+                      />
+                      {!claimsValid && (
+                        <p role="alert">
+                          Complete all five fields. Use each namespace and
+                          source claim once, with a whole-number ordinal from 0
+                          to 2147483647.
+                        </p>
+                      )}
+                    </fieldset>
                   )}
-                  {(available?.claimCandidates.length ?? 0) > 0 && (
-                    <label className={styles.field}>
-                      Captured StatefulSet claim candidates
-                      <select
-                        value=""
-                        onChange={(event) => {
-                          const candidate =
-                            event.target.value === ""
-                              ? undefined
-                              : available?.claimCandidates[
-                                  Number(event.target.value)
-                                ];
-                          if (candidate)
-                            setClaimRows((rows) => [
-                              ...rows,
-                              {
-                                namespace: candidate.namespace,
-                                statefulSet: candidate.statefulSet,
-                                template: candidate.template,
-                                sourceClaim: candidate.sourceClaim,
-                                ordinal: String(candidate.ordinal),
-                              },
-                            ]);
-                        }}
-                      >
-                        <option value="">Choose a reviewed claim to add</option>
-                        {available?.claimCandidates.map((claim, i) => (
-                          <option
-                            key={i}
-                            value={i}
-                            disabled={claimRows.some(
-                              (row) =>
-                                row.namespace === claim.namespace &&
-                                row.sourceClaim === claim.sourceClaim,
-                            )}
-                          >
-                            {claim.namespace}/{claim.sourceClaim} ·{" "}
-                            {claim.statefulSet}/{claim.template} · ordinal{" "}
-                            {claim.ordinal} · {claim.requestedStorage}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <p>
-                    Confirm candidates against the captured controller and claim
-                    evidence.
-                  </p>
-                  {claimRows.map((row, index) => (
-                    <div className={styles.guideRow} key={index}>
-                      <p>
-                        {row.namespace}/{row.sourceClaim} · {row.statefulSet}/
-                        {row.template} · ordinal {row.ordinal}
-                      </p>
-                      <details open={!row.sourceClaim || undefined}>
-                        <summary>Edit claim details</summary>
-                        {(
+                  {step === 3 && (
+                    <fieldset className={ui.form} disabled={busy}>
+                      <legend>
+                        <Package size={18} aria-hidden /> Preview the deployment
+                        package
+                      </legend>
+                      <RecordFields
+                        items={[
+                          ["Export", selectedExportId],
+                          ["Image mappings", resolvedImages.length],
+                          ["StatefulSet claim bindings", claimRows.length],
                           [
-                            ["namespace", "Namespace"],
-                            ["statefulSet", "StatefulSet"],
-                            ["template", "Template"],
-                            ["sourceClaim", "Source claim"],
-                            ["ordinal", "Ordinal"],
-                          ] as const
-                        ).map(([field, label]) => (
-                          <label className={styles.field} key={field}>
-                            {label} {index + 1}
-                            <input
-                              value={row[field]}
-                              maxLength={field === "ordinal" ? 10 : 253}
-                              onChange={(event) =>
-                                setClaimRows((rows) =>
-                                  rows.map((item, i) =>
-                                    i === index
-                                      ? { ...item, [field]: event.target.value }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
+                            "Namespaces",
+                            "Retain the selected source namespaces on the target",
+                          ],
+                        ]}
+                      />
+                      <details>
+                        <summary>Review target prerequisites</summary>
+                        <p>
+                          Check image access, target namespaces and storage
+                          evidence separately. Creating a draft does not deploy
+                          resources.
+                        </p>
+                        {resolvedImages.map((r) => (
+                          <p key={r.sourceImage}>
+                            {r.sourceImage} → {r.targetRepository}
+                          </p>
+                        ))}
+                        {claimRows.map((r) => (
+                          <p key={r.namespace + "/" + r.sourceClaim}>
+                            {r.namespace}/{r.sourceClaim} → {r.statefulSet}/
+                            {r.template} · ordinal {r.ordinal}
+                          </p>
                         ))}
                       </details>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setClaimRows((rows) =>
-                            rows.filter((_, i) => i !== index),
-                          )
-                        }
-                      >
-                        Remove claim binding
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    disabled={claimRows.length >= 2000}
-                    onClick={() =>
-                      setClaimRows((rows) => [
-                        ...rows,
-                        {
-                          namespace: "",
-                          statefulSet: "",
-                          template: "",
-                          sourceClaim: "",
-                          ordinal: "0",
-                        },
-                      ])
+                      {!canCreatePreview && (
+                        <p role="status">
+                          Review the current workspace, eligible export,
+                          mappings and pending claims before creating a draft.
+                        </p>
+                      )}
+                    </fieldset>
+                  )}
+                </div>
+                <aside className={ui.stack}>
+                  {activeImage && (
+                    <section className={ui.card} key={imageKey}>
+                      <h3>
+                        <Container size={18} aria-hidden /> Image details
+                      </h3>
+                      <Reference
+                        label="source image"
+                        value={activeImage.sourceImage}
+                      />
+                      {activeImage.sourceImage.includes("@") && (
+                        <Reference
+                          label="image digest"
+                          value={activeImage.sourceImage.split("@")[1]}
+                        />
+                      )}
+                      <strong>
+                        <ArrowRight size={14} aria-hidden />{" "}
+                        {activeImage.targetRepository ||
+                          "Choose an authorized repository"}
+                      </strong>
+                    </section>
+                  )}
+                  <section className={ui.card}>
+                    <h3>
+                      <Server size={18} aria-hidden />{" "}
+                      {step ? "Source export" : "Destination"}
+                    </h3>
+                    <RecordFields
+                      items={[
+                        ["Target", targetName],
+                        ["Namespaces", namespaces.join(", ") || "See scope"],
+                        ["Workspace", workspace || "Select a workspace"],
+                        ["Export ID", selectedExportId || "Select an export"],
+                      ]}
+                    />
+                  </section>
+                  <Guidance
+                    title={
+                      [
+                        "Export eligibility",
+                        "Mapping only",
+                        "Claim evidence",
+                        "Offline preview",
+                      ][step]
                     }
                   >
-                    Enter a claim binding manually
-                  </button>
-                  <div className={styles.guideActions}>
-                    <button type="button" onClick={() => setStep(1)}>
-                      Back to images
+                    {
+                      [
+                        "Use an export from this scope. A manual ID must also belong to the selected workspace.",
+                        "Only authorized repositories can be selected. Mapping an image does not publish it or verify pull access.",
+                        "Bind claims to StatefulSet templates and ordinals. Volume contents are handled separately.",
+                        "The preview uses the selected export and mappings. Admission and deployment require separate approvals.",
+                      ][step]
+                    }
+                  </Guidance>
+                  {onFiles && step === 0 && (
+                    <button type="button" disabled={busy} onClick={onFiles}>
+                      Review files &amp; images
                     </button>
+                  )}
+                </aside>
+              </div>
+              <MigrationActions
+                back={
+                  step ? (
                     <button
                       type="button"
-                      disabled={!claimsValid || storageReviewPending > 0}
-                      onClick={() => setStep(3)}
+                      disabled={busy}
+                      onClick={() => setStep(step - 1)}
                     >
-                      Review preview inputs
+                      <ArrowLeft size={16} aria-hidden />
+                      {
+                        [
+                          "",
+                          "Back to export",
+                          "Back to images",
+                          "Back to storage and claims",
+                        ][step]
+                      }
                     </button>
-                  </div>
-                </fieldset>
-              )}
-              {step === 3 && (
-                <fieldset className={styles.deployment} disabled={busy}>
-                  <legend>Offline preview</legend>
-                  <ul>
-                    <li>Export {selectedExportId}</li>
-                    <li>{resolvedImages.length} image mappings</li>
-                    <li>{claimRows.length} StatefulSet claim bindings</li>
-                    <li>Retain the selected source namespaces on the target</li>
-                  </ul>
-                  <div className={styles.guideActions}>
-                    <button type="button" onClick={() => setStep(2)}>
-                      Back to storage and claims
-                    </button>
+                  ) : onView ? (
                     <button
-                      className={flow.primary}
                       type="button"
-                      disabled={!canCreatePreview}
-                      onClick={() => void createDraft(true)}
+                      disabled={busy}
+                      onClick={() => onView("target")}
                     >
-                      Create validation draft
+                      <ArrowLeft size={16} aria-hidden /> Back to target
                     </button>
-                  </div>
-                </fieldset>
-              )}
+                  ) : null
+                }
+                status={
+                  busy
+                    ? "Preparing draft…"
+                    : savedChoices.isFetching
+                      ? "Checking saved choices…"
+                      : step === 0 && !selectedExportId
+                        ? "Select a verified export to continue."
+                        : step === 1 && !imagesValid
+                          ? "Complete the missing mappings."
+                          : step === 2 && storageReviewPending
+                            ? "Confirm storage mappings before preview."
+                            : undefined
+                }
+              >
+                <button
+                  type="button"
+                  className={flow.primary}
+                  disabled={
+                    busy ||
+                    savedChoices.isFetching ||
+                    [
+                      !workspace ||
+                        !selectedExportId ||
+                        !exportValid ||
+                        (savedChoices.isError && !manualFallback),
+                      !imagesValid,
+                      !claimsValid || storageReviewPending > 0,
+                      !canCreatePreview,
+                    ][step]
+                  }
+                  onClick={() =>
+                    step === 3 ? void createDraft(true) : setStep(step + 1)
+                  }
+                >
+                  {
+                    [
+                      "Continue to image mappings",
+                      "Continue to storage and claims",
+                      "Review preview inputs",
+                      "Create validation draft",
+                    ][step]
+                  }{" "}
+                  <ArrowRight size={16} aria-hidden />
+                </button>
+              </MigrationActions>
             </div>
           )}
           {showPackage && canEdit && !assessmentReady && (
@@ -2073,114 +2676,217 @@ export function RuntimeValidationPanel({
             </p>
           )}
           {error && <p role="alert">{error}</p>}
-          {view === "history" && plans.isSuccess && !history.length && (
-            <p>No earlier validation plans for this migration.</p>
-          )}
-          {showHistory && history.length > 0 && (
-            <details
-              open={view === "history" || undefined}
-              className={admission.history}
-            >
+          {!view && history.length > 0 && (
+            <details className={admission.history}>
               <summary>Validation history ({history.length})</summary>
               {history.map((plan) => renderPlan(plan))}
             </details>
           )}
         </>
       )}
-      {view && onView && view !== "target" && (
-        <MigrationActions
-          back={
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                onView(
-                  view === "verification"
-                    ? "receipts"
-                    : view === "receipts"
-                      ? "staging"
-                      : view === "staging"
-                        ? "results"
-                        : view === "results" || view === "history"
-                          ? "plan"
-                          : "target",
-                )
-              }
-            >
-              {view === "verification"
-                ? "Back to receipts"
-                : view === "receipts"
-                  ? "Back to staging"
-                  : view === "staging"
-                    ? "Back to results"
-                    : view === "results" || view === "history"
-                      ? "Back to admission"
-                      : "Back to target"}
-            </button>
-          }
-          status={
-            view === "plan"
-              ? "Admission does not create workloads."
-              : view === "staging"
-                ? "Staging requires separate approval."
-                : undefined
-          }
-        >
-          {view === "plan" &&
-            enabled &&
-            plans.isSuccess &&
-            currentPlan &&
-            planControls(currentPlan)}
-          {view === "staging" &&
-            enabled &&
-            plans.isSuccess &&
-            planDetail.isSuccess &&
-            planDetail.data.planId === currentPlan?.planId &&
-            stageControls(planDetail.data)}
-          {view === "plan" && currentRunPlanId && (
-            <button
-              type="button"
-              className={flow.primary}
-              disabled={busy}
-              onClick={() => onView("results")}
-            >
-              Review dry-run results
-            </button>
-          )}
-          {view === "results" &&
-            planDetail.data?.status === "COMPLETED" &&
-            planDetail.data.stagingPreflightAvailable && (
+      {view &&
+        onView &&
+        view !== "target" &&
+        !(view === "package" && enabled && canEdit && assessmentReady) && (
+          <MigrationActions
+            back={
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  onView(
+                    view === "verification"
+                      ? "receipts"
+                      : view === "receipts"
+                        ? "staging"
+                        : view === "staging"
+                          ? "results"
+                          : view === "results" || view === "history"
+                            ? "plan"
+                            : "target",
+                  )
+                }
+              >
+                {view === "verification"
+                  ? "Back to receipts"
+                  : view === "receipts"
+                    ? "Back to staging"
+                    : view === "staging"
+                      ? "Back to results"
+                      : view === "results" || view === "history"
+                        ? "Back to admission"
+                        : "Back to target"}
+              </button>
+            }
+            status={
+              view === "plan"
+                ? "Admission does not create workloads."
+                : view === "staging"
+                  ? "Staging requires separate approval."
+                  : undefined
+            }
+          >
+            {view === "plan" && enabled && plans.isSuccess && (
+              <button
+                type="button"
+                disabled={busy || plans.isFetching}
+                onClick={() => void plans.refetch()}
+              >
+                <RefreshCw size={15} aria-hidden /> Refresh decision
+              </button>
+            )}
+            {view === "plan" &&
+              canEdit &&
+              enabled &&
+              assessmentReady &&
+              (!currentPlan || decisionFor(currentPlan, true).blocker) && (
+                <button
+                  type="button"
+                  className={flow.primary}
+                  disabled={busy}
+                  onClick={() => onView("package")}
+                >
+                  Review deployment package <ArrowRight size={16} aria-hidden />
+                </button>
+              )}
+            {view === "verification" && currentRunPlanId && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onView("history")}
+              >
+                View evidence &amp; history
+              </button>
+            )}
+            {view === "history" && currentRunPlanId && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onView("results")}
+              >
+                Open latest evidence
+              </button>
+            )}
+            {view === "staging" &&
+              enabled &&
+              plans.isSuccess &&
+              planDetail.isSuccess &&
+              planDetail.data.planId === currentPlan?.planId &&
+              preflightControls(planDetail.data)}
+            {view === "verification" &&
+              enabled &&
+              canEdit &&
+              plans.isSuccess &&
+              planDetail.isSuccess &&
+              planDetail.data.planId === currentPlan?.planId &&
+              planDetail.data.status === "COMPLETED" &&
+              planDetail.data.stagingPreflightAvailable &&
+              planDetail.data.stagingExecution?.verification &&
+              planDetail.data.stagingExecution.canVerify && (
+                <button
+                  type="button"
+                  className={flow.primary}
+                  disabled={busy || !planDetail.data.planDigest}
+                  onClick={() => void changeStage(planDetail.data, "verify")}
+                >
+                  <Eye size={16} aria-hidden /> Verify staged workloads
+                  (read-only)
+                </button>
+              )}
+            {view === "plan" &&
+              enabled &&
+              plans.isSuccess &&
+              currentPlan &&
+              planControls(currentPlan)}
+            {view === "staging" &&
+              enabled &&
+              plans.isSuccess &&
+              planDetail.isSuccess &&
+              planDetail.data.planId === currentPlan?.planId &&
+              stageControls(planDetail.data)}
+            {view === "plan" && currentRunPlanId && (
               <button
                 type="button"
                 className={flow.primary}
                 disabled={busy}
-                onClick={() => onView("staging")}
+                onClick={() => onView("results")}
               >
-                Review workload staging
+                Review dry-run results
               </button>
             )}
-          {view === "staging" &&
-            !!planDetail.data?.stagingExecution?.receipts.length && (
+            {view === "results" &&
+              planDetail.data?.status === "COMPLETED" &&
+              planDetail.data.stagingPreflightAvailable && (
+                <button
+                  type="button"
+                  className={flow.primary}
+                  disabled={busy}
+                  onClick={() => onView("staging")}
+                >
+                  Review workload staging
+                </button>
+              )}
+            {view === "staging" &&
+              !!planDetail.data?.stagingExecution?.receipts.length && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onView("receipts")}
+                >
+                  View creation receipts
+                </button>
+              )}
+            {view === "receipts" && planDetail.data?.stagingExecution && (
               <button
                 type="button"
+                className={flow.primary}
                 disabled={busy}
-                onClick={() => onView("receipts")}
+                onClick={() => onView("verification")}
               >
-                View creation receipts
+                View runtime verification
               </button>
             )}
-          {view === "receipts" && planDetail.data?.stagingExecution && (
-            <button
-              type="button"
-              className={flow.primary}
-              disabled={busy}
-              onClick={() => onView("verification")}
-            >
-              View runtime verification
-            </button>
-          )}
-        </MigrationActions>
-      )}
+          </MigrationActions>
+        )}
     </section>
+  );
+}
+
+function Confirmation({
+  title,
+  action,
+  close,
+  confirm,
+  children,
+}: {
+  title: string;
+  action: string;
+  close: () => void;
+  confirm: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} aria-label={title} onCancel={close} className={ui.modal}>
+      <div className={ui.stack}>
+        <h3>
+          <ShieldAlert size={19} aria-hidden /> {title}
+        </h3>
+        {children}
+        <div className={ui.between}>
+          <button type="button" onClick={close}>
+            Go back
+          </button>
+          <button type="button" className={flow.primary} onClick={confirm}>
+            {action}
+          </button>
+        </div>
+      </div>
+    </dialog>
   );
 }
