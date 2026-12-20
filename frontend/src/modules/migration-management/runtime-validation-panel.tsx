@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { Facts, type MigrationView } from "./migration-views";
+import { MigrationActions } from "./migration-actions";
+import nav from "./migration-navigation.module.css";
 import { runtimeConfig } from "@/shared/config/runtime-config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -141,6 +144,7 @@ const planSchema = z.object({
   status: z.string(),
   executionReady: z.literal(false),
   planDigest: z.string().nullish(),
+  submittedBy: z.string().nullish(),
   admissionAction: z.enum(["submit", "approve", "execute"]).optional(),
   stagingPreflightAvailable: z.boolean().optional(),
   stagingExecutionAvailable: z.boolean().optional(),
@@ -364,6 +368,21 @@ function AdmissionResults({
   return (
     <>
       <p>Admission dry-run results for the selected target</p>
+      <Facts
+        entries={[
+          ["Tasks reported", run.admissionFindings.length],
+          [
+            "Passed",
+            run.admissionFindings.filter((r) => r.outcome === "PASSED").length,
+          ],
+          [
+            "Remediation required",
+            run.admissionFindings.filter(
+              (r) => r.outcome === "REMEDIATION_REQUIRED",
+            ).length,
+          ],
+        ]}
+      />
       <ul>
         {run.admissionFindings.map(
           ({ taskId, resource, outcome, reason, placement }) => (
@@ -373,6 +392,10 @@ function AdmissionResults({
                 ? "Admission passed"
                 : (admissionNextActions[reason ?? ""] ??
                   "Review the target admission result.")}
+              <small>
+                {" "}
+                · {resource.apiVersion} · {taskId}
+              </small>
               {placement?.scheduling && (
                 <p>{schedulingMessages[placement.scheduling]}</p>
               )}
@@ -413,6 +436,9 @@ export function RuntimeValidationPanel({
   workloadCount,
   claimCount,
   embedded = false,
+  view,
+  onView,
+  onBusy,
 }: {
   migrationId: string;
   version: number;
@@ -428,6 +454,9 @@ export function RuntimeValidationPanel({
   workloadCount?: number;
   claimCount?: number;
   embedded?: boolean;
+  view?: MigrationView;
+  onView?: (view: MigrationView) => void;
+  onBusy?: (busy: boolean) => void;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
   const enabled = runtimeConfig().migrationTargetPreparation === true;
@@ -489,7 +518,20 @@ export function RuntimeValidationPanel({
     setExportId(value);
     clearMappings();
   }
-  const [busy, setBusy] = useState(false);
+  const [busy, setPending] = useState(false);
+  function setBusy(value: boolean) {
+    setPending(value);
+    onBusy?.(value);
+  }
+  const showPlan = !view || view === "plan";
+  const showPackage = !view || view === "package";
+  const showHistory = !view || view === "history";
+  const showRun =
+    !view ||
+    view === "results" ||
+    view === "staging" ||
+    view === "receipts" ||
+    view === "verification";
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState<{
     planId: string;
@@ -529,7 +571,11 @@ export function RuntimeValidationPanel({
     currentPlan && admissionResultStatuses.includes(currentPlan.status)
       ? currentPlan.planId
       : undefined;
-  const resultPlanId = reviewedPlanId || currentRunPlanId;
+  const resultPlanId =
+    (showHistory &&
+      history.some((item) => item.planId === reviewedPlanId) &&
+      reviewedPlanId) ||
+    currentRunPlanId;
   const planDetail = useQuery({
     queryKey: [...key, "run", resultPlanId],
     enabled: enabled && !!actorKey && !!resultPlanId,
@@ -668,6 +714,7 @@ export function RuntimeValidationPanel({
         ).data,
       );
       await cache.invalidateQueries({ queryKey: key });
+      onView?.("plan");
     } catch (e) {
       setError(normalizeApiError(e).message);
     } finally {
@@ -713,7 +760,10 @@ export function RuntimeValidationPanel({
           )
         ).data,
       );
-      if (action === "execute") setReviewedPlanId("");
+      if (action === "execute") {
+        setReviewedPlanId("");
+        onView?.("results");
+      }
       await cache.invalidateQueries({ queryKey: key });
     } catch (e) {
       const failure = normalizeApiError(e);
@@ -793,57 +843,92 @@ export function RuntimeValidationPanel({
     const verification = stage?.verification;
     const latest = verification?.latest;
     const receipts = stage?.receipts ?? [];
+    const full = !view || !current;
+    const staging = full || view === "staging";
+    const original = full || view === "receipts";
+    const observe = full || view === "verification";
     const created = receipts.filter((r) => r.status === "CREATED").length;
     return (
       <section aria-label="Workload staging" className={admission.evidence}>
-        <h4>Workload staging</h4>
-        <p>
-          Admission dry-run does not deploy workloads. Staging requires
-          separately verified prerequisites and approval.
-        </p>
-        <p>Preflight: {preflight?.status.replaceAll("_", " ") ?? "Not run"}</p>
-        {preflight && (
-          <p>
-            Preflight expires: {new Date(preflight.expiresAt).toLocaleString()}
-          </p>
+        <h4>
+          {staging
+            ? "Workload staging"
+            : observe
+              ? "Runtime verification"
+              : "Original staging record"}
+        </h4>
+        {!stage && !staging && (
+          <p>No staging record is available for this plan.</p>
         )}
-        {detail.stagingReadiness && !stage && (
-          <ul className={admission.evidenceList}>
-            {detail.stagingReadiness.blockers.map((blocker) => (
-              <li key={blocker}>
-                {blocker.replaceAll("_", " ").toLowerCase()}
-              </li>
-            ))}
-          </ul>
+        {staging && (
+          <>
+            <p>
+              Admission dry-run does not deploy workloads. Staging requires
+              separately verified prerequisites and approval.
+            </p>
+            <p>
+              Preflight: {preflight?.status.replaceAll("_", " ") ?? "Not run"}
+            </p>
+            {preflight && (
+              <p>
+                Preflight expires:{" "}
+                {new Date(preflight.expiresAt).toLocaleString()}
+              </p>
+            )}
+            {detail.stagingReadiness && !stage && (
+              <ul className={admission.evidenceList}>
+                {detail.stagingReadiness.blockers.map((blocker) => (
+                  <li key={blocker}>
+                    {blocker.replaceAll("_", " ").toLowerCase()}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {current &&
+              canEdit &&
+              !stage &&
+              !["QUEUED", "RUNNING", "COMPLETED"].includes(
+                preflight?.status ?? "",
+              ) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void changeStage(detail, "preflight")}
+                >
+                  Run staging preflight
+                </button>
+              )}
+            {current &&
+              detail.stagingExecutionAvailable &&
+              detail.stagingCanSubmit &&
+              canEdit &&
+              !stage && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void changeStage(detail, "submit")}
+                >
+                  Submit workload staging for approval
+                </button>
+              )}
+          </>
         )}
-        {current &&
-          canEdit &&
-          !stage &&
-          !["QUEUED", "RUNNING", "COMPLETED"].includes(
-            preflight?.status ?? "",
-          ) && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void changeStage(detail, "preflight")}
-            >
-              Run staging preflight
-            </button>
-          )}
-        {current &&
-          detail.stagingExecutionAvailable &&
-          detail.stagingCanSubmit &&
-          !stage && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void changeStage(detail, "submit")}
-            >
-              Submit workload staging for approval
-            </button>
-          )}
         {stage && (
           <>
+            <Facts
+              entries={[
+                ["Expected creates", stage.expectedResources],
+                ["Confirmed creates", created],
+                ["Unconfirmed intents", receipts.length - created],
+              ]}
+            />
+            <p>
+              Target cluster · {targetName} /{" "}
+              {namespaces.join(", ") || "See submitted scope"}
+            </p>
+            <p>
+              Submitted by · {stage.submittedBy} · Version {stage.version}
+            </p>
             <p>
               <strong>{stage.status.replaceAll("_", " ")}</strong> ·{" "}
               {stage.stageId}
@@ -853,42 +938,16 @@ export function RuntimeValidationPanel({
             <p>
               Staging deadline: {new Date(stage.expiresAt).toLocaleString()}
             </p>
-            <p>
-              Confirmed creates: {created} / {stage.expectedResources}
-            </p>
-            {current && stage.nextAction === "approve" && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void changeStage(detail, "approve")}
-              >
-                Approve workload staging
-              </button>
-            )}
-            {current && stage.nextAction === "execute" && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "Create the approved workloads on the target cluster? This is not a dry-run.",
-                    )
-                  )
-                    void changeStage(detail, "execute");
-                }}
-              >
-                Deploy approved workloads
-              </button>
-            )}
-            {current && stage.canCancel && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void changeStage(detail, "cancel")}
-              >
-                Cancel staging
-              </button>
+
+            {staging && current && (
+              <>
+                {!view && stageControls(detail)}
+                {stage.status === "APPROVED" && architectReview && (
+                  <p role="status">
+                    Staging approved. The Cloud Engineer performs deployment.
+                  </p>
+                )}
+              </>
             )}
             {[
               "RECONCILIATION_REQUIRED",
@@ -900,7 +959,13 @@ export function RuntimeValidationPanel({
                 before recovery.
               </p>
             )}
-            {verification && (
+            {observe && !verification && (
+              <p>
+                No post-expiry observation is available. See the original
+                staging report for recorded readiness.
+              </p>
+            )}
+            {observe && verification && (
               <section aria-label="Post-expiry runtime verification">
                 <h5>Post-expiry runtime verification</h5>
                 {latest ? (
@@ -919,6 +984,33 @@ export function RuntimeValidationPanel({
                         Observed at:{" "}
                         {new Date(latest.observedAt).toLocaleString()}
                       </p>
+                    )}
+                    {latest.report && (
+                      <Facts
+                        entries={[
+                          [
+                            "Ready resources",
+                            latest.report.resources.filter(
+                              (r) => r.status === "READY",
+                            ).length,
+                          ],
+                          [
+                            "Configured resources",
+                            latest.report.resources.filter(
+                              (r) => r.status === "CONFIGURED",
+                            ).length,
+                          ],
+                          [
+                            "Ready claims",
+                            latest.report.controllerManagedClaims.filter(
+                              (r) =>
+                                r.status === "READY" || r.status === "BOUND",
+                            ).length +
+                              " / " +
+                              latest.report.controllerManagedClaims.length,
+                          ],
+                        ]}
+                      />
                     )}
                     {latest.report && (
                       <ul className={admission.evidenceList}>
@@ -963,12 +1055,16 @@ export function RuntimeValidationPanel({
                   )}
               </section>
             )}
-            {stage.receipts.length > 0 && (
+            {original && stage.receipts.length > 0 && (
               <details>
                 <summary>Resource creation receipts</summary>
                 <ul className={admission.evidenceList}>
                   {stage.receipts.map((receipt) => (
                     <li key={receipt.taskId}>
+                      <small>
+                        {receipt.taskId} · {receipt.resource.apiVersion} · UID{" "}
+                        {receipt.uid ?? "Pending"}
+                      </small>{" "}
                       {receipt.resource.kind} {receipt.resource.namespace}/
                       {receipt.resource.name}: {receipt.status}
                     </li>
@@ -976,7 +1072,7 @@ export function RuntimeValidationPanel({
                 </ul>
               </details>
             )}
-            {stage.runtimeReport && (
+            {original && stage.runtimeReport && (
               <>
                 <p>
                   Original staging runtime report:{" "}
@@ -1005,16 +1101,60 @@ export function RuntimeValidationPanel({
       </section>
     );
   }
-  function renderPlan(plan: z.infer<typeof planSchema>, current = false) {
-    const phase =
-      plan.status === "DRAFT"
-        ? 0
-        : plan.status === "SUBMITTED"
-          ? 1
-          : ["APPROVED", "QUEUED"].includes(plan.status)
-            ? 2
-            : 3;
-    const action = current ? plan.admissionAction : undefined;
+  function stageControls(detail: z.infer<typeof planSchema>) {
+    const stage = detail.stagingExecution;
+    if (
+      !stage ||
+      !detail.stagingPreflightAvailable ||
+      detail.status !== "COMPLETED"
+    )
+      return null;
+    return (
+      <div className={nav.actions}>
+        {stage.nextAction === "approve" && canApprove && (
+          <button
+            type="button"
+            disabled={busy}
+            className={flow.primary}
+            onClick={() => void changeStage(detail, "approve")}
+          >
+            Approve workload staging
+          </button>
+        )}
+        {stage.nextAction === "execute" && canEdit && (
+          <button
+            type="button"
+            disabled={busy}
+            className={flow.primary}
+            onClick={() => {
+              if (
+                window.confirm(
+                  "Create the approved workloads on the target cluster? This is not a dry-run.",
+                )
+              )
+                void changeStage(detail, "execute");
+            }}
+          >
+            Deploy approved workloads
+          </button>
+        )}
+        {stage.canCancel && canEdit && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void changeStage(detail, "cancel")}
+          >
+            Cancel staging
+          </button>
+        )}
+      </div>
+    );
+  }
+  function decisionFor(plan: z.infer<typeof planSchema>, current: boolean) {
+    const action =
+      current && (plan.admissionAction === "approve" ? canApprove : canEdit)
+        ? plan.admissionAction
+        : undefined;
     const awaitingAdmission = ["SUBMITTED", "APPROVED"].includes(plan.status);
     const previousContext =
       plan.context.migrationVersion !== version ||
@@ -1029,6 +1169,50 @@ export function RuntimeValidationPanel({
       ? (admissionBlockers[blocker] ??
         `Admission blocked: ${blocker.replaceAll("_", " ").toLowerCase()}.`)
       : undefined;
+
+    return { action, blocker, blockerMessage, awaitingAdmission };
+  }
+  function planControls(plan: z.infer<typeof planSchema>) {
+    const { action, blocker } = decisionFor(plan, true);
+    return (
+      (action || (canEdit && plan.status === "DRAFT")) && (
+        <div className={admission.actions}>
+          {action && !blocker && (
+            <button
+              className={flow.primary}
+              type="button"
+              disabled={busy}
+              onClick={() => void changePlan(plan, action)}
+            >
+              {admissionActionLabels[action]}
+            </button>
+          )}
+          {canEdit && plan.status === "DRAFT" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void changePlan(plan, "cancel")}
+            >
+              Cancel draft
+            </button>
+          )}
+        </div>
+      )
+    );
+  }
+  function renderPlan(plan: z.infer<typeof planSchema>, current = false) {
+    const phase =
+      plan.status === "DRAFT"
+        ? 0
+        : plan.status === "SUBMITTED"
+          ? 1
+          : ["APPROVED", "QUEUED"].includes(plan.status)
+            ? 2
+            : 3;
+    const { action, awaitingAdmission, blockerMessage } = decisionFor(
+      plan,
+      current,
+    );
     const next =
       {
         DRAFT: architectReview
@@ -1060,13 +1244,19 @@ export function RuntimeValidationPanel({
         key={plan.planId}
         className={current ? admission.plan : admission.historyEntry}
       >
-        {current ? (
+        {current && !showPlan ? (
+          <p>
+            <strong>{plan.status.replaceAll("_", " ")}</strong> · {plan.planId}
+          </p>
+        ) : current ? (
           <>
             <div className={admission.planHeader}>
               <span className={admission.status} data-status={plan.status}>
                 {plan.status.replaceAll("_", " ")}
               </span>
               <code>{plan.planId}</code>
+              <span>Version {plan.version}</span>
+              {plan.submittedBy && <span>Submitted by {plan.submittedBy}</span>}
             </div>
             <div
               className={admission.planColumns}
@@ -1149,7 +1339,9 @@ export function RuntimeValidationPanel({
                   </dl>
                 )}
                 {blockerMessage && (
-                  <p className={admission.blocker}>{blockerMessage}</p>
+                  <p role="alert" className={admission.blocker}>
+                    {blockerMessage}
+                  </p>
                 )}
                 {actionError?.planId === plan.planId && (
                   <p className={admission.blocker} role="alert">
@@ -1159,29 +1351,7 @@ export function RuntimeValidationPanel({
                     )}
                   </p>
                 )}
-                {(action || (canEdit && plan.status === "DRAFT")) && (
-                  <div className={admission.actions}>
-                    {action && !blocker && (
-                      <button
-                        className={flow.primary}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void changePlan(plan, action)}
-                      >
-                        {admissionActionLabels[action]}
-                      </button>
-                    )}
-                    {canEdit && plan.status === "DRAFT" && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void changePlan(plan, "cancel")}
-                      >
-                        Cancel draft
-                      </button>
-                    )}
-                  </div>
-                )}
+                {!view && planControls(plan)}
               </div>
             </div>
             {!architectReview && (
@@ -1217,27 +1387,38 @@ export function RuntimeValidationPanel({
             </p>
             <p>Previous plan · retained for reference.</p>
             {awaitingAdmission && blockerMessage && (
-              <p className={admission.blocker}>{blockerMessage}</p>
+              <p role="alert" className={admission.blocker}>
+                {blockerMessage}
+              </p>
             )}
           </>
         )}
-        {admissionResultStatuses.includes(plan.status) && (
-          <button
-            type="button"
-            onClick={() => {
-              if (resultPlanId === plan.planId) {
-                void planDetail.refetch();
-              } else {
-                setReviewedPlanId(plan.planId);
-              }
-            }}
-          >
-            {resultPlanId === plan.planId
-              ? "Refresh target validation results"
-              : "View target validation results"}
-          </button>
-        )}
-        {resultPlanId === plan.planId && (
+        {current &&
+          showRun &&
+          !admissionResultStatuses.includes(plan.status) && (
+            <p>
+              Waiting for the approved admission dry-run. Check the admission
+              plan for the next available action.
+            </p>
+          )}
+        {(!current || showRun) &&
+          admissionResultStatuses.includes(plan.status) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (resultPlanId === plan.planId) {
+                  void planDetail.refetch();
+                } else {
+                  setReviewedPlanId(plan.planId);
+                }
+              }}
+            >
+              {resultPlanId === plan.planId
+                ? "Refresh target validation results"
+                : "View target validation results"}
+            </button>
+          )}
+        {(!current || showRun) && resultPlanId === plan.planId && (
           <section aria-label="Target validation results">
             {planDetail.isFetching && <p>Loading validation results…</p>}
             {planDetail.isError && (
@@ -1245,13 +1426,37 @@ export function RuntimeValidationPanel({
             )}
             {planDetail.isSuccess && (
               <>
-                <AdmissionResults run={planDetail.data.validationRun} />
-                {renderStaging(planDetail.data, current)}
+                {(!current || !view || view === "results") && (
+                  <AdmissionResults run={planDetail.data.validationRun} />
+                )}
+                {current &&
+                  view === "results" &&
+                  planDetail.data.stagingPreflight && (
+                    <p>
+                      Staging preflight ·{" "}
+                      {planDetail.data.stagingPreflight.status} · Expires{" "}
+                      {new Date(
+                        planDetail.data.stagingPreflight.expiresAt,
+                      ).toLocaleString()}
+                    </p>
+                  )}
+                {(!current || view !== "results") &&
+                  renderStaging(planDetail.data, current)}
+                {current &&
+                  view &&
+                  view !== "results" &&
+                  (!planDetail.data.stagingPreflightAvailable ||
+                    planDetail.data.status !== "COMPLETED") && (
+                    <p>
+                      Staging is unavailable for this result. Review the
+                      admission findings.
+                    </p>
+                  )}
               </>
             )}
           </section>
         )}
-        {current && preparationBlockers.length > 0 && (
+        {current && showPlan && preparationBlockers.length > 0 && (
           <ul className={admission.evidenceList}>
             {preparationBlockers.map((blocker) => (
               <li key={blocker}>
@@ -1261,6 +1466,7 @@ export function RuntimeValidationPanel({
           </ul>
         )}
         {current &&
+          showPlan &&
           plan.context.sourcePreparation &&
           (() => {
             const report = plan.context.sourcePreparation;
@@ -1406,45 +1612,49 @@ export function RuntimeValidationPanel({
               </button>
             </p>
           )}
-          {actionError && actionError.planId !== currentPlan?.planId && (
-            <p className={admission.blocker} role="alert">
-              {actionError.message}
-              {actionError.correlationId && (
-                <> Reference {actionError.correlationId}.</>
-              )}
-            </p>
-          )}
-          {currentPlan ? (
-            <section
-              className={admission.current}
-              aria-label="Current validation result"
-            >
-              <h4>
-                {architectReview
-                  ? "Admission plan review"
-                  : "Current validation result"}
-              </h4>
-              {renderPlan(currentPlan, true)}
-            </section>
-          ) : (
-            plans.isSuccess && (
-              <div className={admission.empty} role="status">
-                <h3>
-                  {architectReview
-                    ? "Awaiting submission"
-                    : "Prepare admission plan"}
-                </h3>
-                <p>
-                  {architectReview
-                    ? "The Cloud Engineer’s submitted plan will appear here for review."
-                    : assessmentReady
-                      ? "Choose the source export and review the mappings to create a draft."
-                      : "Assess the saved target to prepare the admission plan."}
-                </p>
-              </div>
-            )
-          )}
-          {canEdit && assessmentReady && (
+          {actionError &&
+            (!showPlan || actionError.planId !== currentPlan?.planId) && (
+              <p className={admission.blocker} role="alert">
+                {actionError.message}
+                {actionError.correlationId && (
+                  <> Reference {actionError.correlationId}.</>
+                )}
+              </p>
+            )}
+          {(showPlan || showRun) &&
+            (currentPlan ? (
+              <section
+                className={admission.current}
+                aria-label="Current validation result"
+              >
+                <h4>
+                  {view && showRun
+                    ? "Validation results"
+                    : architectReview
+                      ? "Admission plan review"
+                      : "Current validation result"}
+                </h4>
+                {renderPlan(currentPlan, true)}
+              </section>
+            ) : (
+              plans.isSuccess && (
+                <div className={admission.empty} role="status">
+                  <h3>
+                    {architectReview
+                      ? "Awaiting submission"
+                      : "Prepare admission plan"}
+                  </h3>
+                  <p>
+                    {architectReview
+                      ? "The Cloud Engineer’s submitted plan will appear here for review."
+                      : assessmentReady
+                        ? "Choose the source export and review the mappings to create a draft."
+                        : "Assess the saved target to prepare the admission plan."}
+                  </p>
+                </div>
+              )
+            ))}
+          {showPackage && canEdit && assessmentReady && (
             <div className={styles.targetGuide}>
               <ol aria-label="Target assessment steps">
                 <li>Assess target · Complete</li>
@@ -1857,19 +2067,119 @@ export function RuntimeValidationPanel({
               )}
             </div>
           )}
-          {canEdit && !assessmentReady && (
+          {showPackage && canEdit && !assessmentReady && (
             <p>
               Assess target compatibility to continue preparing the preview.
             </p>
           )}
           {error && <p role="alert">{error}</p>}
-          {history.length > 0 && (
-            <details className={admission.history}>
+          {view === "history" && plans.isSuccess && !history.length && (
+            <p>No earlier validation plans for this migration.</p>
+          )}
+          {showHistory && history.length > 0 && (
+            <details
+              open={view === "history" || undefined}
+              className={admission.history}
+            >
               <summary>Validation history ({history.length})</summary>
               {history.map((plan) => renderPlan(plan))}
             </details>
           )}
         </>
+      )}
+      {view && onView && view !== "target" && (
+        <MigrationActions
+          back={
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                onView(
+                  view === "verification"
+                    ? "receipts"
+                    : view === "receipts"
+                      ? "staging"
+                      : view === "staging"
+                        ? "results"
+                        : view === "results" || view === "history"
+                          ? "plan"
+                          : "target",
+                )
+              }
+            >
+              {view === "verification"
+                ? "Back to receipts"
+                : view === "receipts"
+                  ? "Back to staging"
+                  : view === "staging"
+                    ? "Back to results"
+                    : view === "results" || view === "history"
+                      ? "Back to admission"
+                      : "Back to target"}
+            </button>
+          }
+          status={
+            view === "plan"
+              ? "Admission does not create workloads."
+              : view === "staging"
+                ? "Staging requires separate approval."
+                : undefined
+          }
+        >
+          {view === "plan" &&
+            enabled &&
+            plans.isSuccess &&
+            currentPlan &&
+            planControls(currentPlan)}
+          {view === "staging" &&
+            enabled &&
+            plans.isSuccess &&
+            planDetail.isSuccess &&
+            planDetail.data.planId === currentPlan?.planId &&
+            stageControls(planDetail.data)}
+          {view === "plan" && currentRunPlanId && (
+            <button
+              type="button"
+              className={flow.primary}
+              disabled={busy}
+              onClick={() => onView("results")}
+            >
+              Review dry-run results
+            </button>
+          )}
+          {view === "results" &&
+            planDetail.data?.status === "COMPLETED" &&
+            planDetail.data.stagingPreflightAvailable && (
+              <button
+                type="button"
+                className={flow.primary}
+                disabled={busy}
+                onClick={() => onView("staging")}
+              >
+                Review workload staging
+              </button>
+            )}
+          {view === "staging" &&
+            !!planDetail.data?.stagingExecution?.receipts.length && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onView("receipts")}
+              >
+                View creation receipts
+              </button>
+            )}
+          {view === "receipts" && planDetail.data?.stagingExecution && (
+            <button
+              type="button"
+              className={flow.primary}
+              disabled={busy}
+              onClick={() => onView("verification")}
+            >
+              View runtime verification
+            </button>
+          )}
+        </MigrationActions>
       )}
     </section>
   );

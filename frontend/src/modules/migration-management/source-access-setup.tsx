@@ -8,6 +8,8 @@ import { migrations, sourceClusters } from "./service";
 import { deploymentDiscovery } from "./deployment-evidence-service";
 import { SourceConnectionsPanel } from "./source-connections-panel";
 import styles from "./source-connection-screen.module.css";
+import { MigrationNavigation } from "./migration-navigation";
+import nav from "./migration-navigation.module.css";
 import { MigrationActions } from "./migration-actions";
 import flow from "./migration-experience.module.css";
 import { ArrowLeft, ArrowRight } from "lucide-react";
@@ -48,11 +50,16 @@ export function SourceAccessSetup({ migrationId }: { migrationId: string }) {
 
   return (
     <div className={styles.screen}>
+      <MigrationNavigation
+        active={1}
+        name={assessment.data?.name ?? "Source connection"}
+        customer={source.data?.customerName}
+      />
       <PageHeading
-        title="Source access setup"
+        title="Repository and registry access"
         description="Complete repository and registry access before source discovery and assessment."
       />
-      {assessment.data && <p>{assessment.data.name}</p>}
+
       {failed ? (
         <section className={styles.panel}>
           <p role="alert">
@@ -72,7 +79,7 @@ export function SourceAccessSetup({ migrationId }: { migrationId: string }) {
       ) : !owned ? (
         <p role="status">Loading source registration…</p>
       ) : (
-        <>
+        <div className={nav.layout}>
           <section
             className={styles.panel}
             aria-label="Repository and registry setup"
@@ -97,6 +104,17 @@ export function SourceAccessSetup({ migrationId }: { migrationId: string }) {
             className={styles.panel}
             aria-label="Discovery setup readiness"
           >
+            <h2>Selected source</h2>
+            <dl>
+              <dt>Cluster</dt>
+              <dd>{source.data?.name}</dd>
+              <dt>Assessment</dt>
+              <dd>{assessment.data?.name}</dd>
+            </dl>
+            <p>
+              After discovery, match repository files to the saved workload
+              selection.
+            </p>
             <p role="status">
               {ready
                 ? "Source access setup is ready for discovery."
@@ -110,7 +128,7 @@ export function SourceAccessSetup({ migrationId }: { migrationId: string }) {
               </button>
             )}
           </section>
-        </>
+        </div>
       )}
       <MigrationActions
         back={

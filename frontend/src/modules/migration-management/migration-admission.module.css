@@ -14,7 +14,7 @@
   padding: 16px;
   border: 1px solid #d8e5dc;
   border-radius: 10px;
-  background: #f4f9f6;
+  background: #fff;
 }
 .empty h3 {
   margin-bottom: 4px;
@@ -44,7 +44,7 @@
 }
 .status[data-status="APPROVED"],
 .status[data-status="COMPLETED"] {
-  background: #dceee0;
+  background: #fff;
   color: #215030;
 }
 .status[data-status="SUBMITTED"],
@@ -81,7 +81,7 @@
 .actionCard {
   display: grid;
   gap: 9px;
-  background: #f3f8f3;
+  background: #fff;
   border-color: #c7ddc9;
 }
 .planColumns[data-review="true"] .actionCard {
@@ -199,4 +199,44 @@
   .planColumns[data-review="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+.embedded .planColumns,
+.embedded .planColumns[data-review="true"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+}
+.embedded .status {
+  background: white;
+  border: 1px solid currentColor;
+}
+.embedded .actionCard,
+.embedded .scope {
+  background: #fff;
+  border-color: #dce3ea;
+}
+.embedded .actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.embedded .evidenceList {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.embedded .evidenceList li {
+  border-bottom: 1px solid #dce3ea;
+  padding-block: 6px;
+}
+.embedded .evidenceList small {
+  display: block;
+  color: #506174;
+}
+.embedded .planColumns .actionCard {
+  background: white;
+  border-color: #dce3ea;
+}
+.embedded .actions {
+  align-items: center;
+}
+.embedded nav .actions > button:not(:last-child) {
+  order: 1;
 }

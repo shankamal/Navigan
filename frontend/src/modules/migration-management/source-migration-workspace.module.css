@@ -743,3 +743,40 @@
 .reference {
   overflow-wrap: anywhere;
 }
+.workspace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workspace .scopeTabs {
+  padding: 0 14px;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: white;
+  border-bottom: 1px solid #dce3ea;
+}
+.workspace .scopeTabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: white;
+  color: #506174;
+  border-radius: 0;
+  padding: 12px 0;
+}
+.workspace .scopeTabs button[aria-pressed="true"] {
+  background: #fff;
+  color: #2f6b2d;
+  border-bottom-color: currentColor;
+}
+.workspace [hidden] {
+  display: none !important;
+}
+.workspace :is(tr, label):has(input:checked) {
+  background: #fff;
+  box-shadow: inset 3px 0 #2f6b2d;
+}
+.workspace .notice {
+  background: #fff;
+  border-color: #dce3ea;
+  color: #2f6b2d;
+}

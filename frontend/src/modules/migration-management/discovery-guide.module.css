@@ -38,7 +38,7 @@
   border-radius: 9px;
 }
 .steps li:nth-child(2) > span {
-  background: #edf4ef;
+  background: #fff;
   color: #37755c;
 }
 .steps li:nth-child(3) > span {
@@ -58,7 +58,7 @@
   flex: none;
 }
 .steps li[data-state="done"] small {
-  background: #ecf6ed;
+  background: #fff;
   color: #235e31;
 }
 .steps li[data-state="active"] small,
@@ -224,7 +224,7 @@
 .severity button:hover,
 .severity button[aria-pressed="true"] {
   border-color: var(--forest);
-  background: #f5faf5;
+  background: #fff;
 }
 .track {
   background: #edf1f4;

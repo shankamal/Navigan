@@ -61,13 +61,13 @@ const workload = (name: string) => ({
   dependencyReferences: [{ kind: "ConfigMap", name: `${name}-config` }],
 });
 const migration = {
-  migrationId: "MIG-db",
-  customerId: "CUS-db",
-  customerName: "DB Schenker",
-  name: "DBS_Migration_Assessment",
+  migrationId: "MIG-fixture",
+  customerId: "CUS-fixture",
+  customerName: "Example Customer",
+  name: "Example_Migration_Assessment",
   version: 6,
   status: "ASSESSMENT_READY",
-  sourceConfiguration: { sourceClusterId: "SRC-db" },
+  sourceConfiguration: { sourceClusterId: "SRC-fixture" },
   targetConfiguration: {},
   migrationScope: { namespaces: ["payments"] },
   planningDraft: {},
@@ -120,7 +120,7 @@ beforeEach(() => {
   api.canEdit = true;
   api.canApprove = false;
   api.source.mockResolvedValue({
-    name: "navigan-migration-lab",
+    name: "example-source",
     distribution: "kubeadm",
   });
   api.targets.mockResolvedValue({ items: [], pagination: { totalPages: 1 } });
@@ -159,7 +159,7 @@ it.each([
     stale: true,
   },
 ])(
-  "opens the saved target directly for $role ($action, stale: $stale)",
+  "opens the saved target and follows role-specific navigation for $role ($action, stale: $stale)",
   async ({ role, review, action, stale }) => {
     api.canEdit = !review;
     api.canApprove = review;
@@ -170,9 +170,9 @@ it.each([
         }) as ReturnType<typeof runtime.runtimeConfig>,
     );
     const target = {
-      clusterId: "CLU-db",
-      clusterName: "dbs-sims-clus2",
-      environmentId: "ENV-db",
+      clusterId: "CLU-fixture",
+      clusterName: "example-destination",
+      environmentId: "ENV-fixture",
       environmentApprovedVersion: 1,
       customerId: migration.customerId,
       platform: "EKS",
@@ -204,7 +204,7 @@ it.each([
       ],
     });
     const plan = {
-      planId: "VAL-handoff",
+      planId: "VAL-fixture",
       migrationId: migration.migrationId,
       version: 2,
       status: action === "execute" ? "APPROVED" : "SUBMITTED",
@@ -239,6 +239,17 @@ it.each([
           resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
         },
       });
+      if (review) {
+        expect(
+          screen.getByRole("heading", { name: "Submitted workload scope" }),
+        ).toBeVisible();
+        expect(
+          screen.queryByRole("button", { name: "Save scope draft" }),
+        ).toBeNull();
+        fireEvent.click(
+          screen.getByRole("button", { name: "Review target & storage" }),
+        );
+      }
       const stage = screen.getByRole("region", { name: role });
       expect(
         within(stage).getByRole("heading", { name: migration.name }),
@@ -250,6 +261,18 @@ it.each([
       const resource = within(stage).getByText("payment-api");
       fireEvent.click(resource);
       expect(within(stage).getByText("Verify on the target.")).toBeVisible();
+      if (!review)
+        expect(
+          within(stage).getByRole("button", {
+            name: "Assess target compatibility",
+          }),
+        ).toBeEnabled();
+      expect(
+        within(stage).queryByRole("button", { name: "Approve admission plan" }),
+      ).toBeNull();
+      fireEvent.click(
+        within(stage).getByRole("button", { name: "Review admission plan" }),
+      );
       if (review) {
         expect(
           await within(stage).findByRole("button", {
@@ -278,14 +301,14 @@ it.each([
             }),
           ).toBeVisible();
         }
-        expect(
-          within(stage).getByRole("button", {
-            name: "Assess target compatibility",
-          }),
-        ).toBeEnabled();
       }
       if (stale) {
-        fireEvent.click(within(stage).getByText("Validation history (1)"));
+        fireEvent.click(
+          within(stage).getByRole("button", { name: "Validation history" }),
+        );
+        expect(
+          within(stage).getByText("Validation history (1)").parentElement,
+        ).toHaveAttribute("open");
         expect(
           within(stage).getByText(/belongs to an earlier migration version/),
         ).toBeVisible();
@@ -299,21 +322,35 @@ it.each([
         expect(
           within(stage).getByText(plan.planId, { exact: !stale }),
         ).toBeVisible();
+      if (stale)
+        fireEvent.click(
+          screen.getByRole("button", { name: "Back to admission" }),
+        );
+      fireEvent.click(screen.getByRole("button", { name: "Back to target" }));
       fireEvent.click(
         screen.getByRole("button", { name: "Back to migration scope" }),
       );
-      expect(
-        screen.getByRole("button", { name: "Save scope draft" }),
-      ).toBeDisabled();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Continue to files" }),
-      );
-      expect(
-        screen.getByRole("button", { name: "2. Check sources" }),
-      ).toHaveAttribute("aria-pressed", "true");
-      fireEvent.click(
-        screen.getByRole("button", { name: /Target & compatibility/ }),
-      );
+      if (review) {
+        expect(
+          screen.queryByRole("button", { name: "Save scope draft" }),
+        ).toBeNull();
+        fireEvent.click(
+          screen.getByRole("button", { name: "Review target & storage" }),
+        );
+      } else {
+        expect(
+          screen.getByRole("button", { name: "Save scope draft" }),
+        ).toBeDisabled();
+        fireEvent.click(
+          screen.getByRole("button", { name: "Match repository files" }),
+        );
+        expect(
+          screen.getByRole("button", { name: "Match repository" }),
+        ).toHaveAttribute("aria-pressed", "true");
+        fireEvent.click(
+          screen.getByRole("button", { name: /Target & compatibility/ }),
+        );
+      }
       expect(screen.getByRole("region", { name: role })).toBeVisible();
       expect(api.update).not.toHaveBeenCalled();
     } finally {
@@ -322,13 +359,13 @@ it.each([
     }
   },
 );
-it("uses the five-stage migration flow after source creation and never auto-selects all workloads in a namespace", async () => {
+it("keeps the six-stage migration workflow after source creation and never auto-selects all workloads in a namespace", async () => {
   open();
   const flow = screen.getByRole("list", { name: "Migration workflow" });
-  expect(within(flow).getAllByRole("listitem")).toHaveLength(5);
+  expect(within(flow).getAllByRole("listitem")).toHaveLength(6);
   expect(screen.queryByText("Migration Plan")).not.toBeInTheDocument();
   const save = screen.getByRole("button", {
-    name: "Save & continue to files",
+    name: "Save & match repository",
   });
   expect(save).toBeDisabled();
   fireEvent.click(
@@ -360,7 +397,7 @@ it("saves only the selected workload, its dependencies without asking for deploy
     }),
   ).not.toBeInTheDocument();
   fireEvent.click(
-    screen.getByRole("button", { name: "Save & continue to files" }),
+    screen.getByRole("button", { name: "Save & match repository" }),
   );
   await waitFor(() => expect(api.update).toHaveBeenCalled());
   const draft = api.update.mock.calls[0][1].planningDraft;
@@ -396,7 +433,7 @@ it("does not advance to target selection after a failed scope save", async () =>
     screen.getByRole("checkbox", { name: "Migrate payments/payment-api" }),
   );
   fireEvent.click(
-    screen.getByRole("button", { name: "Save & continue to files" }),
+    screen.getByRole("button", { name: "Save & match repository" }),
   );
   await screen.findByRole("alert");
   expect(
@@ -421,10 +458,10 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   api.targets.mockResolvedValue({
     items: [
       {
-        clusterId: "CLU-db",
-        customerId: "CUS-db",
-        clusterName: "dbs-target",
-        environmentId: "ENV-db",
+        clusterId: "CLU-fixture",
+        customerId: "CUS-fixture",
+        clusterName: "example-target",
+        environmentId: "ENV-fixture",
         environmentApprovedVersion: 8,
         status: "ACTIVE",
         platform: "EKS",
@@ -505,7 +542,7 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
     screen.getByText(/Persistent data migration is handled outside Navigan/),
   ).toBeVisible();
   fireEvent.click(
-    screen.getByRole("button", { name: "Save & continue to files" }),
+    screen.getByRole("button", { name: "Save & match repository" }),
   );
   fireEvent.click(
     await screen.findByRole("button", { name: "Continue to collection" }),
@@ -514,11 +551,11 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
     await screen.findByRole("button", { name: "Continue to target" }),
   );
   const target = await screen.findByLabelText("Target cluster *");
-  await screen.findByRole("option", { name: /dbs-target/ });
+  await screen.findByRole("option", { name: /example-target/ });
   expect(
     screen.queryByRole("option", { name: /other-target/ }),
   ).not.toBeInTheDocument();
-  fireEvent.change(target, { target: { value: "CLU-db" } });
+  fireEvent.change(target, { target: { value: "CLU-fixture" } });
   const mapping = screen.getByLabelText(
     "Target StorageClass for payments/data-payments",
   );
@@ -531,11 +568,11 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
     screen.getByRole("button", { name: "Assess target compatibility" }),
   );
   await screen.findByRole("heading", { name: /Pending evidence/ });
-  expect(api.update.mock.calls[1][1].target.clusterId).toBe("CLU-db");
+  expect(api.update.mock.calls[1][1].target.clusterId).toBe("CLU-fixture");
   expect(api.update.mock.calls[1][1]).not.toHaveProperty("planningDraft");
   expect(api.update).toHaveBeenNthCalledWith(
     3,
-    "MIG-db",
+    "MIG-fixture",
     expect.objectContaining({
       version: 8,
       planningDraft: expect.objectContaining({
@@ -557,7 +594,7 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   expect(api.update.mock.invocationCallOrder[2]).toBeLessThan(
     api.analyzeTarget.mock.invocationCallOrder[0],
   );
-  expect(api.analyzeTarget).toHaveBeenCalledWith("MIG-db");
+  expect(api.analyzeTarget).toHaveBeenCalledWith("MIG-fixture");
   fireEvent.click(
     screen.getByRole("button", {
       name: "Confirm storage mapping for payments/data-payments",
@@ -566,7 +603,7 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   await screen.findByText("Storage mapping reviewed");
   expect(api.update).toHaveBeenNthCalledWith(
     4,
-    "MIG-db",
+    "MIG-fixture",
     expect.objectContaining({
       version: 9,
       planningDraft: expect.objectContaining({
@@ -599,7 +636,7 @@ it("requires a saved scope before showing collection and preserves selections be
   fireEvent.click(
     screen.getByRole("checkbox", { name: "Migrate payments/payment-api" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "2. Check sources" }));
+  fireEvent.click(screen.getByRole("button", { name: "Match repository" }));
   expect(
     screen.getByRole("heading", {
       name: "Save your scope before collecting artifacts",
@@ -608,7 +645,9 @@ it("requires a saved scope before showing collection and preserves selections be
   expect(
     screen.queryByRole("button", { name: "Create workspace" }),
   ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "1. Choose scope" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Workloads & dependencies" }),
+  );
   expect(
     screen.getByRole("checkbox", { name: "Migrate payments/payment-api" }),
   ).toBeChecked();
@@ -685,12 +724,12 @@ it("guides files and images through one navigation toolbar and reuses an existin
     );
     fireEvent.click(screen.getByRole("button", { name: "Save scope draft" }));
     await screen.findByText(/Migration scope saved/);
-    fireEvent.click(screen.getByRole("button", { name: "2. Check sources" }));
+    fireEvent.click(screen.getByRole("button", { name: "Match repository" }));
     const navigation = screen.getByRole("navigation", {
       name: "Migration scope views",
     });
     expect(
-      within(navigation).getByRole("button", { name: "2. Check sources" }),
+      within(navigation).getByRole("button", { name: "Match repository" }),
     ).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(
       screen.getByRole("button", { name: "Continue to collection" }),
@@ -703,7 +742,7 @@ it("guides files and images through one navigation toolbar and reuses an existin
       screen.queryByRole("button", { name: "Save scope draft" }),
     ).not.toBeInTheDocument();
     expect(
-      within(navigation).getByRole("button", { name: "3. Collect & export" }),
+      within(navigation).getByRole("button", { name: "Files & images" }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(
       within(navigation).queryByRole("button", { name: /Review & export/ }),
