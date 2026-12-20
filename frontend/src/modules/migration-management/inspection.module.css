@@ -87,7 +87,9 @@
   width: 100%;
   height: 34px;
   min-height: 34px;
-  padding: 4px 8px 4px 32px;
+  padding: 4px 8px;
+  /* Keep the shell's form shorthand clear of the 16px leading icon. */
+  padding-inline-start: 36px !important;
   min-width: 0;
   text-overflow: ellipsis;
   background-color: white;

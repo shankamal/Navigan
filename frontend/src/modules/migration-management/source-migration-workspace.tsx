@@ -58,7 +58,7 @@ import {
   MigrationViews,
   ReviewScope,
   stageFor,
-  viewLabels,
+  viewTitle,
   type MigrationView,
 } from "./migration-views";
 import {
@@ -467,14 +467,21 @@ export function SourceMigrationWorkspace({
     !reviewerView &&
     scopeView === "artifacts" &&
     filesStage === 1;
+  const collecting =
+    step === 3 &&
+    !reviewerView &&
+    scopeView === "artifacts" &&
+    filesStage === 2 &&
+    scopeAlreadySaved;
   const inspecting =
     step === 3 && !reviewerView && scopeView === "dependencies";
+  const inspectionPage = matchingRepository || collecting || inspecting;
   return (
     <div
       className={styles.workspace}
-      data-inspection={matchingRepository || inspecting || undefined}
+      data-inspection={inspectionPage || undefined}
     >
-      {matchingRepository || inspecting ? (
+      {collecting ? null : matchingRepository || inspecting ? (
         <WorkspaceHeading>
           <header className={guide.heading}>
             <div>
@@ -511,7 +518,7 @@ export function SourceMigrationWorkspace({
                 : "Migration scope"
               : step === 5
                 ? "Review scope & readiness"
-                : viewLabels[view]
+                : viewTitle(view, reviewerView)
           }
           description={
             step === 3
@@ -557,7 +564,7 @@ export function SourceMigrationWorkspace({
         }
         select={selectStage}
       />
-      {step !== 4 && !reviewerView && !matchingRepository && !inspecting && (
+      {step !== 4 && !reviewerView && !inspectionPage && (
         <section className={styles.context} aria-label="Migration context">
           <div>
             <small>ASSESSMENT</small>
@@ -1005,7 +1012,7 @@ export function SourceMigrationWorkspace({
                     navigation={{
                       back: (
                         <button onClick={() => setFilesStage(1)}>
-                          <ArrowLeft size={16} /> Back to source checks
+                          <ArrowLeft size={16} /> Back to matches
                         </button>
                       ),
                       next: (

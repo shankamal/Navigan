@@ -1,3 +1,33 @@
+.matchHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.matchHeading h2 {
+  margin: 0;
+}
+.matchHeading button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--forest);
+  color: #fff;
+  font-weight: 600;
+}
+.matchHeading button:enabled:hover {
+  background: #245422;
+}
+.matchHeading button:disabled {
+  background: #526753;
+  color: #fff;
+  opacity: 1;
+}
 .filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.85fr);
@@ -15,12 +45,14 @@
 }
 .filters span svg {
   position: absolute;
-  top: 11px;
+  pointer-events: none;
+  top: 50%;
+  transform: translateY(-50%);
   left: 10px;
   color: var(--sub);
 }
 .filters label span input[type="search"] {
-  padding-left: 32px;
+  padding-inline-start: 36px !important;
 }
 table.matches th:first-child {
   width: 37%;

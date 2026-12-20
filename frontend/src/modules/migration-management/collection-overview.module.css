@@ -1,0 +1,141 @@
+.title,
+.links,
+.done,
+.pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.title,
+.links {
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+.title {
+  justify-content: space-between;
+}
+.title h2 {
+  margin: 0;
+}
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 16px 0 22px;
+}
+.filters label {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+}
+.filters select {
+  text-overflow: ellipsis;
+}
+table.summary {
+  min-width: 530px;
+  table-layout: auto;
+}
+.summary th:first-child {
+  width: 31%;
+}
+.summary th:last-child {
+  width: 23%;
+}
+.summary tbody tr {
+  height: 44px;
+}
+.summary tbody tr:last-child {
+  font-weight: 600;
+}
+.done,
+.pending {
+  font-weight: 600;
+}
+.done {
+  color: #27652c;
+}
+.pending[class] {
+  color: #805012;
+}
+.done svg,
+.pending svg {
+  flex: none;
+}
+.description {
+  color: var(--sub);
+}
+.links {
+  margin-top: 16px;
+}
+@container (max-width:510px) {
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.layout {
+  container-type: inline-size;
+}
+.layout .title h2 {
+  margin: 0 !important;
+}
+.layout .title {
+  margin: 0;
+}
+.layout .description {
+  font-size: 13px !important;
+}
+.layout .summary tbody tr th,
+.layout .summary tbody tr:last-child td {
+  font-weight: 600 !important;
+}
+.layout .title summary,
+.layout button.evidence {
+  background: none;
+  color: var(--forest);
+  padding-inline: 0;
+  border: none;
+  font-weight: 600;
+}
+.layout .title details,
+.layout .title summary {
+  margin: 0 !important;
+  padding-block: 0;
+}
+.layout .filters {
+  margin: 12px 0 18px;
+}
+@container (max-width: 550px) {
+  .layout table.summary {
+    min-width: 0;
+  }
+  .summary thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .layout .summary tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: auto;
+    border-block-start: 1px solid var(--line);
+    padding: 6px 0;
+  }
+  .layout .summary tbody tr :is(th, td) {
+    width: auto;
+    border: 0;
+    padding: 4px 2px;
+  }
+  .summary tbody th,
+  .summary tbody td:last-child {
+    grid-column: 1/-1;
+  }
+  .summary td[data-title]::before {
+    content: attr(data-title);
+    display: block;
+    color: var(--sub);
+    font-size: 12px;
+    font-weight: 400;
+  }
+}
