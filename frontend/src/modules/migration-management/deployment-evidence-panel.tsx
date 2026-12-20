@@ -13,7 +13,6 @@ import {
   Clock3,
   CheckCircle2,
   CircleMinus,
-  ChevronRight,
   Search,
   Info,
   AlertTriangle,
@@ -35,7 +34,8 @@ import {
   deploymentDiscovery,
   type DeploymentSourcesConfiguration,
 } from "./deployment-evidence-service";
-import { scopeKey } from "./source-migration-scope";
+import { RepositoryMatches, candidateKey } from "./repository-matches";
+import { scopeKey, type NamedSourceResource } from "./source-migration-scope";
 import { migrations } from "./service";
 import type { Migration, Assessment } from "./model";
 import styles from "./deployment-evidence-panel.module.css";
@@ -50,7 +50,9 @@ export function DeploymentEvidencePanel({
   findings = [],
   onManageConnections,
   diagnosticsContent,
-  collapseWorkloads = false,
+  scopeWorkloads,
+  editMatches = false,
+  allowEdit = true,
 }: {
   migration: Migration;
   selectedKeys?: Set<string>;
@@ -61,10 +63,12 @@ export function DeploymentEvidencePanel({
   findings?: Assessment["findings"];
   onManageConnections?: () => void;
   diagnosticsContent?: ReactNode;
-  collapseWorkloads?: boolean;
+  scopeWorkloads?: NamedSourceResource[];
+  editMatches?: boolean;
+  allowEdit?: boolean;
 }) {
   const { identity } = useAuth();
-  const canEdit = hasPermission(identity, "migration.edit");
+  const canEdit = allowEdit && hasPermission(identity, "migration.edit");
   const cache = useQueryClient();
   const sourceId = String(migration.sourceConfiguration.sourceClusterId ?? "");
   const [editing, setEditing] = useState(false);
@@ -93,7 +97,7 @@ export function DeploymentEvidencePanel({
   const [snapshots, setSnapshots] = useState<
     Record<string, { resource?: Record<string, unknown>; error?: string }>
   >({});
-  const [choices, setChoices] = useState<Record<string, number>>({});
+  const [choices, setChoices] = useState<Record<string, string>>({});
   const query = useQuery({
     queryKey: ["deployment-evidence", migration.migrationId, inventoryDigest],
     queryFn: ({ signal }) =>
@@ -110,7 +114,11 @@ export function DeploymentEvidencePanel({
   });
   const evidence = query.data;
   const matching =
-    !inventoryDigest || evidence?.inventoryDigest === inventoryDigest;
+    (!inventoryDigest || evidence?.inventoryDigest === inventoryDigest) &&
+    (!selectedKeys ||
+      ((!evidence?.sourceClusterId || evidence.sourceClusterId === sourceId) &&
+        (!evidence?.migrationId ||
+          evidence.migrationId === migration.migrationId)));
   const allWorkloads = matching ? (evidence?.workloads ?? []) : [];
   const inspected = allWorkloads.find(
     (w) =>
@@ -358,17 +366,55 @@ export function DeploymentEvidencePanel({
     evidence?.analysisCurrent,
     settings.data?.readyForDiscovery,
   ]);
+  const currentMatches =
+    !selectedKeys ||
+    (evidence?.analysisCurrent !== false &&
+      evidence?.configurationCurrent !== false);
+  const canConfirm = Boolean(
+    canEdit &&
+    !editing &&
+    !busy &&
+    settings.data &&
+    !settings.isError &&
+    !query.isError &&
+    matching &&
+    currentMatches,
+  );
+  function selection(w: (typeof workloads)[number]) {
+    const key = scopeKey(w.workload);
+    const picked = choices[key];
+    if (picked)
+      return w.candidates.findIndex((c) => candidateKey(c) === picked);
+    if (!selectedKeys) return w.candidates.length ? 0 : -1;
+    const confirmed = settings.data?.configuration.confirmations?.find(
+      (m) => scopeKey(m) === key,
+    );
+    if (confirmed)
+      return w.candidates.findIndex(
+        (c) => candidateKey(c) === candidateKey(confirmed),
+      );
+    return w.candidates.length === 1 ? 0 : -1;
+  }
+  function choose(key: string, value: string) {
+    setChoices((prev) => ({ ...prev, [key]: value }));
+  }
   async function confirmMappings(rows: typeof workloads) {
-    if (!settings.data || !evidence || busy) return;
+    if (
+      !settings.data ||
+      !evidence ||
+      !canConfirm ||
+      rows.some((w) => selection(w) < 0)
+    )
+      return;
     setBusy("confirm");
     setError("");
     try {
       const next = rows.map((w) => ({
         ...w.workload,
         namespace: w.workload.namespace ?? "",
-        repository: w.candidates[choices[scopeKey(w.workload)] ?? 0].repository,
-        commit: w.candidates[choices[scopeKey(w.workload)] ?? 0].commit,
-        filePath: w.candidates[choices[scopeKey(w.workload)] ?? 0].filePath,
+        repository: w.candidates[selection(w)].repository,
+        commit: w.candidates[selection(w)].commit,
+        filePath: w.candidates[selection(w)].filePath,
       }));
       const confirmations = [
         ...(settings.data.configuration.confirmations ?? []).filter(
@@ -467,7 +513,7 @@ export function DeploymentEvidencePanel({
           </h2>
         </div>
       )}
-      {selectedKeys && sourceAnalysisAction}
+
       {!selectedKeys && (
         <div className={styles.actions}>
           {!hideConnections && (
@@ -539,7 +585,11 @@ export function DeploymentEvidencePanel({
   );
   return (
     <section
-      className={`${styles.panel} ${hideConnections ? styles.workbench : ""} ${guided ? journey.workspace : ""}`}
+      className={
+        selectedKeys
+          ? undefined
+          : `${styles.panel} ${hideConnections ? styles.workbench : ""} ${guided ? journey.workspace : ""}`
+      }
       aria-label="Deployment sources and versions"
     >
       {guided && (
@@ -565,7 +615,7 @@ export function DeploymentEvidencePanel({
           ))}
         </nav>
       )}
-      {!hideConnections && actionBar}
+      {!hideConnections && !selectedKeys && actionBar}
       {query.isPending && <p role="status">Loading deployment evidence…</p>}
       {query.isError && (
         <p role="alert">
@@ -573,7 +623,7 @@ export function DeploymentEvidencePanel({
           <button onClick={() => void query.refetch()}>Retry evidence</button>
         </p>
       )}
-      {!selectedKeys && settings.isError && (
+      {settings.isError && (
         <p role="alert">
           Source connection settings could not be loaded.{" "}
           <button onClick={() => void settings.refetch()}>
@@ -896,148 +946,20 @@ export function DeploymentEvidencePanel({
                 </span>
               </div>
             )}
-          {selectedKeys && (
-            <details open={!collapseWorkloads || undefined}>
-              <summary>
-                Inspect selected workload evidence ({workloads.length})
-              </summary>
-              <div className={styles.scroll}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Workload</th>
-                      <th>Namespace</th>
-                      <th>Deployment evidence</th>
-                      <th>Registry</th>
-                      <th>Runtime</th>
-                      <th>
-                        <span className={styles.srOnly}>Inspect workload</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {workloads.map((w) => {
-                      const Icon =
-                        w.workload.kind === "StatefulSet"
-                          ? Database
-                          : ["Job", "CronJob"].includes(w.workload.kind)
-                            ? Clock3
-                            : Box;
-                      const available =
-                        w.containers.length > 0 &&
-                        w.containers.every(
-                          (c) => c.registryEvidence?.status === "AVAILABLE",
-                        );
-                      const observed = w.runtimeStatus === "OBSERVED";
-                      return (
-                        <tr
-                          key={scopeKey(w.workload)}
-                          className={
-                            inspectedKey === scopeKey(w.workload)
-                              ? styles.selectedRow
-                              : undefined
-                          }
-                        >
-                          <td>
-                            <button
-                              className={styles.workloadButton}
-                              aria-haspopup="dialog"
-                              aria-label={`Inspect ${w.workload.name} in ${w.workload.namespace || "cluster"}`}
-                              onClick={() =>
-                                setInspectedKey(scopeKey(w.workload))
-                              }
-                            >
-                              <Icon size={21} />
-                              <span>
-                                <strong>{w.workload.name}</strong>
-                                <small>{w.workload.kind}</small>
-                              </span>
-                            </button>
-                          </td>
-                          <td>{w.workload.namespace || "Cluster-scoped"}</td>
-                          <td>
-                            <span>
-                              {w.artifactFormat === "Unresolved"
-                                ? w.clusterSnapshot
-                                  ? "Cluster snapshot"
-                                  : "Not detected"
-                                : w.artifactFormat}
-                            </span>
-                            <small>
-                              {w.mappingStatus === "CONFIRMED"
-                                ? "User-confirmed source"
-                                : w.candidates.length
-                                  ? "Candidate · needs confirmation"
-                                  : "Repository not mapped"}
-                            </small>
-                          </td>
-                          <td>
-                            <span
-                              className={
-                                available
-                                  ? styles.successText
-                                  : styles.mutedText
-                              }
-                            >
-                              {available ? (
-                                <CheckCircle2 size={14} />
-                              ) : (
-                                <CircleMinus size={14} />
-                              )}{" "}
-                              {available ? "Available" : "Needs review"}
-                            </span>
-                            <small>
-                              {w.containers.length} container
-                              {w.containers.length === 1 ? "" : "s"}
-                            </small>
-                          </td>
-                          <td>
-                            <span
-                              className={
-                                observed ? styles.successText : styles.mutedText
-                              }
-                            >
-                              {observed ? (
-                                <CheckCircle2 size={14} />
-                              ) : (
-                                <CircleMinus size={14} />
-                              )}{" "}
-                              {observed
-                                ? "Observed"
-                                : w.runtimeStatus === "NO_RUNNING_EVIDENCE"
-                                  ? "No active Pod"
-                                  : w.runtimeStatus
-                                      .toLowerCase()
-                                      .replaceAll("_", " ")}
-                            </span>
-                          </td>
-                          <td>
-                            <button
-                              className={styles.inspectButton}
-                              aria-label={`View evidence for ${w.workload.name} in ${w.workload.namespace || "cluster"}`}
-                              onClick={() =>
-                                setInspectedKey(scopeKey(w.workload))
-                              }
-                            >
-                              <ChevronRight size={17} />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                {!workloads.length && (
-                  <p>
-                    {selectedKeys
-                      ? "Select workloads to review deployment evidence."
-                      : allWorkloads.length
-                        ? "No workloads match these filters."
-                        : "Complete source inventory discovery to see workload evidence."}
-                  </p>
-                )}
-              </div>
-            </details>
+          {selectedKeys && matching && (
+            <RepositoryMatches
+              rows={workloads}
+              scope={scopeWorkloads}
+              evidence={evidence}
+              configuration={settings.data?.configuration}
+              check={sourceAnalysisAction}
+              inspect={setInspectedKey}
+              choose={choose}
+              selection={selection}
+              confirm={(row) => void confirmMappings([row])}
+              canSave={canConfirm}
+              editable={editMatches}
+            />
           )}
           {inspected &&
             (() => {
@@ -1374,24 +1296,31 @@ export function DeploymentEvidencePanel({
                         <div>
                           <select
                             aria-label={`Source artifact for ${w.workload.name}`}
-                            value={choices[scopeKey(w.workload)] ?? 0}
+                            value={selection(w)}
+                            disabled={!canConfirm}
                             onChange={(e) =>
-                              setChoices((c) => ({
-                                ...c,
-                                [scopeKey(w.workload)]: Number(e.target.value),
-                              }))
+                              choose(
+                                scopeKey(w.workload),
+                                candidateKey(
+                                  w.candidates[Number(e.target.value)],
+                                ),
+                              )
                             }
                           >
+                            {selection(w) < 0 && (
+                              <option disabled value={-1}>
+                                Choose a file
+                              </option>
+                            )}
                             {w.candidates.map((c, i) => (
-                              <option key={i} value={i}>
-                                {c.repository}/{c.filePath}
+                              <option key={candidateKey(c)} value={i}>
+                                {c.repository}/{c.filePath} ·{" "}
+                                {c.commit.slice(0, 10)}
                               </option>
                             ))}
                           </select>
                           <button
-                            disabled={
-                              !canEdit || !!busy || editing || !settings.data
-                            }
+                            disabled={!canConfirm || selection(w) < 0}
                             onClick={() => void confirmMappings([w])}
                           >
                             Confirm source

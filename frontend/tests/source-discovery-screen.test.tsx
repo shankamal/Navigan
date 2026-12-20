@@ -631,7 +631,15 @@ it("CE-12 shows catalogue counts, reserves detailed evidence for assessment", as
   engineer("INVENTORY_READY");
   expect(await screen.findByText("Namespace catalogue ready")).toBeVisible();
   expect(screen.getByText("Storage claims")).toBeVisible();
-  expect(screen.getByRole("button", { name: "View resources" })).toBeDisabled();
+  expect(
+    screen.getByRole("heading", { name: "Discovery status" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("heading", { name: "Source discovery" }),
+  ).toBeVisible();
+  expect(screen.getByText("Namespace catalogue")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "View all namespaces" }));
+  expect(screen.getByRole("button", { name: "Inspect" })).toBeDisabled();
   const run = screen.getByRole("button", { name: "Run source assessment" });
   await waitFor(() => expect(run).toBeEnabled());
   fireEvent.click(run);
@@ -653,9 +661,8 @@ it("CE-13 combines resource search, namespace and kind across pages", async () =
     },
   });
   engineer("ASSESSMENT_READY");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "View resources" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Inventory" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
   fireEvent.click(screen.getByRole("button", { name: "Next resources" }));
   expect(screen.getByText("Page 2 of 2")).toBeVisible();
   fireEvent.change(screen.getByLabelText("Resource kind"), {
@@ -701,9 +708,7 @@ it("CE-15/16 filters source findings and keeps remediation within the selected s
     },
   });
   engineer("ASSESSMENT_READY");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Assessment (2)" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Findings" }));
   expect(screen.queryByText("Hidden target finding")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Blockers 1/ }));
   expect(screen.queryByText("Review platform storage")).toBeNull();
@@ -725,7 +730,7 @@ it("CE-15/16 filters source findings and keeps remediation within the selected s
 it("CE-17 opens a read-only summary and retains the existing scope link", async () => {
   engineer("ASSESSMENT_READY");
   await screen.findByText("Inventory & assessment complete");
-  fireEvent.click(screen.getByRole("button", { name: "Summary" }));
+  fireEvent.click(screen.getByText("Assessment summary"));
   expect(screen.getByText("Evidence for scope selection")).toBeVisible();
   expect(
     screen.getByRole("link", { name: "Continue to migration scope" }),
@@ -739,7 +744,7 @@ it("keeps stale inventory out of the guided scope handoff", async () => {
   });
   engineer("ASSESSMENT_READY");
   await screen.findByText("Authorised source");
-  expect(screen.getByRole("button", { name: "Summary" })).toBeDisabled();
+  expect(screen.queryByText("Assessment summary")).toBeNull();
   expect(
     screen.queryByRole("link", { name: "Continue to migration scope" }),
   ).toBeNull();
@@ -802,4 +807,48 @@ it("CE-11 preserves guarded recovery and never claims progress on a missing hear
     screen.getByRole("button", { name: "Restore source connection" }),
   ).toBeEnabled();
   expect(api.install).not.toHaveBeenCalled();
+});
+
+it("explores namespaces without double counting claims or attributing cluster objects to a namespace", async () => {
+  const item = inventory.resources[0];
+  api.inventory.mockResolvedValue({
+    inventory: {
+      ...inventory,
+      resourceCount: 4,
+      resources: [
+        item,
+        { ...item, kind: "PersistentVolumeClaim", name: "data" },
+        { ...item, kind: "Service", namespace: "kube-system", name: "svc" },
+        { ...item, kind: "StorageClass", namespace: null, name: "gp3" },
+      ],
+    },
+  });
+  engineer("ASSESSMENT_READY");
+  fireEvent.click(await screen.findByRole("button", { name: "Inventory" }));
+  expect(
+    screen.getByRole("heading", { name: "Explore source inventory" }),
+  ).toBeVisible();
+  expect(screen.getByLabelText("Inventory totals")).toHaveTextContent(
+    "2Namespaces1Workloads3Associated objects1Storage claims",
+  );
+  const table = within(
+    screen.getByRole("table", { name: "Namespace inventory" }),
+  );
+  expect(table.getByRole("row", { name: /payments/ })).toHaveTextContent(
+    "paymentsApplication111",
+  );
+  fireEvent.change(screen.getByLabelText("Namespace category"), {
+    target: { value: "Platform" },
+  });
+  expect(table.queryByText("payments")).toBeNull();
+  fireEvent.click(table.getByRole("button", { name: "Inspect" }));
+  expect(screen.getByText("Showing resources in kube-system.")).toBeVisible();
+  expect(screen.getByText("svc")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Review findings" }));
+  expect(screen.getByRole("button", { name: "Findings" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(api.discover).not.toHaveBeenCalled();
+  expect(api.assess).not.toHaveBeenCalled();
 });

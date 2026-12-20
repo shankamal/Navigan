@@ -2,6 +2,9 @@
 
 import Link from "next/link";
 import { HelpTip } from "@/shared/components/help-tip";
+import { WorkspaceHeading } from "@/shared/components/workspace-heading";
+import { WorkloadDependencies } from "./workload-dependencies";
+import guide from "./source-guide.module.css";
 import { PageHeading } from "@/shared/components/ui";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +12,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Boxes,
+  Workflow,
+  GitBranch,
+  Files,
+  Pencil,
   CheckCircle2,
   Info,
   LockKeyhole,
@@ -99,10 +106,11 @@ export function SourceMigrationWorkspace({
       ? migration.planningDraft
       : undefined
   ) as MigrationPlanningDraft | undefined;
-  const [scopeView, setScopeView] = useState<"selection" | "artifacts">(
-    "selection",
-  );
+  const [scopeView, setScopeView] = useState<
+    "selection" | "dependencies" | "artifacts"
+  >("selection");
   const [filesStage, setFilesStage] = useState(1);
+  const [editMatches, setEditMatches] = useState(false);
   const [selected, setSelected] = useState(() =>
     restoredWorkloadKeys(inventory.resources, saved),
   );
@@ -296,6 +304,7 @@ export function SourceMigrationWorkspace({
     }
   }
   function openSourceChecks() {
+    setEditMatches(false);
     setScopeView("artifacts");
     setFilesStage(1);
   }
@@ -453,36 +462,76 @@ export function SourceMigrationWorkspace({
     }
   }
 
+  const matchingRepository =
+    step === 3 &&
+    !reviewerView &&
+    scopeView === "artifacts" &&
+    filesStage === 1;
+  const inspecting =
+    step === 3 && !reviewerView && scopeView === "dependencies";
   return (
-    <div className={styles.workspace}>
-      <PageHeading
-        title={
-          step === 3
-            ? reviewerView
-              ? "Review submitted workloads"
-              : "Migration scope"
-            : step === 5
-              ? "Review scope & readiness"
-              : viewLabels[view]
-        }
-        description={
-          step === 3
-            ? reviewerView
-              ? "Check the saved selection and its dependencies."
-              : "Choose workloads, match repository files and collect the source package."
-            : step === 5
-              ? "Inspect the saved migration evidence."
-              : reviewerView
-                ? "Review the submitted evidence. Admission and staging require separate decisions."
-                : "Review the current evidence before continuing."
-        }
-        icon={<Boxes size={20} />}
-        action={
-          <Link href="/migrations" className="button button-secondary">
-            <ArrowLeft size={15} /> All migrations
-          </Link>
-        }
-      />
+    <div
+      className={styles.workspace}
+      data-inspection={matchingRepository || inspecting || undefined}
+    >
+      {matchingRepository || inspecting ? (
+        <WorkspaceHeading>
+          <header className={guide.heading}>
+            <div>
+              <h1>
+                {inspecting
+                  ? "Inspect workload dependencies"
+                  : "Match repository files to workloads"}
+              </h1>
+              <p>
+                {inspecting
+                  ? "Follow the references for a selected workload. Review shared resources before saving."
+                  : "Confirm the repository revision and dependency namespaces for the saved workload selection."}
+              </p>
+            </div>
+            <div className={guide.headingActions}>
+              <Link href="/migrations" className="button button-secondary">
+                <ArrowLeft size={15} /> All migrations
+              </Link>
+              <strong>
+                <Boxes size={15} aria-hidden />
+                {scope.workloads.length}{" "}
+                {scope.workloads.length === 1 ? "workload" : "workloads"}
+                {dirty ? " · Unsaved" : ""}
+              </strong>
+            </div>
+          </header>
+        </WorkspaceHeading>
+      ) : (
+        <PageHeading
+          title={
+            step === 3
+              ? reviewerView
+                ? "Review submitted workloads"
+                : "Migration scope"
+              : step === 5
+                ? "Review scope & readiness"
+                : viewLabels[view]
+          }
+          description={
+            step === 3
+              ? reviewerView
+                ? "Check the saved selection and its dependencies."
+                : "Choose workloads, match repository files and collect the source package."
+              : step === 5
+                ? "Inspect the saved migration evidence."
+                : reviewerView
+                  ? "Review the submitted evidence. Admission and staging require separate decisions."
+                  : "Review the current evidence before continuing."
+          }
+          icon={<Boxes size={20} />}
+          action={
+            <Link href="/migrations" className="button button-secondary">
+              <ArrowLeft size={15} /> All migrations
+            </Link>
+          }
+        />
+      )}
       <MigrationNavigation
         active={active}
         name={migration.name}
@@ -508,7 +557,7 @@ export function SourceMigrationWorkspace({
         }
         select={selectStage}
       />
-      {step !== 4 && !reviewerView && (
+      {step !== 4 && !reviewerView && !matchingRepository && !inspecting && (
         <section className={styles.context} aria-label="Migration context">
           <div>
             <small>ASSESSMENT</small>
@@ -624,13 +673,23 @@ export function SourceMigrationWorkspace({
               aria-pressed={scopeView === "selection"}
               onClick={() => setScopeView("selection")}
             >
+              <Boxes size={15} aria-hidden />
               Workloads &amp; dependencies
+            </button>
+            <button
+              aria-pressed={inspecting}
+              disabled={!scope.workloads.length}
+              title="Select workloads to inspect their references"
+              onClick={() => setScopeView("dependencies")}
+            >
+              <Workflow size={15} aria-hidden />
+              Dependencies
             </button>
             <button
               aria-pressed={scopeView === "artifacts" && filesStage === 1}
               onClick={openSourceChecks}
             >
-              Match repository
+              <GitBranch size={15} aria-hidden /> Match repository
             </button>
             <button
               aria-pressed={scopeView === "artifacts" && filesStage === 2}
@@ -639,9 +698,17 @@ export function SourceMigrationWorkspace({
                 setFilesStage(2);
               }}
             >
+              <Files size={15} aria-hidden />
               Files &amp; images
             </button>
           </nav>
+          {inspecting && (
+            <WorkloadDependencies
+              scope={scope}
+              resources={inventory.resources}
+              back={() => setScopeView("selection")}
+            />
+          )}
           <div hidden={scopeView !== "selection"}>
             <section className={styles.panel}>
               <div className={styles.sectionHeading}>
@@ -861,6 +928,13 @@ export function SourceMigrationWorkspace({
                     </HelpTip>
                   </h2>
                 </div>
+                <button
+                  className={styles.secondary}
+                  onClick={() => setScopeView("dependencies")}
+                >
+                  <Workflow size={15} aria-hidden />
+                  Dependency map
+                </button>
                 <span className={styles.badge}>
                   {scope.dependencies.length} resources
                 </span>
@@ -901,7 +975,9 @@ export function SourceMigrationWorkspace({
                     migration={migration}
                     selectedKeys={selected}
                     inventoryDigest={inventory.inventoryDigest}
-                    collapseWorkloads
+                    scopeWorkloads={scope.workloads}
+                    allowEdit={canEdit}
+                    editMatches={editMatches}
                   />
                 </div>
                 <div hidden={filesStage === 1}>
@@ -942,53 +1018,55 @@ export function SourceMigrationWorkspace({
                 </div>
               </div>
             ))}
-          {(scopeView === "selection" || !savedScope || dirty) && (
-            <MigrationActions
-              back={
-                <Link href={`/migrations/${migration.migrationId}/discovery`}>
-                  <ArrowLeft size={16} /> Source assessment
-                </Link>
-              }
-            >
-              <span>
-                {scope.workloads.length} workloads selected ·{" "}
-                {dirty
-                  ? "Unsaved changes"
-                  : savedScope
-                    ? "Scope saved"
-                    : "Save scope to continue"}
-              </span>
-              <button
-                className={styles.secondary}
-                disabled={
-                  busy ||
-                  !canEdit ||
-                  !scope.workloads.length ||
-                  scopeAlreadySaved
+          {!inspecting &&
+            (scopeView === "selection" || !savedScope || dirty) && (
+              <MigrationActions
+                back={
+                  <Link href={`/migrations/${migration.migrationId}/discovery`}>
+                    <ArrowLeft size={16} /> Source assessment
+                  </Link>
                 }
-                onClick={() => void saveScope()}
               >
-                <Save size={16} />
-                Save scope draft
-              </button>
+                <span>
+                  {scope.workloads.length} workloads selected ·{" "}
+                  {dirty
+                    ? "Unsaved changes"
+                    : savedScope
+                      ? "Scope saved"
+                      : "Save scope to continue"}
+                </span>
+                <button
+                  className={styles.secondary}
+                  disabled={
+                    busy ||
+                    !canEdit ||
+                    !scope.workloads.length ||
+                    scopeAlreadySaved
+                  }
+                  onClick={() => void saveScope()}
+                >
+                  <Save size={16} />
+                  Save scope draft
+                </button>
 
-              <button
-                className={flow.primary}
-                disabled={
-                  busy ||
-                  (!scopeAlreadySaved && (!canEdit || !scope.workloads.length))
-                }
-                onClick={() => void saveScope(true)}
-              >
-                {busy
-                  ? "Saving…"
-                  : scopeAlreadySaved
-                    ? "Match repository files"
-                    : "Save & match repository"}
-                <ArrowRight size={16} />
-              </button>
-            </MigrationActions>
-          )}
+                <button
+                  className={flow.primary}
+                  disabled={
+                    busy ||
+                    (!scopeAlreadySaved &&
+                      (!canEdit || !scope.workloads.length))
+                  }
+                  onClick={() => void saveScope(true)}
+                >
+                  {busy
+                    ? "Saving…"
+                    : scopeAlreadySaved
+                      ? "Match repository files"
+                      : "Save & match repository"}
+                  <ArrowRight size={16} />
+                </button>
+              </MigrationActions>
+            )}
           {scopeView === "artifacts" &&
             savedScope &&
             !dirty &&
@@ -999,8 +1077,18 @@ export function SourceMigrationWorkspace({
                     <ArrowLeft size={16} /> Back to scope
                   </button>
                 }
-                status="Review deployment matches and image availability before collection."
+                status="Recheck matches if the revision changes."
               >
+                {canEdit && (
+                  <button
+                    type="button"
+                    aria-pressed={editMatches}
+                    onClick={() => setEditMatches(!editMatches)}
+                  >
+                    <Pencil size={15} aria-hidden />
+                    {editMatches ? "Done editing" : "Edit matches"}
+                  </button>
+                )}
                 <button
                   className={flow.primary}
                   onClick={() => setFilesStage(2)}

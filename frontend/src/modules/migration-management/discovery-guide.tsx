@@ -2,23 +2,19 @@
 
 import { useState, type ReactNode } from "react";
 import {
-  Activity,
-  Boxes,
   Check,
   CheckCircle2,
-  ClipboardCheck,
-  Eye,
-  FolderSearch,
-  ListChecks,
   LoaderCircle,
-  Network,
   TriangleAlert,
+  Radar,
+  FolderOpen,
+  Activity,
 } from "lucide-react";
 import { WorkspaceHeading } from "@/shared/components/workspace-heading";
 import { chartColors } from "@/shared/components/chart-palette";
 import { MigrationNavigation } from "./migration-navigation";
 import type { Assessment, SourceClusterRegistration } from "./model";
-import { PlatformIcon } from "./platform-icon";
+
 import guide from "./source-guide.module.css";
 import css from "./discovery-guide.module.css";
 
@@ -74,8 +70,12 @@ type Props = {
   source?: SourceClusterRegistration;
   fresh: boolean;
   headingAction: ReactNode;
+  sourceAccess: ReactNode;
+  access: string;
+  canAssess: boolean;
+  rows: { name: string; category: string; workloads: number; claims: number }[];
   notices: ReactNode;
-  actions: ReactNode;
+  actions: (inventoryView: boolean, back: () => void) => ReactNode;
   status: string;
   running: boolean;
   waiting: boolean;
@@ -94,43 +94,22 @@ type Props = {
   children: ReactNode;
 };
 
-const steps = [
-  [
-    FolderSearch,
-    "Namespace catalogue",
-    "List namespaces and count workloads, services and storage claims.",
-  ],
-  [
-    Boxes,
-    "Detailed source inventory",
-    "Collect resource definitions and identify shared dependencies.",
-  ],
-  [
-    ListChecks,
-    "Source assessment",
-    "Group findings by severity and review recommended actions.",
-  ],
-] as const;
-
 export function DiscoveryGuide(p: Props) {
   const { source, ready, running, waiting, timedOut, recovering } = p;
-  const [choice, setChoice] = useState<
-    "overview" | "results" | "summary" | null
-  >(null);
+  const [choice, setChoice] = useState<"overview" | "results" | null>(null);
   const hasData = p.catalogue !== undefined || p.inventory !== undefined;
   const pending = running && !timedOut && !waiting && !recovering;
   const assessing = p.status === "ASSESSING";
   const canAssess = p.status === "INVENTORY_READY" && p.catalogue !== undefined;
-  function selectedView() {
-    if (choice === "summary" && ready) return "summary";
-    if (choice === "overview") return "overview";
-    if (choice === "results" && p.view === "assessment" && p.hasAssessment)
-      return "assessment";
-    if (hasData && (choice === "results" || (!running && (canAssess || ready))))
-      return "inventory";
-    return "overview";
+  const view =
+    choice === "results" &&
+    (p.view === "assessment" ? p.hasAssessment : hasData)
+      ? p.view
+      : "overview";
+  function inspect(next: "inventory" | "assessment") {
+    p.selectView(next);
+    setChoice("results");
   }
-  const view = selectedView();
   function phaseText() {
     if (ready)
       return [
@@ -193,51 +172,63 @@ export function DiscoveryGuide(p: Props) {
   const blockerCount = p.findings.filter(
     (f) => f.severity === "BLOCKER",
   ).length;
-  const showOverview = view === "overview" || view === "summary";
   const tabs = [
-    ["overview", "Discovery", true],
+    ["overview", "Discovery & assessment", true],
     ["inventory", "Inventory", hasData],
-    [
-      "assessment",
-      p.hasAssessment ? "Assessment (" + p.findings.length + ")" : "Assessment",
-      p.hasAssessment,
-    ],
-    ["summary", "Summary", ready],
+    ["assessment", "Findings", p.hasAssessment],
   ] as const;
-  const banner = (
-    <div
-      role="status"
-      className={
-        pending || recovering
-          ? guide.note
-          : positive
-            ? guide.success
-            : guide.warning
-      }
-    >
-      <Icon
-        className={pending || recovering ? css.spinner : undefined}
-        size={20}
-        aria-hidden="true"
-      />
-      <div>
-        <strong>{title}</strong>
-        <p>{hint}</p>
-      </div>
-    </div>
-  );
+  const catalogueReady = p.catalogue !== undefined;
+  const activeStep = assessing || canAssess ? 1 : 0;
+  const steps = [
+    [
+      "Discover source inventory",
+      catalogueReady
+        ? "The connector returned the namespace catalogue for " +
+          (source?.name ?? "this source") +
+          "."
+        : "Collect namespace, workload and storage counts from the source cluster.",
+      catalogueReady || ready,
+      p.canDiscover,
+    ],
+    [
+      "Run source assessment",
+      "Collect detailed Kubernetes resources, dependencies and assessment findings.",
+      ready,
+      p.canAssess && catalogueReady,
+    ],
+    [
+      "Review the assessment",
+      "Open Inventory or Findings to inspect the results before selecting workloads.",
+      false,
+      ready,
+    ],
+  ] as const;
   return (
     <div className={guide.guide} data-source-discovery>
       <WorkspaceHeading>
         <header className={guide.heading}>
           <div>
-            <h1>Discovery &amp; assessment</h1>
+            <h1>
+              {view === "inventory"
+                ? "Explore source inventory"
+                : "Discovery & assessment"}
+            </h1>
             <p>
-              Inspect the source cluster and review findings before choosing
-              migration scope.
+              {"inventory" === view
+                ? "Browse application namespaces and inspect resources before choosing what to migrate."
+                : "Review the catalogue and run the detailed source assessment here. Progress updates in place."}
             </p>
           </div>
-          {p.headingAction}
+          <div className={css.headerStatus}>
+            {p.headingAction}
+            <span role="status" title={hint} data-positive={positive}>
+              <Icon
+                size={16}
+                className={pending || recovering ? css.spinner : undefined}
+              />
+              {title}
+            </span>
+          </div>
         </header>
       </WorkspaceHeading>
       <MigrationNavigation
@@ -254,29 +245,123 @@ export function DiscoveryGuide(p: Props) {
               type="button"
               disabled={!enabled}
               aria-current={view === key ? "page" : undefined}
-              onClick={() => {
-                if (key === "inventory" || key === "assessment") {
-                  p.selectView(key);
-                  setChoice("results");
-                } else setChoice(key);
-              }}
+              onClick={() =>
+                key === "overview" ? setChoice("overview") : inspect(key)
+              }
             >
+              {key === "overview" ? (
+                <Radar size={15} aria-hidden />
+              ) : key === "inventory" ? (
+                <FolderOpen size={15} aria-hidden />
+              ) : (
+                <Activity size={15} aria-hidden />
+              )}
               {label}
             </button>
           ))}
         </nav>
         {p.notices}
-        {showOverview ? (
+        {view === "overview" ? (
           <div className={guide.content}>
-            <section
-              className={guide.panel}
-              aria-label={
-                view === "summary" ? "Discovery summary" : "Discovery progress"
-              }
-            >
-              {banner}
-              {view === "summary" ? (
+            <section className={guide.panel} aria-label="Discovery progress">
+              <div className={guide.sectionTitle}>
+                <h2>
+                  <Radar size={18} aria-hidden />
+                  Source discovery
+                </h2>
+                {p.sourceAccess}
+              </div>
+              {(!positive || pending || recovering) && (
+                <p role="status">{hint}</p>
+              )}
+              <ol className={css.steps}>
+                {steps.map(([label, description, complete, actionable], i) => {
+                  const inProgress = !complete && pending && i === activeStep;
+                  const active = !complete && (inProgress || actionable);
+                  return (
+                    <li
+                      key={label}
+                      data-state={
+                        complete ? "done" : active ? "active" : "pending"
+                      }
+                    >
+                      <span aria-hidden="true">
+                        {complete ? <Check size={14} /> : i + 1}
+                      </span>
+                      <div>
+                        <strong>{label}</strong>
+                        <p>{description}</p>
+                      </div>
+                      <small>
+                        {complete
+                          ? "Complete"
+                          : inProgress
+                            ? "In progress"
+                            : actionable
+                              ? i === 2
+                                ? "Ready for review"
+                                : "Ready to run"
+                              : "Pending"}
+                      </small>
+                    </li>
+                  );
+                })}
+              </ol>
+              <div className={guide.sectionTitle}>
+                <h3 className={guide.withIcon}>
+                  <FolderOpen size={16} aria-hidden />
+                  Namespace catalogue
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => inspect("inventory")}
+                  disabled={!hasData}
+                >
+                  View all namespaces
+                </button>
+              </div>
+              {catalogueReady && p.rows.length ? (
                 <>
+                  <div className={guide.tableWrap}>
+                    <table className={guide.table}>
+                      <thead>
+                        <tr>
+                          <th>Namespace</th>
+                          <th>Category</th>
+                          <th>Workloads</th>
+                          <th>Storage claims</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {p.rows.slice(0, 5).map((row) => (
+                          <tr key={row.name}>
+                            <th scope="row">{row.name}</th>
+                            <td>{row.category}</td>
+                            <td>{row.workloads}</td>
+                            <td>{row.claims}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className={css.caption}>
+                    Showing {Math.min(5, p.rows.length)} of {p.rows.length}{" "}
+                    namespaces.{" "}
+                    {p.inventory === undefined
+                      ? "Detailed inventory follows the assessment."
+                      : "Open Inventory for resource details."}
+                  </p>
+                </>
+              ) : (
+                <p>
+                  {catalogueReady
+                    ? "No namespaces were returned."
+                    : "Namespace counts will appear after discovery."}
+                </p>
+              )}
+              {ready && (
+                <details className={css.summary}>
+                  <summary>Assessment summary</summary>
                   <h3>Evidence for scope selection</h3>
                   <dl className={guide.checks}>
                     {[
@@ -285,6 +370,7 @@ export function DiscoveryGuide(p: Props) {
                       ["Resources collected", p.inventory],
                       ["Finding observations", p.findings.length],
                       ["Issue groups", p.groups],
+                      ["Blockers", blockerCount],
                     ].map(([label, count]) => (
                       <div key={label}>
                         <dt>{label}</dt>
@@ -292,90 +378,60 @@ export function DiscoveryGuide(p: Props) {
                       </div>
                     ))}
                   </dl>
-                  <div className={blockerCount ? guide.warning : guide.note}>
-                    <ClipboardCheck size={19} />
-                    <div>
-                      <strong>
-                        {blockerCount
-                          ? blockerCount === 1
-                            ? "1 blocker observation to review"
-                            : blockerCount + " blocker observations to review"
-                          : "Next step • Migration scope"}
-                      </strong>
-                      <p>
-                        Confirm workload ownership and shared dependencies.
-                        Target compatibility is checked separately.
-                      </p>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <h3>Discovery steps</h3>
-                  <ol className={css.steps}>
-                    {steps.map(([Step, label, description], i) => {
-                      const complete = [
-                        p.catalogue !== undefined,
-                        p.inventory !== undefined,
-                        ready,
-                      ][i];
-                      const active =
-                        !complete &&
-                        pending &&
-                        i ===
-                          (assessing ? (p.inventory === undefined ? 1 : 2) : 0);
-                      return (
-                        <li
-                          key={label}
-                          data-state={
-                            complete ? "done" : active ? "active" : "pending"
-                          }
-                        >
-                          <span>
-                            <Step size={19} />
-                          </span>
-                          <div>
-                            <strong>{label}</strong>
-                            <p>{description}</p>
-                          </div>
-                          <small>
-                            {complete ? (
-                              <Check size={14} />
-                            ) : active ? (
-                              <Activity size={14} />
-                            ) : null}
-                            {complete
-                              ? "Complete"
-                              : active
-                                ? "In progress"
-                                : "Pending"}
-                          </small>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </>
+                </details>
               )}
             </section>
-            <div className={guide.side}>
-              <section className={guide.panel} aria-label="Source details">
+            <aside className={guide.side}>
+              <section className={guide.panel}>
                 <h2>
-                  <Network size={18} />
-                  Source details
+                  <Activity size={18} aria-hidden />
+                  Discovery status
                 </h2>
-                {source ? (
-                  <>
-                    <div className={css.cluster}>
-                      <PlatformIcon
-                        platform={
-                          source.distribution?.includes("kubeadm")
-                            ? "KUBERNETES"
-                            : source.distribution || "OTHER"
-                        }
-                        size="summary"
-                      />
-                      <strong>{source.name}</strong>
-                    </div>
+                <dl className={guide.facts}>
+                  <div>
+                    <dt>Source</dt>
+                    <dd>{source?.name ?? "Unavailable"}</dd>
+                  </div>
+                  <div>
+                    <dt>Heartbeat</dt>
+                    <dd className={p.fresh ? css.verified : undefined}>
+                      {p.fresh ? "Current" : "Unverified"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Access</dt>
+                    <dd
+                      className={
+                        p.access === "Verified" ? css.verified : undefined
+                      }
+                    >
+                      {p.access}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Catalogue</dt>
+                    <dd className={catalogueReady ? css.verified : undefined}>
+                      {catalogueReady ? "Received" : "Pending"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Assessment</dt>
+                    <dd>
+                      {ready
+                        ? "Complete"
+                        : pending && assessing
+                          ? "Assessing"
+                          : p.canAssess && catalogueReady
+                            ? "Ready to run"
+                            : p.hasAssessment
+                              ? "Review evidence"
+                              : "Pending"}
+                    </dd>
+                  </div>
+                </dl>
+                {source && (
+                  <details>
+                    <summary>Source details</summary>
                     <dl className={guide.facts}>
                       <div>
                         <dt>Distribution</dt>
@@ -401,37 +457,30 @@ export function DiscoveryGuide(p: Props) {
                           }[source.deliveryMethod] ?? "Not reported"}
                         </dd>
                       </div>
-                      <div>
-                        <dt>Heartbeat</dt>
-                        <dd className={p.fresh ? css.verified : undefined}>
-                          {p.fresh ? "Verified" : "Awaiting verification"}
-                        </dd>
-                      </div>
                     </dl>
-                  </>
-                ) : (
-                  <p>Source details unavailable.</p>
+                  </details>
                 )}
               </section>
-              <div className={guide.hint}>
-                <Eye size={18} />
-                <div>
-                  <strong>Read-only discovery</strong>
-                  <p>
-                    Only sanitized metadata is collected. Credentials, secret
-                    values and application data stay at the source.
-                  </p>
-                </div>
+              <div className={guide.tip}>
+                <strong>
+                  {ready ? "Review the assessment" : "While discovery runs"}
+                </strong>
+                <p>
+                  {ready
+                    ? hint
+                    : "Progress refreshes automatically. If a check fails or times out, use Retry status check to refresh the result."}
+                </p>
               </div>
-            </div>
+            </aside>
           </div>
         ) : (
           <section className={css.results} aria-label="Discovery results">
-            {(!ready || view === "inventory") && banner}
             {p.children}
           </section>
         )}
-        <div className={css.controls}>{p.actions}</div>
+        <div className={css.controls}>
+          {p.actions(view === "inventory", () => setChoice("overview"))}
+        </div>
       </div>
     </div>
   );

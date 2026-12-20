@@ -277,6 +277,7 @@ export type SourceCatalogueResponse = z.infer<
 >;
 
 export interface CreateMigrationInput {
+  description?: string;
   customerId: string;
   name: string;
   source: {
@@ -331,6 +332,7 @@ export interface UpdateSourceClusterDeliveryInput {
 }
 
 export interface UpdateMigrationInput {
+  description?: string;
   version: number;
   name?: string;
   planningDraft?: MigrationPlanningDraft;

@@ -1,0 +1,136 @@
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.85fr);
+  gap: 14px;
+  margin: 12px 0 18px;
+}
+.filters label {
+  min-width: 0;
+  font-weight: 600;
+  font-size: 13px;
+}
+.filters span {
+  position: relative;
+  display: block;
+}
+.filters span svg {
+  position: absolute;
+  top: 11px;
+  left: 10px;
+  color: var(--sub);
+}
+.filters label span input[type="search"] {
+  padding-left: 32px;
+}
+table.matches th:first-child {
+  width: 37%;
+}
+table.matches th:last-child {
+  width: 24%;
+}
+table.matches td select {
+  font-size: 12px !important;
+  min-width: 0;
+  text-overflow: ellipsis;
+  opacity: 1;
+  background: white;
+  border-color: #cbd6e2;
+  color: var(--ink);
+}
+table.matches td select:disabled {
+  background: white;
+  opacity: 1;
+}
+.matches button.inspect {
+  padding: 0;
+  min-height: 26px;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.matches button.inspect:hover {
+  color: var(--forest);
+  text-decoration: underline;
+}
+.confirmed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #27652c;
+}
+.links {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+}
+.detail {
+  padding: 12px 0;
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.detail code {
+  white-space: normal;
+}
+@container (max-width:680px) {
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  table.matches {
+    min-width: 0;
+  }
+  table.matches thead {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+  }
+  table.matches tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    border-top: 1px solid var(--line);
+    padding: 6px 0;
+  }
+  table.matches tbody tr :is(th, td) {
+    width: auto;
+    border: 0;
+    padding: 5px;
+  }
+  table.matches td:nth-child(2) {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+}
+.filters label :is(input[type="search"], select) {
+  height: 34px;
+  min-height: 34px;
+  padding-block: 4px;
+}
+/* Keep the scope workspace's global table and control rules out of the match picker. */
+table.matches tbody tr :is(th, td) {
+  padding: 3px 8px !important;
+  position: static;
+}
+table.matches tbody tr td select {
+  height: 31px !important;
+  min-height: 31px !important;
+  padding: 3px 7px !important;
+  margin: 0 !important;
+}
+@container (max-width:680px) {
+  table.matches tbody tr td select {
+    height: 42px !important;
+  }
+}
