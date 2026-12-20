@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { WorkspaceHeading } from "@/shared/components/workspace-heading";
 import { chartColors } from "@/shared/components/chart-palette";
-import { migrationWorkflowSteps } from "./migration-workflow";
+import { MigrationNavigation } from "./migration-navigation";
 import type { Assessment, SourceClusterRegistration } from "./model";
 import { PlatformIcon } from "./platform-icon";
 import guide from "./source-guide.module.css";
@@ -240,28 +240,12 @@ export function DiscoveryGuide(p: Props) {
           {p.headingAction}
         </header>
       </WorkspaceHeading>
-      <aside
-        className={`${guide.rail} ${css.workspaceRail}`}
-        aria-label="Migration workspace"
-      >
-        <small>Migration workspace</small>
-        <strong>{p.name}</strong>
-        <p>{p.customer}</p>
-        <ol aria-label="Migration workflow">
-          {migrationWorkflowSteps.map((label, i) => (
-            <li key={label} aria-current={i === 1 ? "step" : undefined}>
-              <span className={i === 0 && p.fresh ? css.done : undefined}>
-                {i === 0 && p.fresh ? (
-                  <Check size={15} aria-label="Verified" />
-                ) : (
-                  i + 1
-                )}
-              </span>
-              {label}
-            </li>
-          ))}
-        </ol>
-      </aside>
+      <MigrationNavigation
+        name={p.name}
+        customer={p.customer}
+        active={2}
+        completed={p.fresh ? [1] : []}
+      />
       <div className={guide.body}>
         <nav className={guide.tabs} aria-label="Discovery and assessment views">
           {tabs.map(([key, label, enabled]) => (

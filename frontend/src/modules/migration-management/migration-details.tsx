@@ -15,6 +15,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { useClusters } from "@/modules/cluster-management/hooks/queries";
 import { normalizeApiError } from "@/shared/api/client";
+import { MigrationNavigation, ViewTabs } from "./migration-navigation";
+import { Facts } from "./migration-views";
+import reviewStyles from "./migration-navigation.module.css";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
 import { PageHeading } from "@/shared/components/ui";
@@ -484,6 +487,12 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
     URL.revokeObjectURL(url);
   }
 
+  const reviewing =
+    !canEditAssessment &&
+    (hasPermission(identity, "migration.review") ||
+      hasPermission(identity, "migration.approve"));
+  const [reportOnly, setReportOnly] = useState(false);
+  const decision = reviewing && canDecide && !reportOnly;
   const approvalControls = (
     <>
       {canSubmit && (
@@ -589,6 +598,25 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
         }
       />
 
+      {reviewing && migration && (
+        <MigrationNavigation
+          name={migration.name}
+          active={1}
+          labels={["Feasibility review"]}
+          customer={String(migration.customerName ?? migration.customerId)}
+        />
+      )}
+      {reviewing && assessment && (
+        <ViewTabs<"report" | "decision">
+          label="Feasibility review"
+          items={[
+            ["report", "Feasibility report"],
+            ["decision", "Review decision", !canDecide],
+          ]}
+          active={decision ? "decision" : "report"}
+          onChange={(key) => setReportOnly(key === "report")}
+        />
+      )}
       {migrationQuery.isPending && <div className="panel">Loading…</div>}
       {migrationQuery.isError && (
         <div className="panel" role="alert">
@@ -1217,7 +1245,47 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
         </>
       )}
 
-      {assessment && (
+      {assessment && decision && (
+        <section className={reviewStyles.section}>
+          <h2>Decide on the assessment</h2>
+          <Facts
+            entries={[
+              ["Compatibility score", assessment.compatibilityScore + " / 100"],
+              ["Assessed resources", assessment.inventorySummary.resourceCount],
+              ["Blocking findings", criticalFindingCount],
+            ]}
+          />
+          <table className={reviewStyles.table}>
+            <thead>
+              <tr>
+                <th>Classification</th>
+                <th>Resources</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(assessment.inventorySummary.classification).map(
+                ([label, value]) => (
+                  <tr key={label}>
+                    <td>{label.replaceAll("_", " ")}</td>
+                    <td>{value}</td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+          <p>
+            Approve controlled planning or return the assessment for correction.
+            This decision does not authorize a dry-run or deployment.
+          </p>
+          <button
+            className="button button-secondary"
+            onClick={() => setReportOnly(true)}
+          >
+            Inspect findings and remediation
+          </button>
+        </section>
+      )}
+      {assessment && !decision && (
         <AssessmentReportCard
           report={assessment}
           inventory={sourceInventory}
@@ -1251,7 +1319,16 @@ export function MigrationDetails({ migrationId }: { migrationId: string }) {
             )}
             {hasGovernanceAction && (
               <div className={styles.reportDecisionActions}>
-                {approvalControls}
+                {reviewing && canDecide && reportOnly ? (
+                  <button
+                    className="button button-primary"
+                    onClick={() => setReportOnly(false)}
+                  >
+                    Review decision
+                  </button>
+                ) : (
+                  approvalControls
+                )}
               </div>
             )}
             {action.isError && (

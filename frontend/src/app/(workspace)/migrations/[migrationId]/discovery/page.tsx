@@ -1,6 +1,6 @@
 import { connection } from "next/server";
 import { isSourceFirstEnabled } from "@/modules/migration-management/source-first-config";
-import { SourceDiscoveryScreen } from "@/modules/migration-management/source-discovery-screen";
+import { DiscoveryEntry } from "@/modules/migration-management/source-connection-entry";
 import { MigrationDetails } from "@/modules/migration-management/migration-details";
 
 export default async function Page({
@@ -11,7 +11,7 @@ export default async function Page({
   await connection();
   const { migrationId } = await params;
   return isSourceFirstEnabled() ? (
-    <SourceDiscoveryScreen migrationId={migrationId} />
+    <DiscoveryEntry migrationId={migrationId} />
   ) : (
     <MigrationDetails migrationId={migrationId} />
   );

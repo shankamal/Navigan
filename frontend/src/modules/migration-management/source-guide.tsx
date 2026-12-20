@@ -15,6 +15,7 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react";
+import { MigrationNavigation } from "./migration-navigation";
 import { WorkspaceHeading } from "@/shared/components/workspace-heading";
 import type { SourceClusterRegistration as Registration } from "./model";
 import { PlatformIcon } from "./platform-icon";
@@ -682,26 +683,12 @@ export function SourceGuide(p: GuideProps) {
           </Link>
         </header>
       </WorkspaceHeading>
-      <aside className={css.rail} aria-label="Migration workflow">
-        <small>Migration workspace</small>
-        <strong>
-          {stageTitle.split(/(?<=[_-])/).map((part, i) => (
-            <span key={i}>
-              {part}
-              <wbr />
-            </span>
-          ))}
-        </strong>
-        <p>{p.customer}</p>
-        <ol>
-          {p.journey.map((label, i) => (
-            <li key={label} aria-current={i === 0 ? "step" : undefined}>
-              <span>{i + 1}</span>
-              {label}
-            </li>
-          ))}
-        </ol>
-      </aside>
+      <MigrationNavigation
+        name={stageTitle}
+        customer={p.customer}
+        active={1}
+        labels={p.journey}
+      />
       <div className={css.body}>
         <nav className={css.tabs} aria-label="Source connection steps">
           {(Object.keys(steps) as SourceStep[]).map((key) => {
@@ -732,10 +719,14 @@ export function SourceGuide(p: GuideProps) {
                 {p.error}
               </div>
             )}
-            {details && (
+            {(details || pick) && (
               <>
                 <h2>Assessment details</h2>
                 <div className={css.identity}>{p.assessmentFields}</div>
+              </>
+            )}
+            {details && (
+              <>
                 <h2 className={css.scope}>Migration scope</h2>
                 <div className={css.success}>
                   <CheckCircle2 size={18} />
