@@ -14,6 +14,9 @@ export const viewLabels = {
   verification: "Runtime verification",
 } as const;
 export type MigrationView = keyof typeof viewLabels;
+export const viewTitle = (view: MigrationView, review: boolean) =>
+  view === "target" && !review ? "Target Compatibility" : viewLabels[view];
+
 export const stageFor = (view: MigrationView, review: boolean) => {
   if (view === "target" || view === "package") return review ? 1 : 4;
   if (view === "plan" || view === "results" || view === "history")
@@ -51,7 +54,7 @@ export function MigrationViews({
         (k) =>
           [
             k,
-            viewLabels[k],
+            viewTitle(k, review),
             k === "package" ? !ready : k !== "target" && !hasTarget,
           ] as const,
       )}

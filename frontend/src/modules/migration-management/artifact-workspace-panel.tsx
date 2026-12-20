@@ -2,10 +2,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { HelpTip } from "@/shared/components/help-tip";
+import {
+  CollectionHeading,
+  CollectionOverview,
+  type ArtifactGroup,
+} from "./collection-overview";
 import { MigrationActions } from "./migration-actions";
 import { SourceProviderMark } from "./source-provider-mark";
 import flow from "./migration-experience.module.css";
 import {
+  ArrowLeft,
+  ArrowRight,
+  ListChecks,
   ChevronDown,
   Database,
   Search,
@@ -40,7 +48,7 @@ type Workload = {
   namespace: string;
   name: string;
 };
-type Workspace = {
+export type Workspace = {
   workspaceId: string;
   namespaces: string[];
   stale: boolean;
@@ -64,6 +72,7 @@ type Workspace = {
     source?: {
       reference?: string;
       repository?: string;
+      commit?: string;
       filePath?: string;
       namespace?: string;
       release?: string;
@@ -107,9 +116,11 @@ export function ArtifactWorkspacePanel({
   onExportCreated?: (workspaceId: string, exportId: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [artifactGroup, setArtifactGroup] = useState<
-    "files" | "images" | "recovery"
-  >("files");
+  const [artifactGroup, setArtifactGroup] = useState<ArtifactGroup>("files");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const collectionContent = useRef<HTMLDivElement>(null);
+  const collectionPage =
+    guided && fixedScope && stage === "collect" && !!navigation;
   const [exports, setExports] = useState<
     Record<
       string,
@@ -551,9 +562,15 @@ export function ArtifactWorkspacePanel({
             aria-hidden="true"
           />
         )}
-        {exports[w.workspaceId]?.pending
-          ? "Verifying files and creating export…"
-          : "Create workspace export"}
+        {exports[w.workspaceId]?.pending ? (
+          "Verifying files and creating export…"
+        ) : collectionPage ? (
+          <>
+            Create export <ArrowRight size={15} aria-hidden />
+          </>
+        ) : (
+          "Create workspace export"
+        )}
       </button>
     );
   }
@@ -595,7 +612,7 @@ export function ArtifactWorkspacePanel({
           !exports[w.workspaceId]?.result
         }
       >
-        <p id={`export-help-${w.workspaceId}`}>
+        <p hidden={prioritizeExport} id={`export-help-${w.workspaceId}`}>
           {w.stale
             ? "Create a workspace from the current inventory before exporting."
             : attention > 0
@@ -674,6 +691,22 @@ export function ArtifactWorkspacePanel({
     workspaceCounts(activeWorkspace).available === 0 &&
     !collectionInProgress(activeWorkspace),
   );
+  const overview = collectionPage && !detailsOpen;
+  const exported = !!(
+    activeWorkspace && exports[activeWorkspace.workspaceId]?.result
+  );
+  const prioritizeExport = overview && canExport && canEdit && !exported;
+
+  function inspect(group: ArtifactGroup, saved = false) {
+    if (!activeWorkspace) return;
+    setArtifactGroup(group);
+    setShowCompleted((v) => ({
+      ...v,
+      [activeWorkspace.workspaceId]: saved ? "saved" : "all",
+    }));
+    setDetailsOpen(true);
+    collectionContent.current?.focus();
+  }
   const visibleNamespaces = namespaces.filter((ns) =>
     ns.toLowerCase().includes(query.toLowerCase()),
   );
@@ -799,16 +832,19 @@ export function ArtifactWorkspacePanel({
     };
   }, [active, busy, migrationId, version, workspaces, canEdit]);
   function workspaceControls() {
+    const refresh = (
+      <button type="button" disabled={busy} onClick={() => run(false)}>
+        <RefreshCw size={13} aria-hidden="true" />
+        {loaded ? "Refresh workspace" : "Load workspaces"}
+      </button>
+    );
     return (
       <div
         className={styles.workspaceControls}
         role="group"
         aria-label="Workspace controls"
       >
-        <button type="button" disabled={busy} onClick={() => run(false)}>
-          <RefreshCw size={13} aria-hidden="true" />
-          {loaded ? "Refresh workspace" : "Load workspaces"}
-        </button>
+        {!overview && refresh}
         <details
           className={styles.workspaceOptions}
           onKeyDown={(event) => {
@@ -822,7 +858,9 @@ export function ArtifactWorkspacePanel({
             Workspace options <ChevronDown size={13} aria-hidden="true" />
           </summary>
           <div role="toolbar" aria-label="Workspace actions">
-            {existingWorkspace && stage !== "review" && (
+            {overview && refresh}
+            {prioritizeExport && navigation?.next}
+            {!overview && existingWorkspace && stage !== "review" && (
               <button
                 className={styles.primary}
                 type="button"
@@ -869,6 +907,14 @@ export function ArtifactWorkspacePanel({
     );
   }
 
+  const workspaceHelp = (
+    <HelpTip label="Artifact workspace">
+      Open a category to collect files, copy images or resolve source recovery.
+      Use Workspace options to refresh or update the index after source checks
+      change. The manifest references the exact versions saved in private S3
+      storage. Review live definitions and retained Helm data before deployment.
+    </HelpTip>
+  );
   return (
     <details
       className={`${styles.panel} ${guided ? `${styles.guided} ${journey.collection}` : ""}`}
@@ -889,7 +935,28 @@ export function ArtifactWorkspacePanel({
         </span>
         <ChevronDown className={styles.chevron} size={18} aria-hidden="true" />
       </summary>
-      <div className={styles.content}>
+      <div
+        className={styles.content}
+        ref={collectionContent}
+        data-collection={collectionPage || undefined}
+        tabIndex={collectionPage ? -1 : undefined}
+      >
+        {collectionPage && active && (
+          <CollectionHeading ready={canExport} exported={exported} />
+        )}
+        {collectionPage && detailsOpen && (
+          <button
+            type="button"
+            className={styles.overviewBack}
+            onClick={() => {
+              setDetailsOpen(false);
+              collectionContent.current?.focus();
+            }}
+          >
+            <ArrowLeft size={15} aria-hidden />
+            Back to overview
+          </button>
+        )}
         {guided && !fixedScope && !workspaces.length && (
           <ol
             className={styles.collectionSteps}
@@ -1021,7 +1088,31 @@ export function ArtifactWorkspacePanel({
             )}
           </NamespaceChooser>
         )}
-        {fixedScope ? (
+        {overview ? (
+          <>
+            <CollectionOverview
+              key={activeWorkspace?.workspaceId}
+              namespaces={namespaces}
+              emptyMessage={
+                loaded
+                  ? "Create a workspace for the saved scope, then collect available files and images."
+                  : error
+                    ? "Refresh the workspace list to try again."
+                    : "Checking existing workspaces…"
+              }
+              workspace={activeWorkspace}
+              snapshots={scopedWorkspaces}
+              choose={setActiveWorkspaceId}
+              inProgress={
+                !!activeWorkspace && collectionInProgress(activeWorkspace)
+              }
+              controls={workspaceControls()}
+              help={workspaceHelp}
+              inspect={inspect}
+            />
+            {activeWorkspace && exportFeedback(activeWorkspace)}
+          </>
+        ) : fixedScope ? (
           <section
             className={styles.workspaceToolbar}
             aria-label="Artifact workspace controls"
@@ -1029,18 +1120,7 @@ export function ArtifactWorkspacePanel({
             <div className={styles.toolbarHeading}>
               <Database size={18} aria-hidden="true" />
               <div>
-                <h3>
-                  Artifact workspace{" "}
-                  <HelpTip label="Artifact workspace">
-                    Use the tabs to collect files, copy images and resolve
-                    source recovery. Workspace options contains refresh and
-                    index updates. Update the index after source checks change.
-                    Files and images are saved in private S3 storage; export
-                    references their exact saved versions. Live definitions and
-                    retained Helm data use the approved source host and require
-                    review before deployment.
-                  </HelpTip>
-                </h3>
+                <h3>Artifact workspace {workspaceHelp}</h3>
                 <p>Saved namespaces: {namespaces.join(", ") || "None"}</p>
               </div>
             </div>
@@ -1068,7 +1148,7 @@ export function ArtifactWorkspacePanel({
             {refreshWarning}
           </p>
         )}
-        {fixedScope && scopedWorkspaces.length > 1 && (
+        {!overview && fixedScope && scopedWorkspaces.length > 1 && (
           <label className={styles.hint}>
             Workspace snapshot{" "}
             <select
@@ -1085,23 +1165,27 @@ export function ArtifactWorkspacePanel({
             </select>
           </label>
         )}
-        {fixedScope && (!guided || !activeWorkspace) && workspaceControls()}
+        {!overview &&
+          fixedScope &&
+          (!guided || !activeWorkspace) &&
+          workspaceControls()}
         {!inventoryDigest && (
           <p>Complete source discovery before creating a workspace.</p>
         )}
         {error && <p role="alert">{error}</p>}
         {indexFeedback && <p role="status">{indexFeedback}</p>}
-        {loaded && !visibleWorkspaces.length && (
+        {!overview && loaded && !visibleWorkspaces.length && (
           <p className={styles.empty}>
             {fixedScope
               ? "No workspace for this saved namespace scope. Create one to start collection."
               : "No saved workspaces yet. Select namespaces above to create one."}
           </p>
         )}
-        {visibleWorkspaces.map((w) => {
-          const groupArtifacts = fixedScope
-            ? w.artifacts.filter((a) => artifactCategory(a) === artifactGroup)
-            : w.artifacts;
+        {(overview ? [] : visibleWorkspaces).map((w) => {
+          const groupArtifacts =
+            fixedScope && artifactGroup !== "all"
+              ? w.artifacts.filter((a) => artifactCategory(a) === artifactGroup)
+              : w.artifacts;
           const artifactView =
             showCompleted[w.workspaceId] ??
             (stage === "review" ? "saved" : "all");
@@ -1290,6 +1374,16 @@ export function ArtifactWorkspacePanel({
                     className={styles.collectionTabs}
                     aria-label="Artifact categories"
                   >
+                    {collectionPage && (
+                      <button
+                        type="button"
+                        aria-pressed={artifactGroup === "all"}
+                        onClick={() => setArtifactGroup("all")}
+                      >
+                        <ListChecks size={16} aria-hidden />
+                        All categories
+                      </button>
+                    )}
                     {(
                       [
                         ["files", "Repository files", Github],
@@ -1383,18 +1477,19 @@ export function ArtifactWorkspacePanel({
                     </button>
                   </div>
                 )}
-                {fixedScope && artifactGroup !== "recovery" && (
-                  <p className={styles.hint}>
-                    {collectionReason(
-                      w,
-                      artifactGroup === "images"
-                        ? "IMAGE"
-                        : "REPOSITORY_DEFINITION",
-                      busy,
-                      canEdit,
-                    )}
-                  </p>
-                )}
+                {fixedScope &&
+                  (artifactGroup === "files" || artifactGroup === "images") && (
+                    <p className={styles.hint}>
+                      {collectionReason(
+                        w,
+                        artifactGroup === "images"
+                          ? "IMAGE"
+                          : "REPOSITORY_DEFINITION",
+                        busy,
+                        canEdit,
+                      )}
+                    </p>
+                  )}
                 <div className={styles.tableScroll}>
                   <table className={styles.artifactTable}>
                     <thead>
@@ -1759,12 +1854,23 @@ export function ArtifactWorkspacePanel({
                 ? `Action failed: ${error}`
                 : indexFeedback
                   ? "Workspace updated · Review the saved and remaining counts."
-                  : activeWorkspace
-                    ? `${activeWorkspace.artifacts.filter((a) => ["COLLECTED", "EXCLUDED_FROM_REPLAY"].includes(a.status)).length} of ${activeWorkspace.artifacts.length} resolved · Target validation follows`
-                    : "Prepare a workspace to collect artifacts"
+                  : prioritizeExport
+                    ? "Continue to target once the export is saved."
+                    : activeWorkspace
+                      ? `${activeWorkspace.artifacts.filter((a) => ["COLLECTED", "EXCLUDED_FROM_REPLAY"].includes(a.status)).length} of ${activeWorkspace.artifacts.length} resolved · Target validation follows`
+                      : "Prepare a workspace to collect artifacts"
             }
           >
-            {activeWorkspace &&
+            {overview &&
+              activeWorkspace &&
+              activeWorkspace.artifacts.length > 0 && (
+                <button type="button" onClick={() => inspect("all")}>
+                  <ListChecks size={15} aria-hidden />
+                  Review manifest inputs
+                </button>
+              )}
+            {!overview &&
+              activeWorkspace &&
               stage !== "review" &&
               collectionButtons(activeWorkspace)}
             {!existingWorkspace && stage !== "review" && (
@@ -1786,7 +1892,7 @@ export function ArtifactWorkspacePanel({
             {activeWorkspace && canExport && exportButton(activeWorkspace)}
             {activeWorkspace && downloadExport(activeWorkspace)}
 
-            {navigation?.next}
+            {!prioritizeExport && navigation?.next}
           </MigrationActions>
         )}
       </div>

@@ -1,9 +1,7 @@
+import { ClipboardCheck } from "lucide-react";
 import type { TargetCompatibilityResponse } from "./service";
+import { EvidenceTable, State, RecordFields } from "./migration-evidence";
 import styles from "./target-compatibility-workspace.module.css";
-
-const label = (value: string) =>
-  value.charAt(0).toUpperCase() +
-  value.slice(1).toLowerCase().replaceAll("_", " ");
 
 export function TargetCompatibilityEvidence({
   evidence,
@@ -11,61 +9,72 @@ export function TargetCompatibilityEvidence({
   evidence: TargetCompatibilityResponse;
 }) {
   const resources = evidence.resourceEvaluations ?? [];
+  const blockers = resources.filter(
+    (r) => r.status === "REMEDIATION_REQUIRED" || r.status === "INCOMPATIBLE",
+  );
   return (
     <section className={styles.card} aria-label="Selected scope compatibility">
-      <h3>Compatibility evidence</h3>
-      <div className={styles.evidenceHeader}>
-        <h4>{label(evidence.decision.path)}</h4>
-        {evidence.decision.reason && <p>{evidence.decision.reason}</p>}
-      </div>
+      <h3>
+        <ClipboardCheck size={18} aria-hidden /> Compatibility evidence
+      </h3>
+      <h4>
+        <State value={evidence.decision.path} />
+      </h4>
+      {evidence.decision.reason && <p>{evidence.decision.reason}</p>}
       {!evidence.coverageComplete && <p>Evidence coverage is incomplete.</p>}
+      {blockers.length > 0 && (
+        <p role="alert">
+          {blockers.length} resources need attention. Open a resource to review
+          remediation.
+        </p>
+      )}
       {resources.length === 0 ? (
         <p>No per-resource checks were returned.</p>
       ) : (
         <details className={styles.evidenceDetails}>
           <summary>Per-resource checks ({resources.length})</summary>
-          <ul className={styles.resourceList}>
-            {resources.map(({ resource, status, checks }) => (
-              <li
-                key={JSON.stringify([
+          <EvidenceTable
+            title="Resource checks"
+            rows={resources.map(
+              ({ resource, status, checks, sourceStatus, targetStatus }) => ({
+                key: JSON.stringify([
                   resource.apiVersion,
                   resource.kind,
                   resource.namespace,
                   resource.name,
-                ])}
-              >
-                <details>
-                  <summary>
-                    <span>
-                      <strong>{resource.name}</strong>
-                      <small>
-                        {[resource.kind, resource.namespace]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </span>
-                    <span className={styles.evidenceStatus}>
-                      {label(status)}
-                    </span>
-                  </summary>
-                  {checks.length > 0 ? (
-                    <dl className={styles.checks}>
-                      {checks.map((check, index) => (
-                        <div key={`${check.capability}-${index}`}>
-                          <dt>
-                            {check.capability} · {label(check.status)}
-                          </dt>
-                          <dd>{check.reason}</dd>
+                ]),
+                name: resource.name,
+                namespace: resource.namespace ?? "",
+                kind: resource.kind,
+                status,
+                detail: (
+                  <>
+                    <RecordFields
+                      items={[
+                        ["API version", resource.apiVersion],
+                        ["Source", sourceStatus],
+                        ["Target", targetStatus],
+                      ]}
+                    />
+                    {checks.length ? (
+                      checks.map((check, i) => (
+                        <div key={i}>
+                          <strong>
+                            {check.capability} ·{" "}
+                            {check.status.replaceAll("_", " ")}
+                          </strong>
+                          <p>{check.reason}</p>
+                          {check.nextAction && <p>{check.nextAction}</p>}
                         </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p>No checks returned for this resource.</p>
-                  )}
-                </details>
-              </li>
-            ))}
-          </ul>
+                      ))
+                    ) : (
+                      <p>No checks returned for this resource.</p>
+                    )}
+                  </>
+                ),
+              }),
+            )}
+          />
         </details>
       )}
     </section>

@@ -1989,3 +1989,138 @@ it("offers saved repository CronJobs in the filtered source recovery tab only wi
     ),
   );
 });
+
+function openCollectionPage(workspaces: unknown[], canEdit = true) {
+  api.get.mockResolvedValue({ data: { workspaces } });
+  const onExportCreated = vi.fn();
+  render(
+    <ArtifactWorkspacePanel
+      {...props}
+      namespaces={["shop"]}
+      canEdit={canEdit}
+      guided
+      active
+      fixedScope
+      stage="collect"
+      navigation={{
+        back: <button>Back to matches</button>,
+        next: <button>Continue to target</button>,
+      }}
+      onExportCreated={onExportCreated}
+    />,
+  );
+  return onExportCreated;
+}
+
+it("reviews all saved inputs and historical exclusions before exporting the selected snapshot", async () => {
+  const workspace = readyExportWorkspace();
+  const commit = "c".repeat(40);
+  const saved = openCollectionPage([
+    {
+      ...workspace,
+      artifacts: workspace.artifacts.map((a) =>
+        a.kind === "REPOSITORY_DEFINITION"
+          ? { ...a, source: { commit, filePath: "shop.yaml" } }
+          : a,
+      ),
+    },
+  ]);
+  const table = within(
+    await screen.findByRole("table", { name: "Artifact collection summary" }),
+  );
+  expect(
+    table.getByRole("row", { name: /Historical Job runs/ }),
+  ).toHaveTextContent("Historical Job runs101Reviewed");
+  expect(table.getByRole("row", { name: /All artifacts/ })).toHaveTextContent(
+    "All artifacts321Resolved",
+  );
+  expect(screen.getByTitle(commit)).toHaveTextContent("cccccccc…cccc");
+  fireEvent.change(screen.getByRole("combobox", { name: "Show" }), {
+    target: { value: "images" },
+  });
+  expect(table.queryByRole("row", { name: /Repository files/ })).toBeNull();
+  expect(table.getByRole("row", { name: /Container images/ })).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", { name: "View saved files & exclusions" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Saved / excluded (3)" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText("shop.yaml")).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "All categories" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Back to overview" }));
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockResolvedValue({ data: exportedManifest });
+  fireEvent.click(screen.getByRole("button", { name: "Create export" }));
+  expect(
+    await screen.findByRole("link", { name: "Download export manifest" }),
+  ).toBeVisible();
+  expect(saved).toHaveBeenCalledWith("AWS-one", "EXP-one");
+  expect(screen.getByText("Export saved")).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Continue to target" }),
+  ).toBeVisible();
+});
+it("keeps stale and incomplete snapshots out of export readiness and opens collection by category", async () => {
+  const ready = readyExportWorkspace();
+  openCollectionPage([
+    { ...ready, stale: true, workspaceId: "previous" },
+    {
+      ...ready,
+      artifacts: [
+        ...ready.artifacts,
+        {
+          artifactId: "helm",
+          kind: "HELM_RELEASE",
+          status: "RECOVERY_REVIEW_REQUIRED",
+        },
+        {
+          artifactId: "new",
+          kind: "IMAGE",
+          status: "PENDING_COLLECTION",
+          source: { reference: "example/image:1" },
+        },
+      ],
+    },
+  ]);
+  await screen.findByRole("table", { name: "Artifact collection summary" });
+  expect(screen.getByText("Unresolved items").nextSibling).toHaveTextContent(
+    "2",
+  );
+  expect(
+    screen.getByRole("row", { name: /Source recovery/ }),
+  ).toHaveTextContent("1 remaining");
+  fireEvent.click(screen.getByRole("button", { name: "Images" }));
+  expect(
+    screen.getByRole("button", { name: "Collect / retry available images" }),
+  ).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Back to overview" }));
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "Workspace snapshot" }),
+    { target: { value: "previous" } },
+  );
+  expect(screen.getByText("Older inventory")).toBeVisible();
+  expect(screen.getByText("Export pending")).toBeVisible();
+  expect(screen.getByText("Create export").closest("button")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+it("shows queued jobs and retains read-only export restrictions", async () => {
+  const ready = readyExportWorkspace();
+  openCollectionPage(
+    [
+      { ...ready, jobs: [{ jobId: "one", status: "QUEUED", attempts: 0 }] },
+      { ...ready, workspaceId: "idle" },
+    ],
+    false,
+  );
+  expect(await screen.findByText("In progress")).toBeVisible();
+  expect(screen.queryByText("Export ready")).toBeNull();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "Workspace snapshot" }),
+    { target: { value: "idle" } },
+  );
+  expect(screen.getByRole("button", { name: "Create export" })).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});

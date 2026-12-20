@@ -1,5 +1,28 @@
 "use client";
 
+import {
+  ArrowLeft,
+  ArrowRight,
+  Boxes,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  Files,
+  GitBranch,
+  HardDrive,
+  Info,
+  Layers,
+  LockKeyhole,
+  Network,
+  Pencil,
+  Save,
+  Search,
+  Server,
+  ShieldCheck,
+  Workflow,
+} from "lucide-react";
+import ui from "./migration-evidence.module.css";
+import { Guidance, RecordFields, State } from "./migration-evidence";
 import Link from "next/link";
 import { HelpTip } from "@/shared/components/help-tip";
 import { WorkspaceHeading } from "@/shared/components/workspace-heading";
@@ -8,21 +31,7 @@ import guide from "./source-guide.module.css";
 import { PageHeading } from "@/shared/components/ui";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Boxes,
-  Workflow,
-  GitBranch,
-  Files,
-  Pencil,
-  CheckCircle2,
-  Info,
-  LockKeyhole,
-  Network,
-  Save,
-  Search,
-} from "lucide-react";
+
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
 import { normalizeApiError } from "@/shared/api/client";
@@ -58,7 +67,7 @@ import {
   MigrationViews,
   ReviewScope,
   stageFor,
-  viewLabels,
+  viewTitle,
   type MigrationView,
 } from "./migration-views";
 import {
@@ -188,6 +197,10 @@ export function SourceMigrationWorkspace({
   const [step, setStep] = useState(() =>
     !reviewerView && savedScope && targetId ? 4 : 3,
   );
+  const [packageStep, setPackageStep] = useState(0);
+  const [targetPane, setTargetPane] = useState<
+    "target" | "destination" | "storage"
+  >("target");
   const [view, setView] = useState<MigrationView>("target");
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const locked = busy || runtimeBusy;
@@ -208,6 +221,7 @@ export function SourceMigrationWorkspace({
   function go(next: MigrationView) {
     if (locked) return;
     setStep(4);
+    if (next === "target") setTargetPane("target");
     setView(next);
   }
   function selectStage(i: number) {
@@ -279,6 +293,38 @@ export function SourceMigrationWorkspace({
     busy || mappingEdits ? null : targetCompatibility;
   const observedStorageClasses =
     targetCompatibility?.storageEvidence?.targetStorageClasses ?? [];
+  const destination = targets.data?.find((c) => c.clusterId === targetId);
+  const reviewedClaims = mappableClaims.filter(
+    (claim) =>
+      !(mappingEdits ?? []).some(
+        (m) => m.namespace === claim.namespace && m.sourceClaim === claim.name,
+      ) &&
+      savedMappings.some(
+        (m) =>
+          m.namespace === claim.namespace &&
+          m.sourceClaim === claim.name &&
+          m.status === "REVIEWED",
+      ),
+  ).length;
+  const [focusClaim, setFocusClaim] = useState("");
+  const claimEvidence = currentCompatibility?.storageEvidence?.claims.find(
+    (c) => JSON.stringify([c.namespace, c.name]) === focusClaim,
+  );
+  const targetHint = busy
+    ? "Checking the selected scope…"
+    : dirty || !savedScope
+      ? "Save the migration scope before assessment."
+      : !targetId
+        ? "Select a destination to enable assessment."
+        : !destination
+          ? "Wait for an active destination."
+          : mappingEdits
+            ? "Assess edited mappings before confirming them."
+            : !currentCompatibility
+              ? "Assess the target to refresh evidence."
+              : reviewedClaims < mappableClaims.length
+                ? "Review each claim and reassess after each confirmation."
+                : "Review the package before requesting admission.";
   const markDirty = () => {
     setDirty(true);
     setCompatibility(null);
@@ -416,6 +462,7 @@ export function SourceMigrationWorkspace({
       setCompatibility(
         await migrations.targetCompatibility(migration.migrationId),
       );
+      if (targetPane === "destination") setTargetPane("target");
       setNotice(
         "Target evidence collected. Review compatibility for the saved application scope.",
       );
@@ -467,14 +514,21 @@ export function SourceMigrationWorkspace({
     !reviewerView &&
     scopeView === "artifacts" &&
     filesStage === 1;
+  const collecting =
+    step === 3 &&
+    !reviewerView &&
+    scopeView === "artifacts" &&
+    filesStage === 2 &&
+    scopeAlreadySaved;
   const inspecting =
     step === 3 && !reviewerView && scopeView === "dependencies";
+  const inspectionPage = matchingRepository || collecting || inspecting;
   return (
     <div
       className={styles.workspace}
-      data-inspection={matchingRepository || inspecting || undefined}
+      data-inspection={inspectionPage || undefined}
     >
-      {matchingRepository || inspecting ? (
+      {collecting ? null : matchingRepository || inspecting ? (
         <WorkspaceHeading>
           <header className={guide.heading}>
             <div>
@@ -511,7 +565,18 @@ export function SourceMigrationWorkspace({
                 : "Migration scope"
               : step === 5
                 ? "Review scope & readiness"
-                : viewLabels[view]
+                : view === "target" && canEdit && targetPane === "storage"
+                  ? "Map target storage"
+                  : view === "target" && canEdit && targetPane === "destination"
+                    ? "Choose a destination"
+                    : view === "package"
+                      ? [
+                          "Select a source export",
+                          "Map container images",
+                          "Confirm controller-managed claims",
+                          "Preview the deployment package",
+                        ][packageStep]
+                      : viewTitle(view, reviewerView)
           }
           description={
             step === 3
@@ -520,9 +585,27 @@ export function SourceMigrationWorkspace({
                 : "Choose workloads, match repository files and collect the source package."
               : step === 5
                 ? "Inspect the saved migration evidence."
-                : reviewerView
-                  ? "Review the submitted evidence. Admission and staging require separate decisions."
-                  : "Review the current evidence before continuing."
+                : view === "target" && canEdit && targetPane === "storage"
+                  ? "Set a target StorageClass for each claim. Assess changes before confirming the mappings."
+                  : reviewerView
+                    ? "Review the submitted evidence. Admission and staging require separate decisions."
+                    : {
+                        target:
+                          "Choose a destination, inspect compatibility and confirm the storage class for each claim.",
+                        package:
+                          "Select a source export, map images and bind claims before creating a validation draft.",
+                        plan: "Review the exact plan and evidence window before requesting an independent decision.",
+                        results:
+                          "Inspect admission findings and address any blockers before staging.",
+                        history:
+                          "Inspect earlier plans and their recorded evidence separately from the current plan.",
+                        staging:
+                          "Check prerequisites and obtain separate approval before creating workloads.",
+                        receipts:
+                          "Compare creation receipts with the original staging report.",
+                        verification:
+                          "Review controller readiness and claim binding from a read-only observation.",
+                      }[view]
           }
           icon={<Boxes size={20} />}
           action={
@@ -557,7 +640,7 @@ export function SourceMigrationWorkspace({
         }
         select={selectStage}
       />
-      {step !== 4 && !reviewerView && !matchingRepository && !inspecting && (
+      {step === 3 && !reviewerView && !inspectionPage && (
         <section className={styles.context} aria-label="Migration context">
           <div>
             <small>ASSESSMENT</small>
@@ -883,7 +966,9 @@ export function SourceMigrationWorkspace({
                       <dd>{scope.namespaces.length}</dd>
                     </div>
                     <div>
-                      <dt>Associated resources</dt>
+                      <dt>
+                        <Layers size={16} aria-hidden /> Associated resources
+                      </dt>
                       <dd>{scope.dependencies.length}</dd>
                     </div>
                     <div>
@@ -1005,7 +1090,7 @@ export function SourceMigrationWorkspace({
                     navigation={{
                       back: (
                         <button onClick={() => setFilesStage(1)}>
-                          <ArrowLeft size={16} /> Back to source checks
+                          <ArrowLeft size={16} /> Back to matches
                         </button>
                       ),
                       next: (
@@ -1102,6 +1187,8 @@ export function SourceMigrationWorkspace({
       {step === 4 && (
         <section
           className={targetView.stage}
+          data-view={view}
+          data-pane={targetPane}
           aria-label={
             reviewerView
               ? "Platform Architect review"
@@ -1123,7 +1210,23 @@ export function SourceMigrationWorkspace({
                 if (next === "scope") setStep(3);
               }}
             />
-          ) : (
+          ) : view === "target" && canEdit ? (
+            <ViewTabs<"destination" | "target" | "storage" | "package">
+              label="Migration detail views"
+              active={targetPane}
+              locked={locked}
+              items={[
+                ["destination", "Destination"],
+                ["target", "Target Compatibility"],
+                ["storage", "Storage", !targetId || !mappableClaims.length],
+                ["package", "Deployment package", !currentCompatibility],
+              ]}
+              onChange={(next) => {
+                if (next === "package") go(next);
+                else setTargetPane(next);
+              }}
+            />
+          ) : view === "package" ? null : (
             <MigrationViews
               view={view}
               change={go}
@@ -1134,7 +1237,10 @@ export function SourceMigrationWorkspace({
               canEdit={canEdit}
             />
           )}
-          <header className={targetView.hero}>
+          <header
+            className={targetView.hero}
+            hidden={view !== "target" || (canEdit && targetPane === "storage")}
+          >
             <div>
               <p className={targetView.role}>
                 {reviewerView
@@ -1147,15 +1253,21 @@ export function SourceMigrationWorkspace({
             </div>
             <dl className={targetView.metrics} aria-label="Target scope">
               <div>
-                <dt>Workloads</dt>
+                <dt>
+                  <Boxes size={16} aria-hidden /> Workloads
+                </dt>
                 <dd>{scope.workloads.length}</dd>
               </div>
               <div>
-                <dt>Associated resources</dt>
+                <dt>
+                  <Layers size={16} aria-hidden /> Associated resources
+                </dt>
                 <dd>{scope.dependencies.length}</dd>
               </div>
               <div>
-                <dt>Storage claims</dt>
+                <dt>
+                  <Database size={16} aria-hidden /> Storage claims
+                </dt>
                 <dd>{pvcs.length}</dd>
               </div>
             </dl>
@@ -1166,10 +1278,40 @@ export function SourceMigrationWorkspace({
           >
             <aside
               className={targetView.sidebar}
+              hidden={view !== "target"}
               aria-label="Migration and destination"
             >
+              {targetPane !== "destination" && claimEvidence && (
+                <section className={targetView.card}>
+                  <h3>
+                    <Database size={18} aria-hidden /> Claim evidence
+                  </h3>
+                  <RecordFields
+                    items={[
+                      ["Source claim", claimEvidence.name],
+                      ["Namespace", claimEvidence.namespace],
+                      ["Target StorageClass", claimEvidence.targetStorageClass],
+                      ["Storage driver", claimEvidence.targetProvisioner],
+                      [
+                        "Driver observed",
+                        claimEvidence.csiDriverObserved === undefined
+                          ? "Unavailable"
+                          : claimEvidence.csiDriverObserved
+                            ? "Yes"
+                            : "No",
+                      ],
+                      ["Binding mode", claimEvidence.targetVolumeBindingMode],
+                      ["Volume mode", claimEvidence.volumeMode],
+                      ["Evidence", <State value={claimEvidence.status} />],
+                    ]}
+                  />
+                  <p>{claimEvidence.reason}</p>
+                </section>
+              )}
               <section className={targetView.card}>
-                <h3>Migration scope</h3>
+                <h3>
+                  <Network size={18} aria-hidden /> Migration scope
+                </h3>
                 <dl className={targetView.metadata}>
                   <div>
                     <dt>Customer</dt>
@@ -1197,213 +1339,381 @@ export function SourceMigrationWorkspace({
                   </div>
                 </dl>
               </section>
-              <section className={targetView.card}>
-                <h3>
-                  {canEdit
-                    ? "Choose a Navigan-managed destination"
-                    : "Registered destination"}
-                </h3>
-                {canEdit ? (
-                  <>
-                    <label className={styles.field}>
-                      Target cluster *
-                      <select
-                        value={targetId}
-                        disabled={
-                          busy ||
-                          !canEdit ||
-                          targets.isPending ||
-                          targets.isError
-                        }
-                        onChange={(e) => {
-                          setTargetId(e.target.value);
-                          setCompatibility(null);
-                          setNotice("");
-                        }}
-                      >
-                        <option value="">
-                          Select an active cluster for this customer
-                        </option>
-                        {targets.data?.map((c) => (
-                          <option key={c.clusterId} value={c.clusterId}>
-                            {c.clusterName} ·{" "}
-                            {c.environmentName ?? c.environmentId}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {targets.isPending && (
-                      <p role="status">Loading active customer clusters…</p>
-                    )}
-                    {targets.isError && (
-                      <p role="alert">
-                        Unable to load target clusters.{" "}
-                        <button onClick={() => void targets.refetch()}>
-                          Retry targets
-                        </button>
-                      </p>
-                    )}
-                    {targets.data?.length === 0 && (
-                      <p>
-                        No active EKS targets are registered for this customer.
-                      </p>
-                    )}
-
-                    <button
-                      className={flow.primary}
-                      disabled={
-                        busy ||
-                        !targetId ||
-                        !savedScope ||
-                        dirty ||
-                        !targets.data?.some(
-                          (cluster) => cluster.clusterId === targetId,
-                        )
-                      }
-                      onClick={() => void assessTarget()}
-                    >
-                      {busy
-                        ? "Assessing selected scope…"
-                        : "Assess target compatibility"}
+              {destination && (
+                <section className={targetView.card}>
+                  <h3>
+                    <Server size={18} aria-hidden /> Destination
+                  </h3>
+                  <RecordFields
+                    items={[
+                      ["Cluster", destination.clusterName],
+                      [
+                        "Environment",
+                        destination.environmentName ??
+                          destination.environmentId,
+                      ],
+                      ["Platform", destination.platform],
+                      [
+                        "Region",
+                        typeof destination.configuration?.region === "string"
+                          ? destination.configuration.region
+                          : "Unavailable",
+                      ],
+                      ["Status", destination.status],
+                    ]}
+                  />
+                </section>
+              )}
+              {((canEdit && hasTarget) ||
+                (!canEdit && !reviewerView && currentCompatibility)) && (
+                <section className={targetView.card}>
+                  <h3>
+                    <ClipboardCheck size={18} aria-hidden /> Review &amp;
+                    approval
+                  </h3>{" "}
+                  {!reviewerView && currentCompatibility && (
+                    <button disabled={locked} onClick={() => setStep(5)}>
+                      Review scope &amp; readiness
                     </button>
-                    <p className={targetView.hint}>
-                      Assess before creating a draft. Reassessment after
-                      submission can require a new approval.
-                    </p>
-                  </>
-                ) : (
-                  <dl className={targetView.metadata}>
-                    <div>
-                      <dt>Target cluster</dt>
-                      <dd>
-                        {String(
-                          migration.targetConfiguration.clusterName ??
-                            (targetId || "Awaiting selection"),
-                        )}
-                      </dd>
-                    </div>
-                    {targetId && (
-                      <div>
-                        <dt>Platform</dt>
-                        <dd>{String(migration.targetPlatform ?? "EKS")}</dd>
-                      </div>
-                    )}
-                  </dl>
-                )}
-              </section>
+                  )}
+                  {canEdit && hasTarget && (
+                    <button disabled={locked} onClick={() => go("plan")}>
+                      Review admission plan
+                    </button>
+                  )}
+                </section>
+              )}
+              <Guidance
+                title={canEdit ? "Storage mapping sequence" : "Review boundary"}
+              >
+                {canEdit
+                  ? "Assess the proposed classes. Confirm each claim against current evidence, then reassess. Mapping storage does not copy volume data."
+                  : "Check the submitted scope and storage evidence. Admission and staging require independent decisions."}
+              </Guidance>
             </aside>
             <div className={targetView.main}>
               {view === "target" && (
                 <>
-                  {canEdit && targetId && mappableClaims.length > 0 && (
-                    <section
-                      className={targetView.card}
-                      aria-label="Storage mapping review"
-                    >
-                      <fieldset
-                        id="target-storage-mappings"
-                        className={styles.deployment}
-                        disabled={busy || !canEdit || !savedScope || dirty}
+                  <section
+                    hidden={canEdit && targetPane === "storage"}
+                    className={targetView.card}
+                  >
+                    <h3>
+                      <Server size={18} aria-hidden />
+                      {canEdit
+                        ? "Choose a Navigan-managed destination"
+                        : "Registered destination"}
+                    </h3>
+                    {canEdit ? (
+                      <>
+                        <label className={styles.field}>
+                          Target cluster *
+                          <select
+                            value={targetId}
+                            disabled={
+                              busy ||
+                              !canEdit ||
+                              targets.isPending ||
+                              targets.isError
+                            }
+                            onChange={(e) => {
+                              setFocusClaim("");
+                              setTargetId(e.target.value);
+                              setCompatibility(null);
+                              setNotice("");
+                            }}
+                          >
+                            <option value="">
+                              Select an active cluster for this customer
+                            </option>
+                            {targets.data?.map((c) => (
+                              <option key={c.clusterId} value={c.clusterId}>
+                                {c.clusterName} ·{" "}
+                                {c.environmentName ?? c.environmentId}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {destination && (
+                          <details>
+                            <summary>View target details</summary>
+                            <RecordFields
+                              items={[
+                                ["Cluster ID", destination.clusterId],
+                                ["Environment ID", destination.environmentId],
+                                [
+                                  "Approved environment version",
+                                  destination.environmentApprovedVersion,
+                                ],
+                                [
+                                  "Kubernetes version",
+                                  String(
+                                    destination.configuration
+                                      ?.kubernetesVersion ?? "Unavailable",
+                                  ),
+                                ],
+                              ]}
+                            />
+                          </details>
+                        )}
+                        {targets.isPending && (
+                          <p role="status">Loading active customer clusters…</p>
+                        )}
+                        {targets.isError && (
+                          <p role="alert">
+                            Unable to load target clusters.{" "}
+                            <button onClick={() => void targets.refetch()}>
+                              Retry targets
+                            </button>
+                          </p>
+                        )}
+                        {targets.data?.length === 0 && (
+                          <p>
+                            No active EKS targets are registered for this
+                            customer.{" "}
+                            <button
+                              type="button"
+                              disabled={targets.isFetching}
+                              onClick={() => void targets.refetch()}
+                            >
+                              Retry targets
+                            </button>
+                          </p>
+                        )}
+
+                        <p className={targetView.hint}>
+                          Assess before creating a draft. Reassessment after
+                          submission can require a new approval.
+                        </p>
+                      </>
+                    ) : (
+                      <dl className={targetView.metadata}>
+                        <div>
+                          <dt>Target cluster</dt>
+                          <dd>
+                            {String(
+                              migration.targetConfiguration.clusterName ??
+                                (targetId || "Awaiting selection"),
+                            )}
+                          </dd>
+                        </div>
+                        {targetId && (
+                          <div>
+                            <dt>Platform</dt>
+                            <dd>{String(migration.targetPlatform ?? "EKS")}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                  </section>
+
+                  {canEdit &&
+                    targetPane !== "destination" &&
+                    targetId &&
+                    mappableClaims.length > 0 && (
+                      <section
+                        className={targetView.card}
+                        aria-label="Storage mapping review"
                       >
-                        <legend>Target storage mappings</legend>
-                        {mappableClaims.map((claim) => {
-                          const sourceStorageClass =
-                            typeof claim.storageClassName === "string"
-                              ? claim.storageClassName
-                              : "Unknown";
-                          const matchesClaim = (
-                            item: MigrationStorageMapping,
-                          ) =>
-                            item.namespace === claim.namespace &&
-                            item.sourceClaim === claim.name;
-                          const mapping =
-                            mappingEdits?.find(matchesClaim) ??
-                            savedMappings.find(matchesClaim);
-                          const evidence =
-                            currentCompatibility?.storageEvidence?.claims.find(
-                              (item) =>
-                                item.namespace === claim.namespace &&
-                                item.name === claim.name,
+                        <div className={ui.between}>
+                          <h3>
+                            <HardDrive size={18} aria-hidden /> Storage class
+                            mappings
+                          </h3>
+                          <State
+                            value={
+                              reviewedClaims === mappableClaims.length
+                                ? "REVIEWED"
+                                : "PENDING"
+                            }
+                          >
+                            {reviewedClaims} of {mappableClaims.length}{" "}
+                            confirmed
+                          </State>
+                        </div>
+                        <fieldset
+                          aria-label="Target storage mappings"
+                          id="target-storage-mappings"
+                          className={ui.storage}
+                          disabled={locked || !canEdit || !savedScope || dirty}
+                        >
+                          <div className={ui.storageHeader} aria-hidden>
+                            <span>Source claim</span>
+                            <span>Class &amp; capacity</span>
+                            <span />
+                            <span>Target StorageClass</span>
+                            <span>Review</span>
+                          </div>
+                          {mappableClaims.map((claim) => {
+                            const sourceStorageClass =
+                              typeof claim.storageClassName === "string"
+                                ? claim.storageClassName
+                                : "Unknown";
+                            const matchesClaim = (
+                              item: MigrationStorageMapping,
+                            ) =>
+                              item.namespace === claim.namespace &&
+                              item.sourceClaim === claim.name;
+                            const mapping =
+                              mappingEdits?.find(matchesClaim) ??
+                              savedMappings.find(matchesClaim);
+                            const evidence =
+                              currentCompatibility?.storageEvidence?.claims.find(
+                                (item) =>
+                                  item.namespace === claim.namespace &&
+                                  item.name === claim.name,
+                              );
+                            const canConfirm =
+                              evidence?.status === "PARTIAL" &&
+                              !!mapping?.targetStorageClass &&
+                              evidence.targetStorageClass ===
+                                mapping.targetStorageClass;
+                            return (
+                              <div
+                                key={scopeKey(claim)}
+                                className={ui.storageRow}
+                              >
+                                <div>
+                                  <strong>{claim.name}</strong>
+                                  <small>{claim.namespace}</small>
+                                </div>
+                                <div>
+                                  <strong>
+                                    {sourceStorageClass} ·{" "}
+                                    {typeof claim.requestedStorage === "string"
+                                      ? claim.requestedStorage
+                                      : "—"}
+                                  </strong>
+                                  <small>
+                                    {Array.isArray(claim.accessModes)
+                                      ? claim.accessModes.join(", ")
+                                      : "Access unknown"}
+                                  </small>
+                                </div>
+                                <ArrowRight size={17} aria-hidden />
+                                <label>
+                                  <span className={ui.mobileLabel}>
+                                    Target StorageClass
+                                  </span>
+                                  <input
+                                    aria-label={`Target StorageClass for ${claim.namespace}/${claim.name}`}
+                                    list="migration-target-storage-classes"
+                                    maxLength={253}
+                                    placeholder="Target StorageClass"
+                                    value={mapping?.targetStorageClass ?? ""}
+                                    onChange={(event) => {
+                                      const updated: MigrationStorageMapping = {
+                                        namespace: claim.namespace,
+                                        sourceClaim: claim.name,
+                                        targetCapacity:
+                                          typeof claim.requestedStorage ===
+                                          "string"
+                                            ? claim.requestedStorage
+                                            : "",
+                                        targetAccessMode:
+                                          Array.isArray(claim.accessModes) &&
+                                          typeof claim.accessModes[0] ===
+                                            "string"
+                                            ? claim.accessModes[0]
+                                            : "",
+                                        ...mapping,
+                                        targetStorageClass:
+                                          event.target.value.trim(),
+                                        status: "PROPOSED",
+                                      };
+                                      setMappingEditsByTarget((current) => ({
+                                        ...current,
+                                        [targetId]: [
+                                          ...(current[targetId] ?? []).filter(
+                                            (item) => !matchesClaim(item),
+                                          ),
+                                          updated,
+                                        ],
+                                      }));
+                                      setNotice("");
+                                    }}
+                                  />
+                                </label>
+                                {mapping?.status === "REVIEWED" ? (
+                                  <State value="REVIEWED">
+                                    Storage mapping reviewed
+                                  </State>
+                                ) : mapping?.status === "PROPOSED" ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`Confirm storage mapping for ${claim.namespace}/${claim.name}`}
+                                    disabled={!canConfirm}
+                                    onClick={() =>
+                                      void reviewStorageMapping(mapping)
+                                    }
+                                  >
+                                    Confirm mapping
+                                  </button>
+                                ) : (
+                                  <State value="PENDING">Choose class</State>
+                                )}
+                                <div className={ui.rowNote}>
+                                  {evidence?.reason ??
+                                    (mapping?.targetStorageClass
+                                      ? "Reassess to refresh storage evidence."
+                                      : "Enter or select a target class.")}{" "}
+                                  {mapping?.status === "PROPOSED" &&
+                                    !canConfirm &&
+                                    evidence &&
+                                    "Confirmation needs matching class and driver evidence."}
+                                  <details
+                                    onToggle={(event) => {
+                                      const key = JSON.stringify([
+                                        claim.namespace,
+                                        claim.name,
+                                      ]);
+                                      const open = event.currentTarget.open;
+                                      setFocusClaim((old) =>
+                                        open ? key : old === key ? "" : old,
+                                      );
+                                    }}
+                                  >
+                                    <summary>Claim evidence</summary>
+                                    <RecordFields
+                                      items={[
+                                        [
+                                          "Source claim",
+                                          claim.namespace + "/" + claim.name,
+                                        ],
+                                        [
+                                          "Requested storage",
+                                          String(
+                                            claim.requestedStorage ??
+                                              "Unavailable",
+                                          ),
+                                        ],
+                                        [
+                                          "Target class observed",
+                                          evidence?.targetStorageClass,
+                                        ],
+                                        [
+                                          "Status",
+                                          evidence?.status?.replaceAll(
+                                            "_",
+                                            " ",
+                                          ),
+                                        ],
+                                        ["Reason", evidence?.reason],
+                                      ]}
+                                    />
+                                  </details>
+                                </div>
+                              </div>
                             );
-                          return (
-                            <div key={scopeKey(claim)}>
-                              <label className={styles.field}>
-                                <span>
-                                  {claim.namespace}/{claim.name}
-                                </span>
-                                <small>
-                                  Source class · {sourceStorageClass}
-                                </small>
-                                <input
-                                  aria-label={`Target StorageClass for ${claim.namespace}/${claim.name}`}
-                                  list="migration-target-storage-classes"
-                                  maxLength={253}
-                                  placeholder="Target StorageClass"
-                                  value={mapping?.targetStorageClass ?? ""}
-                                  onChange={(event) => {
-                                    const updated: MigrationStorageMapping = {
-                                      namespace: claim.namespace,
-                                      sourceClaim: claim.name,
-                                      targetCapacity:
-                                        typeof claim.requestedStorage ===
-                                        "string"
-                                          ? claim.requestedStorage
-                                          : "",
-                                      targetAccessMode:
-                                        Array.isArray(claim.accessModes) &&
-                                        typeof claim.accessModes[0] === "string"
-                                          ? claim.accessModes[0]
-                                          : "",
-                                      ...mapping,
-                                      targetStorageClass:
-                                        event.target.value.trim(),
-                                      status: "PROPOSED",
-                                    };
-                                    setMappingEditsByTarget((current) => ({
-                                      ...current,
-                                      [targetId]: [
-                                        ...(current[targetId] ?? []).filter(
-                                          (item) => !matchesClaim(item),
-                                        ),
-                                        updated,
-                                      ],
-                                    }));
-                                    setNotice("");
-                                  }}
-                                />
-                              </label>
-                              {evidence && <p>{evidence.reason}</p>}
-                              {mapping?.status === "REVIEWED" && (
-                                <p>Storage mapping reviewed</p>
-                              )}
-                              {mapping?.status === "PROPOSED" && (
-                                <button
-                                  type="button"
-                                  aria-label={`Confirm storage mapping for ${claim.namespace}/${claim.name}`}
-                                  disabled={
-                                    evidence?.status !== "PARTIAL" ||
-                                    !mapping.targetStorageClass ||
-                                    evidence.targetStorageClass !==
-                                      mapping.targetStorageClass
-                                  }
-                                  onClick={() =>
-                                    void reviewStorageMapping(mapping)
-                                  }
-                                >
-                                  Confirm storage mapping
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                        <datalist id="migration-target-storage-classes">
-                          {observedStorageClasses.map((name) => (
-                            <option key={name} value={name} />
-                          ))}
-                        </datalist>
-                      </fieldset>
-                    </section>
-                  )}
+                          })}
+                          <datalist id="migration-target-storage-classes">
+                            {observedStorageClasses.map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </datalist>
+                        </fieldset>
+                      </section>
+                    )}
 
                   {!canEdit && savedMappings.length > 0 && (
                     <section
@@ -1467,7 +1777,13 @@ export function SourceMigrationWorkspace({
                   identity && (
                     <RuntimeValidationPanel
                       view={view}
-                      onView={setView}
+                      onView={go}
+                      onFiles={() => {
+                        setScopeView("artifacts");
+                        setFilesStage(2);
+                        setStep(3);
+                      }}
+                      onPackageStep={setPackageStep}
                       onBusy={setRuntimeBusy}
                       key={JSON.stringify([
                         exportScope,
@@ -1533,31 +1849,80 @@ export function SourceMigrationWorkspace({
           </div>
           {view === "target" && (
             <MigrationActions
+              status={
+                canEdit
+                  ? targetHint
+                  : "Review the registered destination and evidence."
+              }
               back={
-                <button disabled={locked} onClick={() => setStep(3)}>
-                  <ArrowLeft size={16} /> Back to migration scope
+                <button
+                  disabled={locked}
+                  onClick={() =>
+                    canEdit && targetPane === "storage"
+                      ? setTargetPane("target")
+                      : setStep(3)
+                  }
+                >
+                  <ArrowLeft size={16} />{" "}
+                  {canEdit && targetPane === "storage"
+                    ? "Back to checks"
+                    : "Back to migration scope"}
                 </button>
               }
             >
-              {!reviewerView && currentCompatibility && (
-                <button disabled={locked} onClick={() => setStep(5)}>
-                  Review scope &amp; readiness
+              {canEdit && (
+                <button
+                  className={
+                    currentCompatibility &&
+                    reviewedClaims === mappableClaims.length
+                      ? undefined
+                      : flow.primary
+                  }
+                  disabled={
+                    locked ||
+                    !targetId ||
+                    !savedScope ||
+                    dirty ||
+                    !targets.data?.some(
+                      (cluster) => cluster.clusterId === targetId,
+                    )
+                  }
+                  onClick={() => void assessTarget()}
+                >
+                  <ShieldCheck size={16} aria-hidden />
+                  {busy
+                    ? "Assessing selected scope…"
+                    : "Assess target compatibility"}
                 </button>
               )}
-              {hasTarget && (
+              {!canEdit && hasTarget && (
                 <button
                   disabled={locked}
-                  className={
-                    reviewerView || !canEdit ? flow.primary : undefined
-                  }
+                  className={flow.primary}
                   onClick={() => go("plan")}
                 >
                   Review admission plan
                 </button>
               )}
+              {canEdit &&
+                currentCompatibility &&
+                targetPane !== "storage" &&
+                reviewedClaims < mappableClaims.length && (
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => setTargetPane("storage")}
+                  >
+                    Review storage mappings
+                  </button>
+                )}
               {canEdit && currentCompatibility && (
                 <button
-                  className={flow.primary}
+                  className={
+                    reviewedClaims === mappableClaims.length
+                      ? flow.primary
+                      : undefined
+                  }
                   disabled={locked}
                   onClick={() => go("package")}
                 >
@@ -1569,39 +1934,60 @@ export function SourceMigrationWorkspace({
         </section>
       )}
       {step === 5 && (
-        <section className={styles.panel}>
-          <span className={styles.eyebrow}>MIGRATION SCOPE</span>
-          <h2>Review the application migration scope</h2>
-          <p>
-            {scope.workloads.length} workloads · {scope.namespaces.length}{" "}
-            namespaces · {scope.dependencies.length} associated resources
-          </p>
-          <ul className={styles.readiness}>
-            <li>Source assessment: completed</li>
-            <li>
-              Migration scope:{" "}
-              {savedScope && !dirty ? "saved" : "requires saving"}
-            </li>
-            <li>
-              Target compatibility:{" "}
-              {currentCompatibility
-                ? statusLabel(currentCompatibility.decision.path)
-                : "not evaluated"}
-            </li>
-            <li>
-              Source files &amp; images: review the S3 collection and export in
-              Migration scope. An export does not verify target readiness.
-            </li>
-            <li>
-              Open the admission plan to check package validation and dry-run
-              evidence.
-            </li>
-            <li>Persistent data migration is handled outside Navigan.</li>
-          </ul>
-          <p className={styles.warning}>
-            General migration approval is unavailable here. Admission and
-            workload staging each require a separate review.
-          </p>
+        <section className={ui.stack}>
+          <div className={ui.layout}>
+            <section className={ui.card}>
+              <h3>
+                <ClipboardCheck size={19} aria-hidden /> Review the application
+                migration scope
+              </h3>
+              <RecordFields
+                items={[
+                  ["Source assessment", "Completed"],
+                  [
+                    "Migration scope",
+                    savedScope && !dirty ? "Saved" : "Requires saving",
+                  ],
+                  ["Workloads", scope.workloads.length],
+                  ["Namespaces", scope.namespaces.join(", ")],
+                  ["Associated resources", scope.dependencies.length],
+                  [
+                    "Storage mappings",
+                    reviewedClaims +
+                      " of " +
+                      mappableClaims.length +
+                      " confirmed",
+                  ],
+                  [
+                    "Target compatibility",
+                    currentCompatibility
+                      ? statusLabel(currentCompatibility.decision.path)
+                      : "Not evaluated",
+                  ],
+                ]}
+              />
+              <p>
+                Source files &amp; images: review the S3 collection and export
+                in Migration scope. An export does not verify target readiness.
+              </p>
+              {hasPermission(identity, "migration.submit") && (
+                <Link
+                  href={`/migrations/${migration.migrationId}?view=feasibility`}
+                >
+                  Review feasibility assessment
+                </Link>
+              )}
+            </section>
+            <aside className={ui.stack}>
+              <Guidance title="Independent decisions">
+                General migration approval is unavailable here. Admission and
+                workload staging each require a separate review.
+              </Guidance>
+              <Guidance title="Data boundary">
+                Persistent data migration is handled outside Navigan.
+              </Guidance>
+            </aside>
+          </div>
           <MigrationActions
             back={
               <button onClick={() => go("target")}>

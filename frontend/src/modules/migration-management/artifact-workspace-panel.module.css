@@ -794,3 +794,31 @@
   width: 100%;
   min-width: 0;
 }
+
+.panel .overviewBack {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-self: start;
+  background: white;
+  border: 1px solid #cbd5df;
+  border-radius: 6px;
+  color: var(--navigan-text);
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.panel .workspaceControls .workspaceOptions button:disabled {
+  color: #354149 !important;
+}
+.panel .content[data-collection] {
+  scroll-margin-top: 14rem;
+}
+@media (max-width: 700px) {
+  .panel .content[data-collection] > nav[aria-label="Migration step actions"] {
+    position: static;
+  }
+  .content[data-collection] .workspaceOptions > div {
+    position: static;
+    box-shadow: none;
+  }
+}

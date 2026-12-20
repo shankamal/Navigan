@@ -107,7 +107,7 @@ export function RepositoryMatches({
     <div className={guide.guide}>
       <div className={guide.content}>
         <section className={guide.panel} aria-label="Source matches">
-          <div className={guide.sectionTitle}>
+          <div className={css.matchHeading}>
             <h2>
               <GitBranch size={17} aria-hidden />
               Source matches

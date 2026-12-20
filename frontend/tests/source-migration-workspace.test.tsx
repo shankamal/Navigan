@@ -734,10 +734,11 @@ it("guides files and images through one navigation toolbar and reuses an existin
     fireEvent.click(
       screen.getByRole("button", { name: "Continue to collection" }),
     );
-    await screen.findByRole("button", { name: "About Artifact workspace" });
+    await screen.findByRole("heading", { name: "Collect files and images" });
+    await screen.findByRole("table", { name: "Artifact collection summary" });
     expect(
-      screen.getByRole("button", { name: "Create workspace" }),
-    ).toBeDisabled();
+      screen.queryByRole("button", { name: "Create workspace" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Save scope draft" }),
     ).not.toBeInTheDocument();
@@ -747,9 +748,10 @@ it("guides files and images through one navigation toolbar and reuses an existin
     expect(
       within(navigation).queryByRole("button", { name: /Review & export/ }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Create workspace export" }),
-    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create export" })).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Review manifest inputs" }),
+    );
     expect(
       screen.getByRole("columnheader", { name: "S3 location" }),
     ).toBeVisible();
@@ -758,6 +760,12 @@ it("guides files and images through one navigation toolbar and reuses an existin
     await screen.findByRole("heading", {
       name: "Choose a Navigan-managed destination",
     });
+    expect(
+      screen.getByRole("heading", { name: "Target Compatibility" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Target Compatibility" }),
+    ).toBeVisible();
     expect(api.update).toHaveBeenCalledTimes(1);
   } finally {
     get.mockRestore();

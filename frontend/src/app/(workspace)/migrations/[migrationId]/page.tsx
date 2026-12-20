@@ -6,13 +6,18 @@ import { SourceConnectionEntry } from "@/modules/migration-management/source-con
 
 export default async function Page({
   params,
+  searchParams,
 }: {
+  searchParams: Promise<{ view?: string | string[] }>;
   params: Promise<{ migrationId: string }>;
 }) {
   await connection();
   const { migrationId } = await params;
   return isSourceFirstEnabled() ? (
-    <SourceConnectionEntry migrationId={migrationId} />
+    <SourceConnectionEntry
+      migrationId={migrationId}
+      feasibility={(await searchParams).view === "feasibility"}
+    />
   ) : (
     <MigrationDetails migrationId={migrationId} />
   );

@@ -240,3 +240,113 @@
 .embedded nav .actions > button:not(:last-child) {
   order: 1;
 }
+.current,
+.history,
+.empty {
+  background: white;
+  border: 1px solid #dce4eb;
+  border-radius: 11px;
+  padding: 20px 22px;
+}
+.current > h4,
+.empty > h3,
+.evidence > h4 {
+  font-size: 18px !important;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #172d43;
+}
+.current,
+.plan,
+.evidence,
+.historyEntry {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.plan {
+  gap: 16px;
+}
+.embedded .status {
+  border: 0;
+  padding: 0;
+}
+.embedded .planHeader {
+  padding-bottom: 12px;
+  border-bottom: 1px solid #dce4eb;
+}
+.embedded .actionCard,
+.embedded .scope {
+  align-content: start;
+  gap: 13px;
+  min-width: 0;
+  padding: 16px;
+}
+.embedded .scope dl,
+.embedded .deadlines {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+}
+.embedded .scope details {
+  margin-top: 13px;
+}
+.embedded .progress {
+  gap: 10px 18px;
+  border-block: 1px solid #e0e7ef;
+  padding-block: 14px;
+}
+.embedded .progress li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.embedded .evidence {
+  display: grid;
+  gap: 11px;
+  padding: 14px 0;
+  border: 0;
+  border-top: 1px solid #dce4eb;
+  border-radius: 0;
+}
+.embedded details.evidence {
+  display: block;
+}
+.embedded .evidence > :not(summary) {
+  margin-top: 3px;
+}
+.embedded .evidence ul:empty {
+  display: none;
+}
+.embedded .historyEntry summary {
+  color: #2f6b2d;
+}
+.embedded [aria-label="Target validation results"] {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.embedded .evidence section {
+  min-width: 0;
+}
+.embedded .evidence h5 {
+  font-size: 16px;
+  margin-block: 10px;
+}
+.embedded .evidence [role="alert"] {
+  padding: 11px 13px;
+  background: #fff8ed;
+  color: #854509;
+  border-left: 3px solid #ba7423;
+}
+@container (max-width:650px) {
+  .current,
+  .history,
+  .empty {
+    padding: 14px;
+  }
+  .embedded .scope,
+  .embedded .actionCard {
+    padding: 12px;
+  }
+}

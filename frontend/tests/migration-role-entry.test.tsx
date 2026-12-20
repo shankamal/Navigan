@@ -52,3 +52,24 @@ it("does not offer creation or discovery to an architect via a direct URL", () =
   expect(screen.queryByText("Discover inventory")).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("No workload review");
 });
+
+it.each([
+  ["CLOUD_ENGINEER", "ASSESSMENT_READY", false, "Discover inventory"],
+  ["CLOUD_ENGINEER", "ASSESSMENT_READY", true, "Independent assessment"],
+  ["CLOUD_ENGINEER", "SUBMITTED", true, "Independent assessment"],
+  ["CLOUD_ENGINEER", "DRAFT", true, "Connect cluster"],
+  ["PLATFORM_ARCHITECT", "ASSESSMENT_READY", true, "Review workload scope"],
+  ["PLATFORM_ARCHITECT", "SUBMITTED", true, "Independent assessment"],
+] as const)(
+  "routes the explicit feasibility view for %s at %s (requested %s)",
+  (role, status, feasibility, expected) => {
+    Object.assign(session, { role, status });
+    render(
+      <SourceConnectionEntry
+        migrationId="MIG-sample"
+        feasibility={feasibility}
+      />,
+    );
+    expect(screen.getByText(expected)).toBeVisible();
+  },
+);

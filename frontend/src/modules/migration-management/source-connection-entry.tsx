@@ -10,8 +10,10 @@ import { SourceConnectionScreen } from "./source-connection-screen";
 
 export function SourceConnectionEntry({
   migrationId,
+  feasibility = false,
 }: {
   migrationId: string;
+  feasibility?: boolean;
 }) {
   const { identity } = useAuth();
   const query = useMigration(migrationId);
@@ -40,6 +42,20 @@ export function SourceConnectionEntry({
       </section>
     );
   }
+  // The default engineer entry remains discovery. The report uses its own
+  // existing permission and status checks for every decision.
+  if (
+    feasibility &&
+    hasPermission(identity, "migration.submit") &&
+    [
+      "ASSESSMENT_READY",
+      "SUBMITTED",
+      "UNDER_REVIEW",
+      "APPROVED",
+      "REJECTED",
+    ].includes(query.data.status)
+  )
+    return <MigrationDetails migrationId={migrationId} />;
   return query.data.sourceConfiguration.discoveryMode === "MANUAL" &&
     query.data.status === "DRAFT" ? (
     <SourceConnectionScreen initialDraftId={migrationId} />
