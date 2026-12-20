@@ -672,8 +672,15 @@ describe("Cloud Engineer source guide", () => {
   async function start() {
     open();
     await identify();
-    click("Choose source cluster");
-    await screen.findByRole("heading", { name: "Choose a source cluster" });
+    expect(
+      screen.getByRole("heading", { name: "New migration assessment" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Source cluster" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Choose source cluster" }),
+    ).toBeNull();
   }
   async function add(ssm = true) {
     await start();
@@ -706,14 +713,12 @@ describe("Cloud Engineer source guide", () => {
     await identify();
     expect(screen.queryByLabelText(/Source cluster name/)).toBeNull();
     change(/Assessment name/, "short");
-    click("Choose source cluster");
-    expect(screen.getByText(/Assessment name must/)).toBeVisible();
-    change(/Assessment name/, "Payments migration");
-    click("Choose source cluster");
+
     fireEvent.click(
       screen.getByRole("radio", { name: /Register new cluster/ }),
     );
     click("Choose delivery method");
+    expect(screen.getByText(/Assessment name must/)).toBeVisible();
     expect(screen.getByText(/Enter a source cluster name/)).toBeVisible();
     expect(screen.queryByLabelText(/AWS account ID/)).toBeNull();
     expect(api.createSource).not.toHaveBeenCalled();
@@ -739,6 +744,20 @@ describe("Cloud Engineer source guide", () => {
     change(/Filter source locations/, "");
     fireEvent.click(screen.getByRole("radio", { name: /source-cluster/ }));
     click("Use selected cluster");
+    await screen.findByRole("heading", {
+      name: "Saved connector configuration",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Verify connection" }),
+    ).toBeNull();
+    expect(button("Connector setup")).toHaveAttribute("aria-current", "step");
+    expect(api.enroll).not.toHaveBeenCalled();
+    click("Continue to verification");
+    expect(button("Verification")).toHaveAttribute("aria-current", "step");
+    click("Back");
+    expect(button("Connector setup")).toHaveAttribute("aria-current", "step");
+    click("Continue to verification");
+    expect(api.createDraft).toHaveBeenCalledTimes(1);
     await screen.findByRole("button", { name: "Verify connection" });
     expect(api.createSource).not.toHaveBeenCalled();
     expect(api.install).not.toHaveBeenCalled();
@@ -755,6 +774,28 @@ describe("Cloud Engineer source guide", () => {
     click("Verify connection");
     expect(await screen.findByText("Ready for discovery")).toBeVisible();
     expect(button("Continue to discovery")).toBeEnabled();
+  });
+  it("saves the optional description with the selected cluster without starting delivery", async () => {
+    await start();
+    fireEvent.click(
+      await screen.findByRole("radio", { name: /source-cluster/ }),
+    );
+    change(/Description/, "Inspect workloads");
+    api.createDraft.mockImplementationOnce(async (input) => ({
+      ...input,
+      migrationId: "MIG-fixture",
+      description: input.description,
+      sourceConfiguration: input.source,
+    }));
+    click("Save draft");
+    await screen.findByRole("heading", {
+      name: "Saved connector configuration",
+    });
+    expect(api.createDraft.mock.calls[0][0].description).toBe(
+      "Inspect workloads",
+    );
+    expect(api.install).not.toHaveBeenCalled();
+    expect(api.enroll).not.toHaveBeenCalled();
   });
   it("saves only on explicit action and never installs on Save draft", async () => {
     await add();
@@ -866,9 +907,12 @@ describe("Cloud Engineer source guide", () => {
       },
     });
     open();
-    await screen.findByRole("button", { name: "Verify connection" });
+    await screen.findByRole("heading", {
+      name: "Saved connector configuration",
+    });
     click("Back");
-    expect(button("Review connection")).toBeEnabled();
+    expect(button("Review connector setup")).toBeEnabled();
+    expect(button("Verification")).toBeDisabled();
     expect(api.createDraft).not.toHaveBeenCalled();
   });
 });

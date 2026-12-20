@@ -780,3 +780,13 @@
   border-color: #dce3ea;
   color: #2f6b2d;
 }
+.workspace .scopeTabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 700px) {
+  .workspace[data-inspection] > nav[aria-label="Migration step actions"] {
+    position: static;
+  }
+}

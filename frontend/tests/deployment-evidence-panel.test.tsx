@@ -797,23 +797,67 @@ it("allows candidate confirmation inside the selected scope without returning to
   await waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
 });
 
-it("keeps source analysis visible when selected workload details are collapsed", async () => {
-  open({
-    selectedKeys: new Set([scopeKey(workload)]),
-    collapseWorkloads: true,
-  });
+it("shows selected file paths and evidence without expanding the old table", async () => {
+  open({ selectedKeys: new Set([scopeKey(workload)]) });
   expect(
-    await screen.findByRole("button", {
-      name: /Check sources/,
-    }),
+    await screen.findByRole("button", { name: "Check sources" }),
   ).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "Inspect api in payments" }),
-  ).not.toBeInTheDocument();
-  fireEvent.click(
-    await screen.findByText("Inspect selected workload evidence (1)"),
-  );
   expect(
     screen.getByRole("button", { name: "Inspect api in payments" }),
   ).toBeVisible();
+  expect(
+    screen.getByLabelText("Source definition for api in payments"),
+  ).toHaveDisplayValue("charts/Chart.yaml");
+  expect(screen.getByText("1 of 1")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Workload or image"), {
+    target: { value: "no-such-image" },
+  });
+  expect(screen.queryByText("api")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Workload or image"), {
+    target: { value: "customer/api" },
+  });
+  expect(screen.getByText("api")).toBeVisible();
+  fireEvent.click(screen.getByText("Inspect commit and file paths"));
+  expect(screen.getByText("b".repeat(40))).toBeVisible();
+  expect(api.saveSettings).not.toHaveBeenCalled();
+});
+it("confirms the chosen file and revision only on explicit confirmation", async () => {
+  const second = {
+    ...row.candidates[0],
+    filePath: "manifests/api.yaml",
+    commit: "c".repeat(40),
+  };
+  api.evidence.mockResolvedValue({
+    ...report,
+    workloads: [{ ...row, candidates: [row.candidates[0], second] }],
+  });
+  open({ selectedKeys: new Set([scopeKey(workload)]), editMatches: true });
+  const field = await screen.findByLabelText(
+    "Source definition for api in payments",
+  );
+  await waitFor(() => expect(field).toBeEnabled());
+  fireEvent.change(field, {
+    target: { value: field.querySelectorAll("option")[2].value },
+  });
+  expect(api.saveSettings).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm source" }));
+  await waitFor(() => expect(api.saveSettings).toHaveBeenCalledTimes(1));
+  expect(api.saveSettings.mock.calls[0][2].confirmations[0]).toMatchObject({
+    ...workload,
+    filePath: second.filePath,
+    commit: second.commit,
+  });
+});
+it("does not confirm stale source matches or silently omit a selected workload", async () => {
+  api.evidence.mockResolvedValue({ ...report, analysisCurrent: false });
+  open({
+    selectedKeys: new Set([scopeKey(workload)]),
+    editMatches: true,
+    scopeWorkloads: [workload, { ...workload, name: "not-reported" }],
+  });
+  expect(await screen.findByText("not-reported")).toBeVisible();
+  expect(
+    screen.getByLabelText("Source definition for api in payments"),
+  ).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Confirm source" })).toBeNull();
 });

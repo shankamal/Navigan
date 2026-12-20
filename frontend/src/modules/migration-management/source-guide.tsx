@@ -9,9 +9,11 @@ import {
   CircleAlert,
   ClipboardList,
   Clock3,
+  Server,
+  Save,
+  Cable,
   Eye,
   Info,
-  LockKeyhole,
   Search,
   ShieldCheck,
 } from "lucide-react";
@@ -22,8 +24,7 @@ import { PlatformIcon } from "./platform-icon";
 import css from "./source-guide.module.css";
 
 const steps = {
-  assessment: "Assessment",
-  cluster: "Source cluster",
+  assessment: "Assessment & source",
   setup: "Connector setup",
   verification: "Verification",
 };
@@ -143,7 +144,11 @@ function Connections({ p }: { p: GuideProps }) {
           <option value="OTHER">Other</option>
         </select>
       </div>
-      {p.listError ? (
+      {!p.customerReady ? (
+        <p className={css.note}>
+          Select an active customer to see registered sources.
+        </p>
+      ) : p.listError ? (
         <div role="alert">
           Unable to load source clusters.{" "}
           <button
@@ -169,10 +174,10 @@ function Connections({ p }: { p: GuideProps }) {
           aria-label="Connected source cluster"
         >
           <div className={css.columns} aria-hidden="true">
-            <span>Source cluster</span>
+            <span>Registered source</span>
             <span>Location</span>
-            <span>Last connected</span>
-            <span>Status</span>
+            <span>Last seen</span>
+            <span>Connection</span>
           </div>
           {items.map((item) => {
             const chosen = selected?.sourceClusterId === item.sourceClusterId;
@@ -191,10 +196,9 @@ function Connections({ p }: { p: GuideProps }) {
                     onChange={() => p.choose(item)}
                     disabled={p.locked}
                   />
-                  <PlatformIcon platform="KUBERNETES" />
+
                   <span>
                     <strong>{item.name}</strong>
-                    <small>{item.distribution || "Kubernetes"}</small>
                   </span>
                 </span>
                 <span>{place(item)}</span>
@@ -214,18 +218,6 @@ function Connections({ p }: { p: GuideProps }) {
               </label>
             );
           })}
-        </div>
-      )}
-      {selected && (
-        <div className={css.success}>
-          <CheckCircle2 size={17} />
-          <div>
-            <strong>Selected cluster · {selected.name}</strong>
-            <p>
-              Verify the connector heartbeat after saving. Reusing a
-              registration does not install a connector.
-            </p>
-          </div>
         </div>
       )}
     </>
@@ -457,75 +449,48 @@ function Verification({ p, verified }: { p: GuideProps; verified: boolean }) {
   );
 }
 function Guidance({ p }: { p: GuideProps }) {
-  if (p.page === "assessment")
-    return (
-      <>
-        <section className={css.panel}>
-          <h2>Getting started</h2>
-          <ol className={css.timeline}>
-            <li>
-              <Clock3 />
-              <div>
-                <strong>Name the assessment</strong>
-                <p>Choose an active customer.</p>
-              </div>
-            </li>
-            <li>
-              <LockKeyhole />
-              <div>
-                <strong>Connect a source</strong>
-                <p>Reuse a connection or set one up.</p>
-              </div>
-            </li>
-            <li>
-              <LockKeyhole />
-              <div>
-                <strong>Discover workloads</strong>
-                <p>Inspect the source before choosing scope.</p>
-              </div>
-            </li>
-          </ol>
-        </section>
-        <section className={css.panel}>
-          <h2>
-            <ClipboardList size={19} /> Before you start
-          </h2>
-          <p>
-            Have your cluster name and connector access ready. You can reuse an
-            existing customer registration.
-          </p>
-        </section>
-      </>
-    );
-  const registration =
-    p.existing || p.page === "verification" ? p.selected : undefined;
+  const registration = p.existing || p.saved ? p.selected : undefined;
   return (
     <>
       <section className={css.panel}>
         <h2>
-          {p.page === "cluster" && !p.existing
+          <Server size={17} aria-hidden />
+          {p.page === "assessment" && !p.existing
             ? "New connection"
             : "Source details"}
         </h2>
         <dl className={css.facts}>
-          <div>
-            <dt>Customer</dt>
-            <dd>{p.customer || "—"}</dd>
-          </div>
-          <div>
-            <dt>Cluster</dt>
-            <dd>
-              {registration?.name ||
-                (!p.existing && p.clusterName) ||
-                "Not selected"}
-            </dd>
-          </div>
+          {(!registration || p.page === "verification") && (
+            <>
+              {" "}
+              <div>
+                <dt>Customer</dt>
+                <dd>{p.customer || "—"}</dd>
+              </div>
+              <div>
+                <dt>Cluster</dt>
+                <dd>
+                  {registration?.name ||
+                    (!p.existing && p.clusterName) ||
+                    "Not selected"}
+                </dd>
+              </div>
+            </>
+          )}
           <div>
             <dt>Platform</dt>
-            <dd>Self-managed Kubernetes</dd>
+            <dd>{registration?.distribution || "Kubernetes"}</dd>
           </div>
           <div>
-            <dt>Location</dt>
+            <dt>Management</dt>
+            <dd>Self-managed</dd>
+          </div>
+          <div>
+            <dt>Access</dt>
+            <dd>Read-only</dd>
+          </div>
+          <div>
+            <dt>Region / site</dt>
             <dd>
               {registration
                 ? place(registration)
@@ -533,6 +498,18 @@ function Guidance({ p }: { p: GuideProps }) {
             </dd>
           </div>
           {registration && (
+            <div>
+              <dt>Connector</dt>
+              <dd>
+                {registration.status === "CONNECTED"
+                  ? "Connected"
+                  : registration.status === "STALE"
+                    ? "Stale"
+                    : "Pending"}
+              </dd>
+            </div>
+          )}
+          {registration && p.page === "verification" && (
             <div>
               <dt>Delivery</dt>
               <dd>{methods[registration.deliveryMethod]}</dd>
@@ -562,7 +539,7 @@ function Guidance({ p }: { p: GuideProps }) {
           </details>
         )}
       </section>
-      {p.page === "setup" && (
+      {p.page === "setup" && !p.saved && (
         <div className={css.warning}>
           <CircleAlert size={18} />
           <div>
@@ -582,10 +559,18 @@ function Guidance({ p }: { p: GuideProps }) {
       <div className={css.hint}>
         <Eye size={18} />
         <div>
-          <strong>Read-only access</strong>
+          <strong>
+            {p.existing ? "Reuse a connection" : "Read-only access"}
+          </strong>
+          {p.existing && (
+            <p>
+              Review the saved connector setup before verifying its heartbeat.
+              Reusing a cluster does not reinstall the connector.
+            </p>
+          )}
           <p>
-            Discovery collects sanitized metadata. Credentials, Secret values
-            and application data stay at the source.
+            Discovery collects sanitized metadata only. Credentials, Secret
+            values and application data stay at the source.
           </p>
         </div>
       </div>
@@ -609,7 +594,7 @@ export function SourceGuide(p: GuideProps) {
   }, [p.verifiedAt]);
   const verified = Boolean(p.saved && p.verifiedAt && expired !== p.verifiedAt);
   const details = page === "assessment";
-  const pick = page === "cluster";
+
   const setup = page === "setup";
   const check = page === "verification";
   const source = p.existing ? p.selected : undefined;
@@ -619,34 +604,22 @@ export function SourceGuide(p: GuideProps) {
     p.sources.some((item) => item.sourceClusterId === source.sourceClusterId),
   );
   const title = details
-    ? "Create a migration assessment"
-    : pick
-      ? existing
-        ? "Choose a source cluster"
-        : "Register a source cluster"
-      : setup
-        ? p.delivery === "AWS_SSM"
-          ? "Set up the source connector"
-          : "Prepare connector configuration"
-        : verified
-          ? "Source connection verified"
-          : p.blocked || p.error
-            ? "Resolve a connection issue"
-            : "Check the source connection";
+    ? "New migration assessment"
+    : setup
+      ? "Connector setup"
+      : verified
+        ? "Source connection verified"
+        : p.blocked || p.error
+          ? "Resolve a connection issue"
+          : "Check the source connection";
   const subtitle = details
-    ? "Give the assessment a recognizable name and choose the customer that owns the source."
-    : pick
-      ? existing
-        ? "Reuse an existing registration or register a new Kubernetes source for this customer."
-        : "Identify where the cluster runs to see the available connector methods."
-      : setup
-        ? "Choose how to deliver the read-only connector to the source cluster."
-        : "Review the latest connector signal before starting discovery.";
-  const previous = pick
-    ? "assessment"
-    : setup || existing
-      ? "cluster"
-      : "setup";
+    ? "Select an active customer and connect the source cluster for this assessment."
+    : setup
+      ? p.saved
+        ? "Review the saved connector before checking its heartbeat."
+        : "Choose how to deliver the read-only connector to the source cluster."
+      : "Review the latest connector signal before starting discovery.";
+  const previous = setup ? "assessment" : "setup";
   useEffect(() => {
     if (previousPage.current === page) return;
     previousPage.current = page;
@@ -659,9 +632,10 @@ export function SourceGuide(p: GuideProps) {
       type="submit"
       name="intent"
       value={install ? "connect" : "draft"}
-      disabled={!p.canSave || (pick && !available)}
+      disabled={!p.canSave || (details && (!available || !p.customerReady))}
       className={install ? "button button-primary" : "button button-secondary"}
     >
+      {!install && <Save size={15} aria-hidden />}
       {label}
       {install && <ArrowRight size={16} />}
     </button>
@@ -677,10 +651,18 @@ export function SourceGuide(p: GuideProps) {
             </h1>
             <p>{subtitle}</p>
           </div>
-          <Link className="button button-secondary" href="/migrations">
-            <ArrowLeft size={15} />
-            All migrations
-          </Link>
+          <div className={css.headingActions}>
+            <Link className="button button-secondary" href="/migrations">
+              <ArrowLeft size={15} />
+              All migrations
+            </Link>
+            {details && existing && p.selected && (
+              <strong>
+                <CheckCircle2 size={15} aria-hidden />
+                Source selected
+              </strong>
+            )}
+          </div>
         </header>
       </WorkspaceHeading>
       <MigrationNavigation
@@ -694,9 +676,8 @@ export function SourceGuide(p: GuideProps) {
           {(Object.keys(steps) as SourceStep[]).map((key) => {
             const enabled =
               key === "assessment" ||
-              (key === "cluster" && !details) ||
-              (key === "setup" && !existing && check) ||
-              (key === "verification" && p.saved);
+              (key === "setup" && (check || (existing && p.saved))) ||
+              (key === "verification" && setup && p.saved);
             return (
               <button
                 key={key}
@@ -705,6 +686,13 @@ export function SourceGuide(p: GuideProps) {
                 disabled={locked || !enabled || page === key}
                 onClick={() => navigate(key)}
               >
+                {key === "assessment" ? (
+                  <ClipboardList size={15} aria-hidden />
+                ) : key === "setup" ? (
+                  <Cable size={15} aria-hidden />
+                ) : (
+                  <ShieldCheck size={15} aria-hidden />
+                )}
                 {steps[key]}
               </button>
             );
@@ -719,40 +707,17 @@ export function SourceGuide(p: GuideProps) {
                 {p.error}
               </div>
             )}
-            {(details || pick) && (
-              <>
-                <h2>Assessment details</h2>
-                <div className={css.identity}>{p.assessmentFields}</div>
-              </>
-            )}
             {details && (
               <>
-                <h2 className={css.scope}>Migration scope</h2>
-                <div className={css.success}>
-                  <CheckCircle2 size={18} />
-                  <div>
-                    <strong>Workload migration</strong>
-                    <p>
-                      Assess application workloads and their Kubernetes
-                      dependencies.
-                    </p>
-                  </div>
-                </div>
-                <div className={css.note}>
-                  <Info size={18} />
-                  <div>
-                    <strong>Read-only assessment</strong>
-                    <p>
-                      Navigan inspects workload metadata without changing your
-                      applications.
-                    </p>
-                  </div>
-                </div>
-              </>
-            )}
-            {pick && (
-              <>
-                <h2>Source connection</h2>
+                <h2>
+                  <ClipboardList size={17} aria-hidden />
+                  Assessment details
+                </h2>
+                <div className={css.identity}>{p.assessmentFields}</div>
+                <h2 className={css.scope}>
+                  <Server size={17} aria-hidden />
+                  Source cluster
+                </h2>
                 <div
                   className={css.options}
                   role="radiogroup"
@@ -776,11 +741,6 @@ export function SourceGuide(p: GuideProps) {
                             ? "Use connected cluster"
                             : "Register new cluster"}
                         </strong>
-                        <small>
-                          {value
-                            ? "Reuse a read-only connector."
-                            : "Create a new registration."}
-                        </small>
                       </span>
                     </label>
                   ))}
@@ -802,8 +762,48 @@ export function SourceGuide(p: GuideProps) {
             )}
             {setup && (
               <>
-                <h2>Connector delivery</h2>
-                <DeliveryOptions p={p} />
+                {p.saved && p.selected ? (
+                  <>
+                    <h2>
+                      <Cable size={17} aria-hidden />
+                      Saved connector configuration
+                    </h2>
+                    <dl className={css.checks}>
+                      <div>
+                        <dt>Source cluster</dt>
+                        <dd>{p.selected.name}</dd>
+                      </div>
+                      <div>
+                        <dt>Delivery method</dt>
+                        <dd>
+                          {methods[p.selected.deliveryMethod] ?? "Not reported"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Last seen</dt>
+                        <dd>{lastConnected(p.selected)}</dd>
+                      </div>
+                      <div>
+                        <dt>Access</dt>
+                        <dd>Read-only</dd>
+                      </div>
+                    </dl>
+                    <div className={css.note}>
+                      <Info size={17} />
+                      <p>
+                        Continue to verification to check the current heartbeat.
+                        If setup is incomplete, review the installation or
+                        recovery options there.
+                      </p>
+                    </div>
+                    {p.references}
+                  </>
+                ) : (
+                  <>
+                    <h2>Connector delivery</h2>
+                    <DeliveryOptions p={p} />
+                  </>
+                )}
               </>
             )}
             {check && <Verification p={p} verified={verified} />}
@@ -828,40 +828,39 @@ export function SourceGuide(p: GuideProps) {
               <ArrowLeft size={16} /> Back
             </button>
           )}
+          {details && (
+            <small>Workloads only. Data migration is separate.</small>
+          )}
           <div>
-            {details && (
+            {details && !existing && (
               <button
                 type="button"
-                className="button button-primary"
-                disabled={!p.canSave || !p.customerReady}
-                onClick={() => navigate("cluster")}
-              >
-                Choose source cluster <ArrowRight size={16} />
-              </button>
-            )}
-            {pick && !existing && (
-              <button
-                type="button"
-                disabled={locked}
+                disabled={locked || !p.customerReady}
                 className="button button-primary"
                 onClick={() => navigate("setup")}
               >
                 Choose delivery method <ArrowRight size={16} />
               </button>
             )}
-            {pick &&
+            {details &&
               existing &&
               (p.saved ? (
                 <button
                   className="button button-primary"
                   type="button"
                   disabled={locked}
-                  onClick={() => navigate("verification")}
+                  onClick={() => navigate("setup")}
                 >
-                  Review connection <ArrowRight size={16} />
+                  Review connector setup <ArrowRight size={16} />
                 </button>
               ) : (
-                submit(p.draft ? "Save changes" : "Use selected cluster", true)
+                <>
+                  {!p.draft && submit("Save draft", false)}
+                  {submit(
+                    p.draft ? "Save changes" : "Use selected cluster",
+                    true,
+                  )}
+                </>
               ))}
             {setup &&
               (p.saved ? (
@@ -871,7 +870,7 @@ export function SourceGuide(p: GuideProps) {
                   disabled={locked}
                   onClick={() => navigate("verification")}
                 >
-                  Review connection <ArrowRight size={16} />
+                  Continue to verification <ArrowRight size={16} />
                 </button>
               ) : (
                 <>

@@ -175,6 +175,9 @@
   flex-wrap: wrap;
 }
 .tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--sub);
   font-weight: 600;
   background: none;
@@ -196,7 +199,7 @@
   gap: var(--navigan-space-lg);
 }
 .content {
-  grid-template-columns: minmax(0, 2.2fr) minmax(265px, 1fr);
+  grid-template-columns: minmax(0, 2.38fr) minmax(248px, 1fr);
   margin-bottom: 20px;
 }
 .panel {
@@ -261,11 +264,15 @@
   height: 16px;
 }
 .guide .identity fieldset {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 12px 18px;
 }
 .guide details {
   margin-top: 12px;
+}
+.guide .identity fieldset > label:last-child {
+  grid-column: 1/-1;
 }
 .guide .identity details {
   position: static;
@@ -296,7 +303,7 @@
   gap: 10px;
   flex: 1 1 145px;
   min-width: 0;
-  padding: 14px 12px;
+  padding: 10px 12px;
   border: 1px solid #c9d5e0;
   border-radius: 8px;
 }
@@ -340,7 +347,7 @@
   grid-template-columns: minmax(0, 1.7fr) 1fr 1fr minmax(86px, 0.8fr);
   align-items: center;
   gap: 10px;
-  padding: 13px 10px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--line);
 }
 .columns {
@@ -365,7 +372,7 @@
   gap: 4px;
   padding: 3px 7px;
   border-radius: 12px;
-  background: #fff3df;
+  background: white;
   color: #86550c;
   font-size: 12px;
   font-weight: 600;
@@ -505,7 +512,7 @@
     flex: auto;
   }
 }
-@container (max-width:980px) {
+@container (max-width:880px) {
   .content {
     grid-template-columns: 1fr;
   }
@@ -518,6 +525,7 @@
 }
 @container (max-width:690px) {
   .side,
+  .guide .identity fieldset,
   .guide fieldset {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -525,12 +533,13 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .tabs {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     margin-bottom: 12px;
   }
   .tabs button {
+    margin-right: 10px;
     padding: 9px 0;
   }
   .columns {
@@ -584,4 +593,230 @@
 .guide .panel,
 .guide .side > section {
   border-radius: 8px;
+}
+
+.guide .facts > div {
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.guide .facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.guide .facts dt {
+  flex-shrink: 0;
+}
+.guide .side h2 {
+  margin-bottom: 10px;
+}
+.guide .tip,
+.guide .side .hint {
+  background: white;
+  padding: 16px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  position: relative;
+}
+.guide .tip:before,
+.guide .side .hint:before {
+  content: "";
+  position: absolute;
+  top: 16px;
+  left: 0;
+  height: 22px;
+  width: 3px;
+  background: #215ba9;
+}
+.guide .side .hint p,
+.guide .tip p {
+  font-size: 13px;
+  color: var(--sub);
+  margin-top: 6px;
+}
+.guide .side .hint > svg {
+  display: none;
+}
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.guide .sectionTitle :is(h2, h3) {
+  margin: 0;
+}
+.guide .sectionTitle:not(:first-child) {
+  margin-top: 16px;
+}
+.guide .sectionTitle :is(button, a),
+.guide button.textAction {
+  color: var(--forest);
+  background: none;
+  border: none;
+  min-height: 26px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0;
+  box-shadow: none;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.guide .sectionTitle :is(button:enabled, a):hover,
+.guide button.textAction:enabled:hover {
+  text-decoration: underline;
+}
+.guide button.textAction:disabled,
+.guide .sectionTitle button:disabled {
+  color: var(--sub);
+  opacity: 0.7;
+}
+.tableWrap {
+  max-width: 100%;
+  overflow: auto;
+}
+.guide .table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+  table-layout: fixed;
+  color: var(--ink);
+}
+.guide .table :is(th, td) {
+  background: white;
+  text-align: left;
+  vertical-align: middle;
+  padding: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.guide .table th {
+  font-weight: 600;
+}
+.guide .table thead th {
+  background: #edf1f5;
+  color: var(--sub);
+  font-size: 12px;
+}
+.guide .table thead th:first-child {
+  border-top-left-radius: 6px;
+}
+.guide .table thead th:last-child {
+  border-top-right-radius: 6px;
+}
+.guide .identity input,
+.guide .identity select,
+.guide .filters input,
+.guide .filters select {
+  height: 36px;
+}
+@media (max-width: 740px) {
+  .guide .content,
+  .guide .side,
+  .guide .identity fieldset {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .guide .table :is(th, td) {
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+  .guide .table {
+    min-width: 375px;
+  }
+}
+.headingActions {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
+.headingActions strong,
+.withIcon {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.headingActions strong {
+  font-size: 13px;
+  color: #2f6b2d;
+}
+.guide .panel h2 {
+  font-size: 17px !important;
+}
+.guide .panel h2 svg,
+.withIcon svg {
+  color: #315c89;
+  flex-shrink: 0;
+}
+.guide .panel .facts > div {
+  padding: 8px 0;
+}
+.guide .panel .facts dd {
+  font-size: 13px;
+}
+.guide .table tr :is(td, th) {
+  text-transform: none !important;
+  letter-spacing: normal !important;
+  line-height: 1.32 !important;
+  color: var(--ink);
+  font-size: 13px !important;
+}
+.guide .table thead tr th {
+  font-size: 12px !important;
+  color: var(--sub);
+  background: #edf1f5;
+  padding-block: 8px;
+}
+.guide .table tbody tr th {
+  font-weight: 600;
+}
+.guide .tip p {
+  font-size: 13px !important;
+  line-height: 1.44 !important;
+}
+.guide .tabs button[aria-current] {
+  box-shadow: none;
+  border-bottom: 3px solid #2f6b2d;
+  opacity: 1;
+}
+.guide .identity fieldset {
+  row-gap: 8px;
+}
+.guide .panel > .scope {
+  padding-top: 12px;
+  margin-top: 14px !important;
+  margin-bottom: 12px;
+}
+.guide .filters select {
+  width: 33%;
+}
+.guide .columns,
+.guide .row {
+  padding-block: 7px;
+}
+@media (max-width: 740px) {
+  .guide .filters select {
+    width: 100%;
+  }
+  .headingActions {
+    justify-items: start;
+  }
+}
+.heading h1 + p,
+.guide .panel > strong + p {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+  margin-top: 5px;
+}
+.guide .panel .table tbody th {
+  position: static;
 }

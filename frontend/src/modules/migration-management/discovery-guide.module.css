@@ -1,51 +1,104 @@
-.verified,
-.done,
-.cluster svg {
+.verified {
   color: var(--forest);
-}
-.cluster,
-.steps li,
-.steps small,
-.steps li > span,
-.filters,
-.severity button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.cluster {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 16px;
 }
 .steps {
   padding: 0;
   list-style: none;
 }
 .steps li {
-  padding: 18px 0;
-  gap: 14px;
+  display: flex;
+  position: relative;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 13px 2px;
 }
-.steps li + li {
-  border-top: 1px solid var(--line);
+.steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 30px;
+  bottom: -18px;
+  width: 1px;
+  background: #d6e0eb;
+}
+.steps li::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  left: 39px;
+  height: 1px;
+  background: #dce3ea;
 }
 .steps li > span {
   flex: none;
-  justify-content: center;
-  background: #edf4fa;
-  color: #476e90;
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-}
-.steps li:nth-child(2) > span {
+  position: relative;
+  display: grid;
+  place-items: center;
   background: #fff;
-  color: #37755c;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 600;
+  width: 25px;
+  height: 25px;
+  border: 1px solid #bfcdd9;
+  border-radius: 50%;
 }
-.steps li:nth-child(3) > span {
-  background: #f2eff8;
-  color: #796499;
+.steps [data-state="active"] > span {
+  background: #215ba9;
+  border-color: #215ba9;
+  color: white;
 }
-.steps li small,
+.steps [data-state="done"] > span {
+  color: var(--forest);
+  border-color: currentColor;
+}
+.steps li small {
+  font-weight: 600;
+  margin-left: auto;
+  flex: none;
+}
+.steps li[data-state="done"] small {
+  color: var(--forest);
+}
+.steps li[data-state="active"] small {
+  color: #205aaa;
+}
+.steps li p,
+.caption {
+  font-size: 13px;
+  line-height: 1.5;
+}
+p.caption {
+  margin-top: 16px;
+}
+.headerStatus {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
+.headerStatus span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #84520b;
+  font-size: 13px;
+  font-weight: 600;
+}
+.headerStatus [data-positive="true"] {
+  color: #256729;
+}
+.summary {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.filters,
+.severity button,
+.level {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .level {
   background: #f1f4f7;
   color: #52667b;
@@ -54,14 +107,8 @@
   padding: 4px 10px;
   gap: 5px;
   font-weight: 500;
-  margin-left: auto;
   flex: none;
 }
-.steps li[data-state="done"] small {
-  background: #fff;
-  color: #235e31;
-}
-.steps li[data-state="active"] small,
 .level[data-level="INFO"] {
   background: #edf4fc;
   color: #2a5987;

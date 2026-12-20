@@ -35,6 +35,7 @@ import shared from "./source-connection-screen.module.css";
 import styles from "./source-discovery-screen.module.css";
 import journey from "./discovery-journey.module.css";
 import { MigrationActions } from "./migration-actions";
+import { InventoryExplorer, namespaceCategory } from "./inventory-explorer";
 import { InventoryComposition } from "./inventory-composition";
 import flow from "./migration-experience.module.css";
 
@@ -379,14 +380,31 @@ export function SourceDiscoveryScreen({
       )}
     </>
   );
-  const workspaceControls = (
+  const workspaceControls = (inventoryView = false, back?: () => void) => (
     <MigrationActions
       back={
-        <Link href="/migrations">
-          <ArrowLeft size={15} /> Back to assessments
-        </Link>
+        inventoryView ? (
+          <button onClick={back}>
+            <ArrowLeft size={15} />
+            Back
+          </button>
+        ) : guided && sourceId ? (
+          <Link href={`/migrations/${migrationId}/source-access`}>
+            <ArrowLeft size={15} /> Back to access
+          </Link>
+        ) : (
+          <Link href="/migrations">
+            <ArrowLeft size={15} /> Back to assessments
+          </Link>
+        )
       }
-      status={guided ? undefined : phase}
+      status={
+        guided
+          ? ready
+            ? "Review the assessment before choosing workloads."
+            : "When complete, continue to Migration scope."
+          : phase
+      }
     >
       {startDiscoveryControl}
       {ready && migration.status === "ASSESSMENT_READY" && (
@@ -405,7 +423,15 @@ export function SourceDiscoveryScreen({
           {busy ? "Starting…" : "Refresh discovery"}
         </button>
       )}
-      {ready && !query.isError && (!guided || verifiedSource) ? (
+      {inventoryView &&
+      ready &&
+      !query.isError &&
+      verifiedSource &&
+      assessment ? (
+        <button data-primary onClick={() => setReviewView("assessment")}>
+          Review findings <ArrowRight size={16} />
+        </button>
+      ) : ready && !query.isError && (!guided || verifiedSource) ? (
         <Link className={flow.primary} href={`/migrations/${migrationId}/plan`}>
           Continue to migration scope <ArrowRight size={16} />
         </Link>
@@ -425,57 +451,114 @@ export function SourceDiscoveryScreen({
       (n, [kind, count]) => n + (workloadKinds.has(kind) ? count : 0),
       0,
     );
-  const metrics =
-    guided && catalogue && !inventory
-      ? [
-          ["Namespaces", namespaces.length, "Namespace catalogue records"],
-          [
-            "Workload controllers",
-            namespaces.reduce(
-              (n, item) => n + catalogueWorkloads(item.resourceCounts),
-              0,
-            ),
-            "Catalogue count including Jobs and CronJobs",
-          ],
-          [
-            "Services",
-            namespaces.reduce(
-              (n, item) => n + (item.resourceCounts.Service ?? 0),
-              0,
-            ),
-            "Services across discovered namespaces",
-          ],
-          [
-            "Storage claims",
-            namespaces.reduce(
-              (n, item) => n + (item.resourceCounts.PersistentVolumeClaim ?? 0),
-              0,
-            ),
-            "Persistent volume claims in the namespace catalogue",
-          ],
-        ]
-      : [
-          [
-            "Namespaces",
-            catalogue ? namespaces.length : null,
-            "Discovered namespace records",
-          ],
-          [
-            "Workload controllers",
-            inventory ? summary.controllers + summary.batch : null,
-            `${summary.controllers} Deployment / StatefulSet / DaemonSet · ${summary.batch} Job / CronJob`,
-          ],
-          [
-            "Resources collected",
-            inventory?.resourceCount ?? null,
-            "All supported objects, including dependencies and cluster-scoped resources",
-          ],
-          [
-            "Finding observations",
-            assessment ? findings.length : null,
-            `${allFindingGroups.length} issue group${allFindingGroups.length === 1 ? "" : "s"} · one resource can have several observations`,
-          ],
-        ];
+  const metrics = [
+    [
+      "Namespaces",
+      catalogue ? namespaces.length : null,
+      "Discovered namespace records",
+    ],
+    [
+      "Workload controllers",
+      inventory ? summary.controllers + summary.batch : null,
+      `${summary.controllers} Deployment / StatefulSet / DaemonSet · ${summary.batch} Job / CronJob`,
+    ],
+    [
+      "Resources collected",
+      inventory?.resourceCount ?? null,
+      "All supported objects, including dependencies and cluster-scoped resources",
+    ],
+    [
+      "Finding observations",
+      assessment ? findings.length : null,
+      `${allFindingGroups.length} issue group${allFindingGroups.length === 1 ? "" : "s"} · one resource can have several observations`,
+    ],
+  ];
+  function inspectNamespace(name: string) {
+    setResourceSearch("");
+    setResourceKind("");
+    setNamespace(name);
+    setResourcePage(0);
+    setShowResources(true);
+  }
+  const sourceEvidence = (
+    <section className={shared.panel} aria-labelledby="source-evidence">
+      <h2 id="source-evidence">
+        Source evidence{" "}
+        <HelpTip label="Source evidence">
+          Sanitized inventory only. Secret values and kubeconfig contents are
+          not displayed.
+        </HelpTip>
+      </h2>
+      <dl className={shared.facts}>
+        <div>
+          <dt>Kubernetes version</dt>
+          <dd>
+            {inventory?.sourceKubernetesVersion ??
+              catalogue?.sourceKubernetesVersion ??
+              "Not reported"}
+          </dd>
+        </div>
+        <div>
+          <dt>Nodes</dt>
+          <dd>{catalogue?.nodeCount ?? "Not reported"}</dd>
+        </div>
+        <div>
+          <dt>Architectures</dt>
+          <dd>{catalogue?.architectures.join(", ") || "Not reported"}</dd>
+        </div>
+        <div>
+          <dt>Observed at</dt>
+          <dd>
+            {formatObservedTime(inventory?.observedAt ?? catalogue?.observedAt)}
+          </dd>
+        </div>
+      </dl>
+      <InventoryComposition kinds={summary.kinds} />
+    </section>
+  );
+  const inventoryBreakdown = inventory && (
+    <details className={styles.countBreakdown}>
+      <summary>How these totals are calculated</summary>
+      <p>
+        These are inventory object counts, not distinct applications. Jobs and
+        CronJobs are counted separately; a CronJob can create multiple Jobs. All
+        discovered evidence remains available.
+      </p>
+      <p>
+        Workload namespace hints: {summary.workloads.application}{" "}
+        application/shared · {summary.workloads.platform} known platform ·{" "}
+        {summary.workloads.cluster} without namespace. Namespace names are
+        hints, not confirmed application ownership or migration eligibility.
+      </p>
+      {(summary.repeatedIdentities > 0 ||
+        inventory.resourceCount !== resources.length) && (
+        <p role="status" className={styles.caution}>
+          Inventory consistency review: {inventory.resourceCount} reported
+          resources, {resources.length} collected records,{" "}
+          {summary.repeatedIdentities} repeated resource identities. Raw counts
+          are preserved for investigation.
+        </p>
+      )}
+      <div className={styles.tableScroll}>
+        <table aria-label="Collected resources by kind">
+          <thead>
+            <tr>
+              <th>Resource kind</th>
+              <th>Collected records</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.kinds.map(([kind, count]) => (
+              <tr key={kind}>
+                <td>{kind}</td>
+                <td>{count}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
   const discoveryDiagnostics = (
     <>
       <div
@@ -483,176 +566,109 @@ export function SourceDiscoveryScreen({
         id="source-inventory-details"
         hidden={reviewView !== "inventory"}
       >
-        <div className={styles.metrics}>
-          {metrics.map(([label, count, description]) => (
-            <div className={shared.panel} key={String(label)}>
-              <span>
-                {label}
-                <HelpTip label={String(label)}>{description}</HelpTip>
-              </span>
-              <strong>{count ?? "—"}</strong>
-              {count === null && <small>Awaiting discovery</small>}
+        {guided ? (
+          <>
+            <InventoryExplorer
+              namespaces={namespaces}
+              inventory={inventory}
+              inspect={inspectNamespace}
+            >
+              <details>
+                <summary>Source details</summary>
+                {sourceEvidence}
+              </details>
+            </InventoryExplorer>
+            {inventoryBreakdown}
+          </>
+        ) : (
+          <>
+            <div className={styles.metrics}>
+              {metrics.map(([label, count, description]) => (
+                <div className={shared.panel} key={String(label)}>
+                  <span>
+                    {label}
+                    <HelpTip label={String(label)}>{description}</HelpTip>
+                  </span>
+                  <strong>{count ?? "—"}</strong>
+                  {count === null && <small>Awaiting discovery</small>}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        {inventory && (
-          <details className={styles.countBreakdown}>
-            <summary>How these totals are calculated</summary>
-            <p>
-              These are inventory object counts, not distinct applications. Jobs
-              and CronJobs are counted separately; a CronJob can create multiple
-              Jobs. All discovered evidence remains available.
-            </p>
-            <p>
-              Workload namespace hints: {summary.workloads.application}{" "}
-              application/shared · {summary.workloads.platform} known platform ·{" "}
-              {summary.workloads.cluster} without namespace. Namespace names are
-              hints, not confirmed application ownership or migration
-              eligibility.
-            </p>
-            {(summary.repeatedIdentities > 0 ||
-              inventory.resourceCount !== resources.length) && (
-              <p role="status" className={styles.caution}>
-                Inventory consistency review: {inventory.resourceCount} reported
-                resources, {resources.length} collected records,{" "}
-                {summary.repeatedIdentities} repeated resource identities. Raw
-                counts are preserved for investigation.
-              </p>
-            )}
-            <div className={styles.tableScroll}>
-              <table aria-label="Collected resources by kind">
-                <thead>
-                  <tr>
-                    <th>Resource kind</th>
-                    <th>Collected records</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.kinds.map(([kind, count]) => (
-                    <tr key={kind}>
-                      <td>{kind}</td>
-                      <td>{count}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {inventoryBreakdown}{" "}
+            <div className={styles.columns}>
+              <section
+                className={shared.panel}
+                aria-labelledby="source-namespaces"
+              >
+                <div className={styles.sectionHeading}>
+                  <div>
+                    <h2 id="source-namespaces">
+                      Discovered namespaces{" "}
+                      <HelpTip label="Discovered namespaces">
+                        Inspect inventory here. Select migration scope in the
+                        workspace.
+                      </HelpTip>
+                    </h2>
+                  </div>
+                  <label>
+                    Find namespace
+                    <input
+                      type="search"
+                      value={filter}
+                      onChange={(event) => setFilter(event.target.value)}
+                      placeholder="Namespace name"
+                    />
+                  </label>
+                </div>
+                {!catalogue ? (
+                  <p className={shared.empty}>
+                    Namespace evidence will appear after discovery completes.
+                  </p>
+                ) : (
+                  <div className={styles.tableScroll}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Namespace</th>
+                          <th>Workloads</th>
+                          <th>Services</th>
+                          <th>PVCs</th>
+                          <th>Inspect</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matchedNamespaces.map((item) => (
+                          <tr key={item.name}>
+                            <td>
+                              <strong>{item.name}</strong>
+                            </td>
+                            <td>{catalogueWorkloads(item.resourceCounts)}</td>
+                            <td>{item.resourceCounts.Service ?? 0}</td>
+                            <td>
+                              {item.resourceCounts.PersistentVolumeClaim ?? 0}
+                            </td>
+                            <td>
+                              <button
+                                onClick={() => inspectNamespace(item.name)}
+                                aria-controls="application-resource-inventory"
+                              >
+                                View resources
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {!matchedNamespaces.length && (
+                      <p>No matching namespaces.</p>
+                    )}
+                  </div>
+                )}
+              </section>
+              {sourceEvidence}
             </div>
-          </details>
+          </>
         )}
-        <div className={styles.columns}>
-          <section className={shared.panel} aria-labelledby="source-namespaces">
-            <div className={styles.sectionHeading}>
-              <div>
-                <h2 id="source-namespaces">
-                  Discovered namespaces{" "}
-                  <HelpTip label="Discovered namespaces">
-                    Inspect inventory here. Select migration scope in the
-                    workspace.
-                  </HelpTip>
-                </h2>
-              </div>
-              <label>
-                Find namespace
-                <input
-                  type="search"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                  placeholder="Namespace name"
-                />
-              </label>
-            </div>
-            {!catalogue ? (
-              <p className={shared.empty}>
-                Namespace evidence will appear after discovery completes.
-              </p>
-            ) : (
-              <div className={styles.tableScroll}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Namespace</th>
-                      <th>Workloads</th>
-                      <th>Services</th>
-                      <th>PVCs</th>
-                      <th>Inspect</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {matchedNamespaces.map((item) => (
-                      <tr key={item.name}>
-                        <td>
-                          <strong>{item.name}</strong>
-                        </td>
-                        <td>{catalogueWorkloads(item.resourceCounts)}</td>
-                        <td>{item.resourceCounts.Service ?? 0}</td>
-                        <td>
-                          {item.resourceCounts.PersistentVolumeClaim ?? 0}
-                        </td>
-                        <td>
-                          <button
-                            disabled={guided && !inventory}
-                            title={
-                              guided && !inventory
-                                ? "Run source assessment to collect detailed resources"
-                                : undefined
-                            }
-                            onClick={() => {
-                              setResourceSearch("");
-                              setResourceKind("");
-                              setNamespace(item.name);
-                              setResourcePage(0);
-                              setShowResources(true);
-                            }}
-                            aria-controls="application-resource-inventory"
-                          >
-                            View resources
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {!matchedNamespaces.length && <p>No matching namespaces.</p>}
-              </div>
-            )}
-          </section>
-          <section className={shared.panel} aria-labelledby="source-evidence">
-            <h2 id="source-evidence">
-              Source evidence{" "}
-              <HelpTip label="Source evidence">
-                Sanitized inventory only. Secret values and kubeconfig contents
-                are not displayed.
-              </HelpTip>
-            </h2>
-            <dl className={shared.facts}>
-              <div>
-                <dt>Kubernetes version</dt>
-                <dd>
-                  {inventory?.sourceKubernetesVersion ??
-                    catalogue?.sourceKubernetesVersion ??
-                    "Not reported"}
-                </dd>
-              </div>
-              <div>
-                <dt>Nodes</dt>
-                <dd>{catalogue?.nodeCount ?? "Not reported"}</dd>
-              </div>
-              <div>
-                <dt>Architectures</dt>
-                <dd>{catalogue?.architectures.join(", ") || "Not reported"}</dd>
-              </div>
-              <div>
-                <dt>Observed at</dt>
-                <dd>
-                  {formatObservedTime(
-                    inventory?.observedAt ?? catalogue?.observedAt,
-                  )}
-                </dd>
-              </div>
-            </dl>
-            <InventoryComposition kinds={summary.kinds} />
-          </section>
-        </div>
         <section
           id="application-resource-inventory"
           hidden={!showResources}
@@ -683,7 +699,17 @@ export function SourceDiscoveryScreen({
                 }}
               >
                 <option value="">All discovered namespaces</option>
-                {namespaces.map((item) => (
+                {(guided
+                  ? Array.from(
+                      new Set([
+                        ...namespaces.map((r) => r.name),
+                        ...resources.flatMap((r) =>
+                          r.namespace ? [r.namespace] : [],
+                        ),
+                      ]),
+                    ).map((name) => ({ name }))
+                  : namespaces
+                ).map((item) => (
                   <option key={item.name}>{item.name}</option>
                 ))}
               </select>
@@ -1014,7 +1040,7 @@ export function SourceDiscoveryScreen({
               : connectionSettings.isPending
                 ? "Checking repository and registry access…"
                 : "Repository and registry discovery setup is incomplete. Verify the required source access, or explicitly choose inventory-only discovery."}{" "}
-            Use Configure source access in the page header.
+            Use Configure source access to review the settings.
           </p>
         )}
       <div className={ready ? styles.completedActions : styles.runActions}>
@@ -1051,7 +1077,7 @@ export function SourceDiscoveryScreen({
           </p>
           <p>
             {installationCheck?.message ??
-              "Recovery diagnostics are unavailable. Deploy the latest DEV backend and refresh status."}
+              "Recovery diagnostics are unavailable. Refresh status to check again."}
           </p>
           {Boolean(installationCheck?.conflicts.length) && (
             <p>
@@ -1117,7 +1143,42 @@ export function SourceDiscoveryScreen({
         customer={customerQuery.data?.name ?? migration.customerId}
         source={verifiedSource ? sourceQuery.data : undefined}
         fresh={verifiedSource && sourceFresh}
-        headingAction={accessLink}
+        headingAction={
+          <Link className="button button-secondary" href="/migrations">
+            <ArrowLeft size={15} /> All migrations
+          </Link>
+        }
+        sourceAccess={accessLink}
+        access={
+          !verifiedSource || connectionSettings.isError
+            ? "Unavailable"
+            : connectionSettings.isPending
+              ? "Checking"
+              : connectionSettings.data?.readyForDiscovery
+                ? connectionSettings.data.configuration?.inventoryOnly
+                  ? "Inventory only"
+                  : "Verified"
+                : "Setup required"
+        }
+        canAssess={Boolean(
+          canAssess &&
+          verifiedSource &&
+          sourceFresh &&
+          connectionSettings.data?.readyForDiscovery &&
+          !query.isError &&
+          !busy &&
+          !recovering,
+        )}
+        rows={
+          verifiedSource
+            ? namespaces.map((item) => ({
+                name: item.name,
+                category: namespaceCategory(item.name),
+                workloads: catalogueWorkloads(item.resourceCounts),
+                claims: item.resourceCounts.PersistentVolumeClaim ?? 0,
+              }))
+            : []
+        }
         notices={
           <div className={guidedStyles.notices}>
             {contextAlert}
@@ -1327,7 +1388,7 @@ export function SourceDiscoveryScreen({
           </section>
         </>
       )}
-      {workspaceControls}
+      {workspaceControls()}
     </div>
   );
 }

@@ -763,3 +763,72 @@ it("guides files and images through one navigation toolbar and reuses an existin
     get.mockRestore();
   }
 });
+
+it("opens an evidence-backed dependency map and list without saving or changing selection", async () => {
+  open({
+    ...inventory,
+    resources: [
+      {
+        ...workload("api"),
+        dependencyReferences: [
+          { kind: "ConfigMap", name: "shared" },
+          { kind: "Secret", name: "missing" },
+        ],
+      },
+      {
+        ...workload("other"),
+        dependencyReferences: [{ kind: "ConfigMap", name: "shared" }],
+      },
+      {
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        name: "shared",
+        namespace: "payments",
+      },
+      {
+        apiVersion: "v1",
+        kind: "Secret",
+        name: "missing",
+        namespace: "elsewhere",
+      },
+      { apiVersion: "v1", kind: "Service", name: "api", namespace: "payments" },
+    ],
+  });
+  const dependencies = screen.getByRole("button", { name: "Dependencies" });
+  expect(dependencies).toBeDisabled();
+  fireEvent.click(
+    within(screen.getByLabelText("Source namespaces"))
+      .getAllByRole("checkbox")
+      .find((n) => n.closest("label")?.textContent?.includes("payments"))!,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.click(dependencies);
+  expect(
+    screen.getByRole("heading", { name: "Inspect workload dependencies" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Service api/ })).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: /ConfigMap shared Shared/ }),
+  );
+  expect(screen.getByText(/Referenced by 2/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Reference filter"), {
+    target: { value: "missing" },
+  });
+  expect(screen.queryByRole("button", { name: /ConfigMap shared/ })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /Secret missing Missing/ }),
+  ).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Find a resource"), {
+    target: { value: "unknown" },
+  });
+  expect(screen.getByText("No matching references.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "List view" }));
+  expect(
+    screen.getByRole("table", { name: "Associated resources" }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Return to scope" }));
+  expect(
+    screen.getByRole("checkbox", { name: "Migrate payments/api" }),
+  ).toBeChecked();
+  expect(api.update).not.toHaveBeenCalled();
+});

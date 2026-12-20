@@ -80,6 +80,8 @@ export function SourceConnectionScreen({
   const guided = identity?.roles.includes("CLOUD_ENGINEER");
   const [page, setPage] = useState<SourceStep>("assessment");
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+
   const [customer, setCustomer] = useState("");
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState<"REGISTER" | "EXISTING">(
@@ -218,19 +220,25 @@ export function SourceConnectionScreen({
           throw new Error("Source cluster customer mismatch.");
         if (!active) return;
         setName(migration.name);
+        if (guided)
+          setDescription(
+            typeof migration.description === "string"
+              ? migration.description
+              : "",
+          );
         setCustomer(migration.customerId);
         setDraft(migration);
         setMode("EXISTING");
         if (guided && registered.status === "REVOKED") {
           setSource(null);
           setExistingId("");
-          setPage("cluster");
+          setPage("assessment");
           setError(
             "The saved registration was revoked. Select another source for this draft.",
           );
           return;
         }
-        if (guided) setPage("verification");
+        if (guided) setPage("setup");
         setSource(registered);
         setExistingId(registered.sourceClusterId);
         setClusterName(registered.name);
@@ -239,14 +247,14 @@ export function SourceConnectionScreen({
         setProvider(registered.cloudProvider || "AWS");
         setRegion(registered.region || "");
         setDelivery(registered.deliveryMethod);
-        setAccount(String(registered.deliveryConfiguration.accountId || ""));
+        setAccount(String(registered.deliveryConfiguration?.accountId || ""));
         setInstance(
-          String(registered.deliveryConfiguration.managedInstanceId || ""),
+          String(registered.deliveryConfiguration?.managedInstanceId || ""),
         );
-        setRole(String(registered.deliveryConfiguration.roleArn || ""));
+        setRole(String(registered.deliveryConfiguration?.roleArn || ""));
         setKubeconfig(
           String(
-            registered.deliveryConfiguration.kubeconfigPath ||
+            registered.deliveryConfiguration?.kubeconfigPath ||
               "/etc/kubernetes/admin.conf",
           ),
         );
@@ -270,9 +278,11 @@ export function SourceConnectionScreen({
     };
   }, [initialDraftId, guided]);
 
+  const savedDescription =
+    typeof draft?.description === "string" ? draft.description : "";
   function validateAction(
     action: "save" | "verify" | "continue",
-    section?: "assessment" | "cluster",
+    section?: "source",
   ) {
     const next = validateSourceConnection(
       {
@@ -298,18 +308,17 @@ export function SourceConnectionScreen({
     );
     // Partial steps are local. Always validate the whole form before writing.
     if (section) {
-      const keys =
-        section === "assessment"
-          ? ["name", "customer"]
-          : [
-              "clusterName",
-              "platform",
-              "distribution",
-              "location",
-              "provider",
-              "region",
-              "sourceId",
-            ];
+      const keys = [
+        "name",
+        "customer",
+        "clusterName",
+        "platform",
+        "distribution",
+        "location",
+        "provider",
+        "region",
+        "sourceId",
+      ];
       for (const key of Object.keys(next) as (keyof ConnectionFieldErrors)[]) {
         if (!keys.includes(key)) delete next[key];
       }
@@ -609,6 +618,9 @@ export function SourceConnectionScreen({
           await migrations.update(draft.migrationId, {
             version: draft.version,
             name: name.trim(),
+            ...(guided && description.trim() !== savedDescription
+              ? { description: description.trim() }
+              : {}),
             source: {
               platform: "SELF_MANAGED_KUBERNETES",
               sourceClusterId: registered.sourceClusterId,
@@ -622,6 +634,9 @@ export function SourceConnectionScreen({
         const input = {
           customerId: customer,
           name: name.trim(),
+          ...(guided && description.trim()
+            ? { description: description.trim() }
+            : {}),
           source: {
             platform: "SELF_MANAGED_KUBERNETES" as const,
             sourceClusterId: registered.sourceClusterId,
@@ -648,7 +663,7 @@ export function SourceConnectionScreen({
         url.searchParams.set("draft", created.migrationId);
         window.history.replaceState(null, "", url);
       }
-      if (guided) setPage("verification");
+      if (guided) setPage(mode === "EXISTING" ? "setup" : "verification");
       if (
         installNow &&
         mode === "REGISTER" &&
@@ -767,7 +782,7 @@ export function SourceConnectionScreen({
   function chooseExisting(item: SourceClusterRegistration) {
     if (guided) {
       resetConnection();
-      setPage("cluster");
+      setPage("assessment");
     }
     setMode("EXISTING");
     setFieldErrors({});
@@ -904,6 +919,18 @@ export function SourceConnectionScreen({
             </label>
           </details>
         </div>
+        {guided && (
+          <label>
+            Description · Optional
+            <input
+              name="description"
+              value={description}
+              maxLength={4000}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Describe the workloads and purpose of this assessment"
+            />
+          </label>
+        )}
       </fieldset>
       {customersQuery.isError && (
         <p role="alert" className={styles.error}>
@@ -1224,6 +1251,7 @@ export function SourceConnectionScreen({
       mode === "REGISTER" &&
       source &&
       key &&
+      target.name !== "description" &&
       key !== "name" &&
       key !== "customer"
     ) {
@@ -1235,7 +1263,7 @@ export function SourceConnectionScreen({
     if (key && fieldErrors[key])
       setFieldErrors((current) => ({ ...current, [key]: undefined }));
     if (guided && key) {
-      if (key === "name") setVerifiedAt("");
+      if (key === "name" || target.name === "description") setVerifiedAt("");
       setNotice("");
       setError("");
     }
@@ -1255,6 +1283,7 @@ export function SourceConnectionScreen({
       draft &&
       source &&
       draft.name === name.trim() &&
+      description.trim() === savedDescription.trim() &&
       draft.sourceConfiguration.sourceClusterId === source.sourceClusterId,
     );
     return (
@@ -1268,7 +1297,8 @@ export function SourceConnectionScreen({
           ).submitter?.getAttribute("value");
           if (
             (intent === "draft" || intent === "connect") &&
-            (page === "setup" || (page === "cluster" && mode === "EXISTING"))
+            ((page === "setup" && mode === "REGISTER") ||
+              (page === "assessment" && mode === "EXISTING"))
           )
             void register(event);
           else event.preventDefault();
@@ -1281,16 +1311,11 @@ export function SourceConnectionScreen({
             if (locked) return;
             if (
               page === "assessment" &&
-              next === "cluster" &&
-              !validateAction("save", "assessment")
-            )
-              return;
-            if (
-              page === "cluster" &&
               next === "setup" &&
-              !validateAction("save", "cluster")
+              !validateAction("save", "source")
             )
               return;
+            if (next === "verification" && (page !== "setup" || !saved)) return;
             setFieldErrors({});
             setError("");
             setNotice("");
