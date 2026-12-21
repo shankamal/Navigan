@@ -93,7 +93,11 @@ def classify(path):
                               ("workspace_image_worker/", "image-worker"), ("tools-gateway/", "tools-gateway")):
         if path.startswith(prefix):
             return {component}, {"backend" if component != "tools-gateway" else "gateway"}, "container build input"
-    if path in {"migration_validation_worker/Dockerfile", "migration_validation_worker/Dockerfile.dockerignore"}:
+    if path in {
+        "migration_validation_worker/Dockerfile",
+        "migration_validation_worker/Dockerfile.dockerignore",
+        "migration_validation_worker/Dockerfile.onboarding",
+    }:
         return set(), {"release-tooling"}, "validator image input; built and released separately from the DEV planner"
     if path.startswith("infrastructure/") or path == "samconfig.toml":
         return {"infrastructure"}, {"infrastructure"}, "infrastructure template/configuration"
