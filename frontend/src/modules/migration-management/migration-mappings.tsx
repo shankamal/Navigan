@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Container, Database, Trash2, Pencil, Boxes } from "lucide-react";
 import { Filters, State } from "./migration-evidence";
+import flow from "./migration-experience.module.css";
 import ui from "./migration-evidence.module.css";
 
 interface ImageMapping {
@@ -161,6 +162,52 @@ type Candidate = Omit<Binding, "ordinal"> & {
   ordinal: number;
   requestedStorage: string;
 };
+function bindingFromCandidate(c: Candidate): Binding {
+  return {
+    namespace: c.namespace,
+    statefulSet: c.statefulSet,
+    sourceClaim: c.sourceClaim,
+    ordinal: String(c.ordinal),
+    template: c.template,
+  };
+}
+
+function claimKey(c: Binding | Candidate) {
+  return c.namespace.trim() + "/" + c.sourceClaim.trim();
+}
+
+function consistent(row: Binding, c: Candidate) {
+  return (
+    claimKey(row) === claimKey(c) &&
+    row.statefulSet.trim() === c.statefulSet &&
+    row.template.trim() === c.template &&
+    String(c.ordinal) === row.ordinal
+  );
+}
+
+// A candidate is evidence to review. Only the operator can add a binding.
+export function reviewClaims(rows: Binding[], candidates: Candidate[]) {
+  const bound = new Map(rows.map((r) => [claimKey(r), r]));
+  const grouped = new Map<string, Candidate[]>();
+  for (const c of candidates) {
+    const key = claimKey(c);
+    const group = grouped.get(key);
+    if (group) group.push(c);
+    else grouped.set(key, [c]);
+  }
+  const pending: Candidate[] = [];
+  const unique: Candidate[] = [];
+  const conflicts = new Set<string>();
+  for (const [key, options] of grouped) {
+    const row = bound.get(key);
+    if (!row) {
+      pending.push(...options);
+      if (options.length === 1) unique.push(options[0]);
+    } else if (!options.some((c) => consistent(row, c))) conflicts.add(key);
+  }
+  return { pending, unique, conflicts, bound, grouped };
+}
+
 const labels = {
   namespace: "Namespace",
   statefulSet: "StatefulSet",
@@ -171,14 +218,15 @@ const labels = {
 export function ClaimBindings({
   rows,
   candidates,
+  review,
   onChange,
 }: {
   rows: Binding[];
   candidates: Candidate[];
+  review: ReturnType<typeof reviewClaims>;
   onChange: (rows: Binding[]) => void;
 }) {
-  const matches = (row: Binding, c: Candidate) =>
-    row.namespace === c.namespace && row.sourceClaim === c.sourceClaim;
+  const { pending, unique, conflicts, bound, grouped } = review;
   return (
     <div className={ui.stack}>
       <div className={ui.between}>
@@ -187,6 +235,47 @@ export function ClaimBindings({
         </h3>
         <strong>{rows.length} bindings</strong>
       </div>
+      {pending.length > 0 && (
+        <div className={ui.inset}>
+          <strong>Review unbound claims</strong>
+          <p>
+            Check each StatefulSet, template and ordinal before adding bindings.
+            Volume data is handled separately.
+          </p>
+          <ul>
+            {pending.map((c, i) => (
+              <li key={i}>
+                {claimKey(c)} → {c.statefulSet} / {c.template} / ordinal{" "}
+                {c.ordinal} · {c.requestedStorage}
+              </li>
+            ))}
+          </ul>
+          {unique.length !== pending.length && (
+            <p role="alert">
+              More than one controller matches a claim. Choose its verified
+              owner individually below.
+            </p>
+          )}
+          {unique.length > 0 && (
+            <button
+              type="button"
+              className={flow.primary}
+              disabled={rows.length + unique.length > 2000}
+              onClick={() =>
+                onChange([...rows, ...unique.map(bindingFromCandidate)])
+              }
+            >
+              Add reviewed bindings ({unique.length})
+            </button>
+          )}
+        </div>
+      )}
+      {conflicts.size > 0 && (
+        <p role="alert">
+          Check the controller, template and ordinal for{" "}
+          {Array.from(conflicts).join(", ")} against the captured candidates.
+        </p>
+      )}
       {candidates.length > 0 && (
         <label>
           Captured StatefulSet claim candidates
@@ -195,16 +284,7 @@ export function ClaimBindings({
             onChange={(e) => {
               const c = candidates[Number(e.target.value)];
               if (e.target.value && c)
-                onChange([
-                  ...rows,
-                  {
-                    namespace: c.namespace,
-                    statefulSet: c.statefulSet,
-                    sourceClaim: c.sourceClaim,
-                    ordinal: String(c.ordinal),
-                    template: c.template,
-                  },
-                ]);
+                onChange([...rows, bindingFromCandidate(c)]);
             }}
           >
             <option value="">Choose a reviewed claim to add</option>
@@ -212,7 +292,7 @@ export function ClaimBindings({
               <option
                 value={i}
                 key={i}
-                disabled={rows.some((row) => matches(row, c))}
+                disabled={rows.length >= 2000 || bound.has(claimKey(c))}
               >
                 {c.namespace}/{c.sourceClaim} · {c.statefulSet}/{c.template} ·
                 ordinal {c.ordinal} · {c.requestedStorage}
@@ -225,12 +305,9 @@ export function ClaimBindings({
         Compare each binding with the captured controller and claim evidence.
       </p>
       {rows.map((r, i) => {
-        const candidate = candidates.find((c) => matches(r, c));
-        const consistent =
-          candidate &&
-          candidate.statefulSet === r.statefulSet &&
-          candidate.template === r.template &&
-          String(candidate.ordinal) === r.ordinal;
+        const candidate = grouped
+          .get(claimKey(r))
+          ?.find((c) => consistent(r, c));
         return (
           <section key={i} className={ui.inset}>
             <div className={ui.between}>
@@ -239,7 +316,7 @@ export function ClaimBindings({
                 {r.sourceClaim || "New claim"}
               </strong>
               <small>
-                {consistent
+                {candidate
                   ? candidate.requestedStorage
                   : "Check against source evidence"}
               </small>
