@@ -1,5 +1,13 @@
 # Navigan current state
 
+## 21 December 2026 — Automated migration readiness review
+
+Branch feat/automated-migration-readiness starts at main 1d7d966613fd2929a527edfff08b562d63148c29. PR #90 operator output reported frontend 113, migration API and staging checks passed with the writer disabled. Historical Jobs are excluded in the observed workflow. Draft claim handling and navigation remain on the separate open PR #91 at 746128ac02356509f4acc3303a778acb4ea01dd0. No PR #91 merge or deployment is authorized.
+
+The admission diagnostic found both readiness and heartbeat expired on 17 December. The 21 December operator recovery passed private guard and RBAC inspection and stopped at UNEXPECTED_PROBE_CONTAINER before the attestation transaction. Inspect the stopped task and private receipt read-only. Do not replay the recovery or infer a successful renewal.
+
+Approved scope covers fresh automatic admission and staging preflight renewal for eligible existing and future registrations. Migration 042, separate role bootstrap, two opt-in worker hooks, a private inspector service, read-only inspection RBAC and alerts are documented in [the runbook](../migration/automated-readiness.md). The first adapter is EKS. Writer, approval, API and UI behaviour stay separate. Local tests used mocked AWS and disposable PostgreSQL fixtures. CloudFormation lint passed. No live rollout. Review PR checks, isolated multi-target acceptance and operator output before separate merge or rollout approval.
+
 ## 21 December 2026 — Reviewed historical Job replay candidate
 
 PR #89 main a400e8b8eef0a7ff9a9c316a6dae4365b58e10ba includes the migration workflow updates through the approval handoffs. The operator reported frontend revision 112 healthy with rollback 111. Authenticated acceptance found that an excluded historical Job could still block a validation draft. This change keeps the saved selection, rechecks the pinned review evidence and parent CronJob and carries the same replay decisions through validation and staging. The UI supports rechecking a saved package and reusing unchanged drafts. Missing standalone manifests, invalid receipts and unbound claims remain gated. No route, schema, permission or approval changes.

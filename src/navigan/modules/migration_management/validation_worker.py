@@ -248,6 +248,9 @@ def main():
         signal.signal(signum, lambda *_: stopped.set())
     session = boto3.Session(region_name=region)
     poll = run_registered_once if os.environ.get('MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED') == 'true' else run_once
+    if poll is run_registered_once and os.environ.get("MIGRATION_READINESS_PROBES") == "true":
+        from .readiness_probe import start_probe
+        start_probe(stopped, "admission", target_id, cluster_arn, region, role_arn)
     while not stopped.is_set():
         try:
             result = poll(

@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private read-only readiness inspector for an approved migration domain
+Parameters:
+  ClusterArn: {Type: String}
+  WorkerImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  ExecutionRoleArn: {Type: String}
+  SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
+  SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
+  DatabaseProxyHost: {Type: String}
+  DatabaseName: {Type: String}
+  InspectorDatabaseSecretArn: {Type: String}
+  SecretsKmsKeyArn: {Type: String}
+  AlertTopicArn:
+    Type: String
+  PreflightRoleArns:
+    Description: Approved preflight task role ARNs or a dedicated, scoped role path pattern
+    Type: CommaDelimitedList
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+[*]?'
+  DesiredCount:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+Conditions:
+  Active: !Equals [!Ref DesiredCount, 1]
+Resources:
+  InspectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadRegisteredTargetAndInspectorDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: eks:DescribeCluster
+                Resource: !Sub 'arn:${AWS::Partition}:eks:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              - Effect: Allow
+                Action: [eks:DescribeAccessEntry, eks:ListAssociatedAccessPolicies]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:eks:${AWS::Region}:${AWS::AccountId}:access-entry/*'
+                  - !Sub 'arn:${AWS::Partition}:eks:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              - Effect: Allow
+                Action: [iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies]
+                Resource: !Ref PreflightRoleArns
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref InspectorDatabaseSecretArn
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref SecretsKmsKeyArn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.${AWS::URLSuffix}'
+  InspectorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  InspectorTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !GetAtt InspectorRole.Arn
+      ContainerDefinitions:
+        - Name: inspector
+          Image: !Ref WorkerImage
+          EntryPoint: [python, -m, navigan.modules.migration_management.readiness_renewal]
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          StopTimeout: 30
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: DB_PROXY_HOST, Value: !Ref DatabaseProxyHost}
+            - {Name: DB_NAME, Value: !Ref DatabaseName}
+            - {Name: READINESS_DB_SECRET_ARN, Value: !Ref InspectorDatabaseSecretArn}
+            - {Name: DB_CA_BUNDLE, Value: /app/certs/global-bundle.pem}
+            - {Name: READINESS_ROLE_ARN, Value: !GetAtt InspectorRole.Arn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref InspectorLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: inspector
+  InspectorService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterArn
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref InspectorTask
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: !Ref SecurityGroupIds
+  FailureMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref InspectorLogs
+      FilterPattern: '{ ($.state = "INSPECTION_FAILED") || ($.state = "PROBE_FAILED") || ($.state = "CHECK_FAILED") || ($.state = "TIMEOUT") || ($.state = "HEARTBEAT_MISSING") || ($.state = "REJECTED") || ($.state = "NO_ELIGIBLE_BINDINGS") || ($.state = "BUSY") }'
+      MetricTransformations:
+        - MetricNamespace: Navigan/Migrations
+          MetricName: !Sub '${AWS::StackName}-ReadinessFailure'
+          MetricValue: '1'
+  PollMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref InspectorLogs
+      FilterPattern: '{ $.state = "POLL_OK" }'
+      MetricTransformations:
+        - MetricNamespace: Navigan/Migrations
+          MetricName: !Sub '${AWS::StackName}-ReadinessPoll'
+          MetricValue: '1'
+  RenewalFailure:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Active
+    Properties:
+      Namespace: Navigan/Migrations
+      MetricName: !Sub '${AWS::StackName}-ReadinessFailure'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopicArn]
+  InspectorMissing:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Active
+    Properties:
+      Namespace: Navigan/Migrations
+      MetricName: !Sub '${AWS::StackName}-ReadinessPoll'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopicArn]
+Outputs:
+  InspectorRoleArn: {Value: !GetAtt InspectorRole.Arn}
+  InspectorServiceName: {Value: !GetAtt InspectorService.Name}
+  InspectorTaskDefinitionArn: {Value: !Ref InspectorTask}
