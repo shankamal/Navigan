@@ -640,6 +640,7 @@ export function RuntimeValidationPanel({
   onView,
   onBusy,
   onPackageStep,
+  onReassessTarget,
   preparationTabs,
   onStorage,
   onFiles,
@@ -668,6 +669,7 @@ export function RuntimeValidationPanel({
   ) => ReactNode;
   onStorage?: () => void;
   onPackageStep?: (step: number) => void;
+  onReassessTarget?: () => Promise<void>;
   onFiles?: () => void;
   onScope?: () => void;
   onBusy?: (busy: boolean) => void;
@@ -760,6 +762,8 @@ export function RuntimeValidationPanel({
     view === "receipts" ||
     view === "verification";
   const [error, setError] = useState("");
+  const [reassessing, setReassessing] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
   const [actionError, setActionError] = useState<{
     planId: string;
     message: string;
@@ -837,11 +841,13 @@ export function RuntimeValidationPanel({
     queryKey: [...key, "preparation-choices", workspace, exportId.trim()],
     enabled:
       enabled &&
+      showPackage &&
       canEdit &&
       assessmentReady &&
       !!actorKey &&
       !!workspace &&
       exportValid,
+    staleTime: 0,
     retry: false,
     queryFn: async () =>
       parseResponse(
@@ -856,11 +862,52 @@ export function RuntimeValidationPanel({
         ).data,
       ),
   });
-  const available = savedChoices.data;
+  // A failed refresh can leave a previously successful result in the cache.
+  const available = savedChoices.isSuccess ? savedChoices.data : undefined;
   const selectedExportId = exportId.trim() || available?.selectedExportId || "";
   const choicesError = savedChoices.isError
     ? normalizeApiError(savedChoices.error)
     : null;
+  const staleTarget = choicesError?.code === "VALIDATION_TARGET_STALE";
+  useEffect(() => {
+    if (staleTarget) setStep(0);
+    else setRecoveryError("");
+  }, [staleTarget]);
+  async function reassessAndRetry() {
+    if (
+      !onReassessTarget ||
+      !canEdit ||
+      !staleTarget ||
+      busy ||
+      savedChoices.isFetching
+    )
+      return;
+    setBusy(true);
+    setReassessing(true);
+    setError("");
+    setRecoveryError("");
+    try {
+      await onReassessTarget();
+      // Recheck this workspace and export even if the migration version did not change.
+      const [result] = await Promise.all([
+        savedChoices.refetch(),
+        plans.refetch(),
+      ]);
+      if (
+        result.isError &&
+        normalizeApiError(result.error).code === "VALIDATION_TARGET_STALE"
+      ) {
+        setRecoveryError(
+          "Target evidence is still out of date. Check the target connector and wait for a fresh inventory report before reassessing.",
+        );
+      }
+    } catch (e) {
+      setRecoveryError(normalizeApiError(e).message);
+    } finally {
+      setReassessing(false);
+      setBusy(false);
+    }
+  }
   const manualFallback =
     !!exportId.trim() &&
     available === undefined &&
@@ -904,6 +951,8 @@ export function RuntimeValidationPanel({
       !canEdit ||
       !assessmentReady ||
       busy ||
+      staleTarget ||
+      savedChoices.isFetching ||
       !exportValid ||
       (preview && !canCreatePreview) ||
       !choices.some((w) => w.workspaceId === workspace)
@@ -947,7 +996,15 @@ export function RuntimeValidationPanel({
       await cache.invalidateQueries({ queryKey: key });
       onView?.("plan");
     } catch (e) {
-      setError(normalizeApiError(e).message);
+      const failure = normalizeApiError(e);
+      if (failure.code === "VALIDATION_TARGET_STALE") {
+        setStep(0);
+        const result = await savedChoices.refetch();
+        if (result.isSuccess)
+          setError(
+            "The target evidence changed. Review the export and package again before creating a draft.",
+          );
+      } else setError(failure.message);
     } finally {
       setBusy(false);
     }
@@ -2588,21 +2645,29 @@ export function RuntimeValidationPanel({
                           {savedChoices.isFetching && (
                             <p role="status">Checking saved exports…</p>
                           )}
-                          {savedChoices.isError && (
-                            <p role="alert">
-                              Saved choices could not be loaded.{" "}
-                              {choicesError?.message}{" "}
-                              <button
-                                type="button"
-                                onClick={() => void savedChoices.refetch()}
-                              >
-                                Retry
-                              </button>
+                          {staleTarget ? (
+                            <p className={admission.blocker} role="alert">
+                              {recoveryError ||
+                                "The saved target assessment is out of date. Reassess the target to check this export again. Changes to the evidence may require fresh approval."}
                             </p>
+                          ) : (
+                            savedChoices.isError && (
+                              <p role="alert">
+                                Saved choices could not be loaded.{" "}
+                                {choicesError?.message}{" "}
+                                <button
+                                  type="button"
+                                  onClick={() => void savedChoices.refetch()}
+                                >
+                                  Retry
+                                </button>
+                              </p>
+                            )
                           )}
                           <label className={styles.field}>
                             Eligible source export
                             <select
+                              disabled={staleTarget}
                               value={selectedExportId}
                               onChange={(event) =>
                                 chooseExport(event.target.value)
@@ -2635,6 +2700,7 @@ export function RuntimeValidationPanel({
                             <label className={styles.field}>
                               Existing workspace export ID
                               <input
+                                disabled={staleTarget}
                                 value={exportId}
                                 onChange={(event) =>
                                   chooseExport(event.target.value)
@@ -2661,6 +2727,7 @@ export function RuntimeValidationPanel({
                             <button
                               type="button"
                               disabled={
+                                staleTarget ||
                                 !selectedExportId ||
                                 !exportValid ||
                                 savedChoices.isFetching
@@ -2895,7 +2962,12 @@ export function RuntimeValidationPanel({
                         ["Target", targetName],
                         ["Namespaces", namespaces.join(", ") || "See scope"],
                         ["Workspace", workspace || "Select a workspace"],
-                        ["Export ID", selectedExportId || "Select an export"],
+                        [
+                          "Export ID",
+                          staleTarget
+                            ? "Awaiting reassessment"
+                            : selectedExportId || "Select an export",
+                        ],
                       ]}
                     />
                   </section>
@@ -2957,51 +3029,68 @@ export function RuntimeValidationPanel({
                   ) : null
                 }
                 status={
-                  busy
-                    ? "Preparing draft…"
-                    : savedChoices.isFetching
-                      ? "Checking saved choices…"
-                      : step === 0 && !selectedExportId
-                        ? "Select a verified export to continue."
-                        : step === 1 && !imagesValid
-                          ? "Complete the missing mappings."
-                          : step === 2 && storageReviewPending
-                            ? "Confirm storage mappings before preview."
-                            : undefined
+                  reassessing
+                    ? "Reassessing the target and checking the export…"
+                    : staleTarget
+                      ? "Current target evidence is required."
+                      : busy
+                        ? "Preparing draft…"
+                        : savedChoices.isFetching
+                          ? "Checking saved choices…"
+                          : step === 0 && !selectedExportId
+                            ? "Select a verified export to continue."
+                            : step === 1 && !imagesValid
+                              ? "Complete the missing mappings."
+                              : step === 2 && storageReviewPending
+                                ? "Confirm storage mappings before preview."
+                                : undefined
                 }
               >
-                <button
-                  type="button"
-                  className={flow.primary}
-                  disabled={
-                    busy ||
-                    savedChoices.isFetching ||
-                    [
-                      !workspace ||
-                        !selectedExportId ||
-                        !exportValid ||
-                        (savedChoices.isError && !manualFallback),
-                      !imagesValid,
-                      !claimsValid || storageReviewPending > 0,
-                      !canCreatePreview,
-                    ][step]
-                  }
-                  onClick={() =>
-                    step === 3 ? void createDraft(true) : setStep(step + 1)
-                  }
-                >
-                  {
-                    [
-                      "Continue to image mappings",
-                      preparationTabs
-                        ? "Review claim bindings"
-                        : "Continue to storage and claims",
-                      "Review deployment package",
-                      "Create validation draft",
-                    ][step]
-                  }{" "}
-                  <ArrowRight size={16} aria-hidden />
-                </button>
+                {staleTarget && onReassessTarget ? (
+                  <button
+                    type="button"
+                    className={flow.primary}
+                    disabled={busy || savedChoices.isFetching}
+                    onClick={() => void reassessAndRetry()}
+                  >
+                    <RefreshCw size={16} aria-hidden /> Reassess target and
+                    retry
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={flow.primary}
+                    disabled={
+                      busy ||
+                      staleTarget ||
+                      savedChoices.isFetching ||
+                      [
+                        !workspace ||
+                          !selectedExportId ||
+                          !exportValid ||
+                          (savedChoices.isError && !manualFallback),
+                        !imagesValid,
+                        !claimsValid || storageReviewPending > 0,
+                        !canCreatePreview,
+                      ][step]
+                    }
+                    onClick={() =>
+                      step === 3 ? void createDraft(true) : setStep(step + 1)
+                    }
+                  >
+                    {
+                      [
+                        "Continue to image mappings",
+                        preparationTabs
+                          ? "Review claim bindings"
+                          : "Continue to storage and claims",
+                        "Review deployment package",
+                        "Create validation draft",
+                      ][step]
+                    }{" "}
+                    <ArrowRight size={16} aria-hidden />
+                  </button>
+                )}
               </MigrationActions>
             </div>
           )}

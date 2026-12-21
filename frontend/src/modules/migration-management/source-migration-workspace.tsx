@@ -37,7 +37,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
-import { normalizeApiError } from "@/shared/api/client";
+import { ApiError, normalizeApiError } from "@/shared/api/client";
 import { useCluster } from "@/modules/cluster-management/hooks/queries";
 import { clusters } from "@/modules/cluster-management/service";
 import type { Cluster } from "@/modules/cluster-management/model";
@@ -530,6 +530,38 @@ export function SourceMigrationWorkspace({
       setBusy(false);
     }
   }
+  // A saved export only needs fresh evidence. Do not rewrite the destination
+  // or the reviewed storage mappings as part of this recovery.
+  async function reassessSavedTarget() {
+    if (
+      !canEdit ||
+      !hasTarget ||
+      !destination ||
+      !currentCompatibility ||
+      locked
+    ) {
+      throw new ApiError(
+        "Open Destination and check that the saved cluster is active and available.",
+        409,
+        "TARGET_NOT_READY",
+      );
+    }
+    await migrations.analyzeTarget(migration.migrationId);
+    const { data } = await storedCompatibility.refetch({ throwOnError: true });
+    if (
+      data?.migrationId !== migration.migrationId ||
+      data.targetClusterId !== targetId ||
+      data.assessmentVersion !== assessment.assessmentVersion
+    ) {
+      throw new ApiError(
+        "The migration changed. Reopen the saved scope and review its destination.",
+        409,
+        "TARGET_CONTEXT_CHANGED",
+      );
+    }
+    setCompatibility(data);
+  }
+
   async function assessTarget() {
     if (!saved || !savedScope || dirty || !targetId) return;
     const target = targets.data?.find((c) => c.clusterId === targetId);
@@ -2028,6 +2060,7 @@ export function SourceMigrationWorkspace({
                         setStep(3);
                       }}
                       onPackageStep={setPackageStep}
+                      onReassessTarget={reassessSavedTarget}
                       preparationTabs={preparationTabs}
                       onStorage={
                         hasClaims ? () => openTargetPane("storage") : undefined
