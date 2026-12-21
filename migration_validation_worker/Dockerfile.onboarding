@@ -1,0 +1,6 @@
+# Build from the approved digest of this revision's validation worker.
+ARG WORKER_IMAGE
+FROM ${WORKER_IMAGE}
+COPY --chmod=0444 infrastructure/modules/migration-management/validation-worker-service.yaml infrastructure/modules/migration-management/staging-preflight-worker-service.yaml infrastructure/modules/migration-management/readiness-inspector-rbac.yaml /app/onboarding/
+USER 10001:10001
+ENTRYPOINT ["python","-m","navigan.modules.migration_management.readiness_onboarding"]

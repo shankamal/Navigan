@@ -1,5 +1,15 @@
 # Navigan current state
 
+## 21 December 2026 — EKS migration readiness onboarding review
+
+Approved implementation on feat/eks-readiness-onboarding, based on PR #92 head 9fe04470529dd4009f87ad8f81481064582afd59. The sparse checkout has a separate history. Its implementation checkpoint is dc1dae6a9a2ea09eb1ff5b3c48df72ec1362dd41. PR #91 stays separate. No merge, production action or operator recovery was performed.
+
+Migration 043 and onboarding_roles.sql add environment-scoped policies, exclusive worker assignments and first-time challenges for the existing inspector. The private installer, task template, container build, offline tests and SQL scenario are documented in docs/migration/eks-readiness-onboarding.md. Approved existing and future managed EKS targets use the same scan. Imports require explicit management authorization. No widening from user input, no application/API changes and no staging writer access. Existing scopes and conflicting permissions require review. Environment access, preauthorized identities, available namespace and repository scope, private-only endpoints and worker probe flags remain rollout prerequisites.
+
+Local verification covered 534 passing non-integration tests in the available checkout. 23 integration tests were excluded from that run. Applied migrations 001–043 and three role bootstraps on disposable PostgreSQL 16.2. Ran the onboarding SQL scenario using explicit session restoration for standalone PostgreSQL. Checked repeated enrollment, scope withdrawal, worker proof, independent inspection, both fresh heartbeats, import authorization, busy target deferral, capacity and disablement. Ruff and CloudFormation lint on the installer and two derived worker templates passed. AWS calls were mocked. Full CI and live acceptance are separate.
+
+Publication of the complete change including database roles and permissions was approved for a separate PR against feat/automated-migration-readiness. Verify the PR diff and CI before any release decision. Keep all PRs unmerged and undeployed.
+
 ## 21 December 2026 — Automated migration readiness review
 
 Branch feat/automated-migration-readiness starts at main 1d7d966613fd2929a527edfff08b562d63148c29. PR #90 operator output reported frontend 113, migration API and staging checks passed with the writer disabled. Historical Jobs are excluded in the observed workflow. Draft claim handling and navigation remain on the separate open PR #91 at 746128ac02356509f4acc3303a778acb4ea01dd0. No PR #91 merge or deployment is authorized.

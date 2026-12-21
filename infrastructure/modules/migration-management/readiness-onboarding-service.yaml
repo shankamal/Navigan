@@ -1,0 +1,127 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private opt-in EKS migration readiness installer for one approved environment
+Parameters:
+  ClusterArn: {Type: String}
+  InstallerImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  WorkerImage:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  InstallerRoleArn: {Type: String, Description: Reviewed private cluster installer task role}
+  StackRoleArn: {Type: String, Description: Scoped CloudFormation service role for the two worker templates}
+  ExecutionRoleArn: {Type: String, AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@-]{1,64}'}
+  SubnetIds: {Type: List<AWS::EC2::Subnet::Id>}
+  SecurityGroupIds: {Type: List<AWS::EC2::SecurityGroup::Id>}
+  DatabaseProxyHost: {Type: String}
+  DatabaseName: {Type: String}
+  InstallerDatabaseSecretArn: {Type: String}
+  SecretsKmsKeyArn: {Type: String}
+  AlertTopicArn: {Type: String}
+  OnboardingMode: {Type: String, Default: PLAN, AllowedValues: [PLAN, APPLY]}
+  DesiredCount: {Type: Number, Default: 0, AllowedValues: [0, 1]}
+Conditions:
+  Active: !Equals [!Ref DesiredCount, 1]
+Resources:
+  InstallerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  InstallerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !Ref InstallerRoleArn
+      ContainerDefinitions:
+        - Name: installer
+          Image: !Ref InstallerImage
+          EntryPoint: [python, -m, navigan.modules.migration_management.readiness_onboarding]
+          Essential: true
+          User: '10001:10001'
+          ReadonlyRootFilesystem: true
+          StopTimeout: 30
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: DB_PROXY_HOST, Value: !Ref DatabaseProxyHost}
+            - {Name: DB_NAME, Value: !Ref DatabaseName}
+            - {Name: ONBOARDING_DB_SECRET_ARN, Value: !Ref InstallerDatabaseSecretArn}
+            - {Name: DB_CA_BUNDLE, Value: /app/certs/global-bundle.pem}
+            - {Name: OnboardingMode, Value: !Ref OnboardingMode}
+            - {Name: WorkerImage, Value: !Ref WorkerImage}
+            - {Name: InstallerRoleArn, Value: !Ref InstallerRoleArn}
+            - {Name: StackRoleArn, Value: !Ref StackRoleArn}
+            - {Name: ExecutionRoleArn, Value: !Ref ExecutionRoleArn}
+            - {Name: ClusterArn, Value: !Ref ClusterArn}
+            - {Name: SubnetIds, Value: !Join [',', !Ref SubnetIds]}
+            - {Name: SecurityGroupIds, Value: !Join [',', !Ref SecurityGroupIds]}
+            - {Name: DatabaseProxyHost, Value: !Ref DatabaseProxyHost}
+            - {Name: DatabaseName, Value: !Ref DatabaseName}
+            - {Name: SecretsKmsKeyArn, Value: !Ref SecretsKmsKeyArn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref InstallerLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: installer
+  InstallerService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterArn
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref InstallerTask
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: !Ref SecurityGroupIds
+  FailureMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref InstallerLogs
+      FilterPattern: '{ ($.state = "ONBOARDING_*") || ($.state = "CHECK_FAILED") || ($.state = "READINESS_*") }'
+      MetricTransformations:
+        - MetricNamespace: Navigan/Migrations
+          MetricName: !Sub '${AWS::StackName}-OnboardingFailure'
+          MetricValue: '1'
+  PollMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref InstallerLogs
+      FilterPattern: '{ $.state = "POLL_OK" }'
+      MetricTransformations:
+        - MetricNamespace: Navigan/Migrations
+          MetricName: !Sub '${AWS::StackName}-OnboardingPoll'
+          MetricValue: '1'
+  OnboardingFailure:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Active
+    Properties:
+      Namespace: Navigan/Migrations
+      MetricName: !Sub '${AWS::StackName}-OnboardingFailure'
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopicArn]
+  InstallerMissing:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Active
+    Properties:
+      Namespace: Navigan/Migrations
+      MetricName: !Sub '${AWS::StackName}-OnboardingPoll'
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopicArn]
