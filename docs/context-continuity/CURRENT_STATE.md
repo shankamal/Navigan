@@ -1,5 +1,19 @@
 # Navigan current state
 
+## 21 December 2026 — Reconcile the stacked onboarding branch
+
+PR #93 at d5ccd96bf224cc7cacbcfa72dbae55bb3f67dbfc originally targeted 9fe04470529dd4009f87ad8f81481064582afd59. The original five checks passed, including the release planner classification for Dockerfile.onboarding. This sync preserves the reviewed onboarding delta and both histories against #92 at 520ab2a28f54a2e00fba8323a45539a2350ac930. PR #91 passed on main. Verify the combined changes before merging each remaining PR in order. Approved preparation excludes deployment, database writes, cluster access changes and service activation. Production readiness and GuardDuty acceptance remain to be verified.
+
+## 21 December 2026 — EKS migration readiness onboarding review
+
+Approved implementation on feat/eks-readiness-onboarding, based on PR #92 head 9fe04470529dd4009f87ad8f81481064582afd59. The sparse checkout has a separate history. Its implementation checkpoint is dc1dae6a9a2ea09eb1ff5b3c48df72ec1362dd41. PR #91 stays separate. No merge, production action or operator recovery was performed.
+
+Migration 043 and onboarding_roles.sql add environment-scoped policies, exclusive worker assignments and first-time challenges for the existing inspector. The private installer, task template, container build, offline tests and SQL scenario are documented in docs/migration/eks-readiness-onboarding.md. Approved existing and future managed EKS targets use the same scan. Imports require explicit management authorization. No widening from user input, no application/API changes and no staging writer access. Existing scopes and conflicting permissions require review. Environment access, preauthorized identities, available namespace and repository scope, private-only endpoints and worker probe flags remain rollout prerequisites.
+
+Local verification covered 534 passing non-integration tests in the available checkout. 23 integration tests were excluded from that run. Applied migrations 001–043 and three role bootstraps on disposable PostgreSQL 16.2. Ran the onboarding SQL scenario using explicit session restoration for standalone PostgreSQL. Checked repeated enrollment, scope withdrawal, worker proof, independent inspection, both fresh heartbeats, import authorization, busy target deferral, capacity and disablement. Ruff and CloudFormation lint on the installer and two derived worker templates passed. AWS calls were mocked. Full CI and live acceptance are separate.
+
+Publication of the complete change including database roles and permissions was approved for a separate PR against feat/automated-migration-readiness. Verify the PR diff and CI before any release decision. Keep all PRs unmerged and undeployed.
+
 ## 21 December 2026 — PR #91 verified on main and PR #92 synchronized
 
 Sequential merges of #91, #92 and #93 and PROD preparation were approved. Deployment remains on hold. PR #91 merged as 0a190efab42ad394c25e2af095de830d2ff5b294 from 746128ac02356509f4acc3303a778acb4ea01dd0. All six GitHub blobs match the reviewed changes. Push runs 50822008578, 50822008741 and 50822008906 passed all four jobs. This update retains the #91 and #92 checkpoints and the implementation from 9fe04470529dd4009f87ad8f81481064582afd59. Recheck CI for this combined tree and after merging. Retarget #93 after #92. Last reported PROD release was #90, frontend 113. No live changes are included in this merge.

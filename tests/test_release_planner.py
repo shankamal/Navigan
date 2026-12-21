@@ -51,6 +51,7 @@ def repository(tmp_path):
     ("tools-gateway/server.mjs", {"tools-gateway"}, {"gateway"}),
     ("workspace_image_worker/entrypoint.py", {"image-worker"}, {"backend"}),
     ("migration_validation_worker/Dockerfile", set(), {"release-tooling"}),
+    ("migration_validation_worker/Dockerfile.onboarding", set(), {"release-tooling"}),
     ("migration_validation_worker/Dockerfile.dockerignore", set(), {"release-tooling"}),
     ("docs/openapi.json", set(), {"backend", "frontend", "api-contract"}),
     ("docs/design.md", set(), set()),
