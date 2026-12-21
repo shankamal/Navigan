@@ -21,7 +21,12 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { ImageMappings, ClaimBindings } from "./migration-mappings";
+import {
+  ImageMappings,
+  ClaimBindings,
+  reviewClaims,
+  type Binding,
+} from "./migration-mappings";
 import {
   EvidenceTable,
   State,
@@ -739,15 +744,9 @@ export function RuntimeValidationPanel({
   const [imageRows, setImageRows] = useState<
     { sourceImage: string; targetRepository: string }[]
   >([]);
-  const [claimRows, setClaimRows] = useState<
-    {
-      namespace: string;
-      statefulSet: string;
-      template: string;
-      sourceClaim: string;
-      ordinal: string;
-    }[]
-  >([]);
+  const [claimRows, setClaimRows] = useState<Binding[]>([]);
+  const [standaloneReview, setStandaloneReview] = useState("");
+  const [editingPlan, setEditingPlan] = useState("");
   const exportValid =
     !exportId.trim() || /^EXP-[a-f0-9]{32}$/.test(exportId.trim());
   const claimsValid =
@@ -771,6 +770,8 @@ export function RuntimeValidationPanel({
     setImageOverrides({});
     setImageRows([]);
     setClaimRows([]);
+    setStandaloneReview("");
+    setEditingPlan("");
   }
 
   function chooseExport(value: string) {
@@ -968,12 +969,43 @@ export function RuntimeValidationPanel({
     ) &&
     new Set(resolvedImages.map((row) => row.sourceImage.trim())).size ===
       resolvedImages.length;
+  const packageDraft =
+    currentPlan?.status === "DRAFT" &&
+    currentPlan.context.workspaceId === workspace &&
+    currentPlan.context.sourcePreparation?.exportId === selectedExportId
+      ? currentPlan
+      : undefined;
+  const candidates = guidedChoices?.claimCandidates ?? [];
+  const claimReview = reviewClaims(claimRows, candidates);
+  const missingPVCs =
+    packageDraft?.context.sourcePreparation?.coverage.resourceFindings.filter(
+      (r) =>
+        r.kind === "PersistentVolumeClaim" &&
+        r.blockers.includes("SELECTED_DEFINITION_MISSING"),
+    ) ?? [];
+  const unboundMissing = missingPVCs.filter(
+    (r) => !claimReview.bound.has(r.namespace + "/" + r.name),
+  );
+  // An apparent name match can be a standalone PVC. This acknowledgement
+  // never changes API inputs or exempts a claim from server validation.
+  const standaloneKey = JSON.stringify([
+    key,
+    workspace,
+    selectedExportId,
+    packageDraft?.planId,
+    claimReview.pending,
+  ]);
+  const pendingReview =
+    claimReview.pending.length > 0 && standaloneReview !== standaloneKey;
+  const needsClaimReview = pendingReview || claimReview.conflicts.size > 0;
   const canCreatePreview =
     (!savedChoices.isError || manualFallback) &&
     !!selectedExportId &&
     exportValid &&
     imagesValid &&
     claimsValid &&
+    !needsClaimReview &&
+    !unboundMissing.length &&
     !savedChoices.isFetching &&
     storageReviewPending === 0;
   const targetPreview = {
@@ -992,11 +1024,10 @@ export function RuntimeValidationPanel({
   };
   const savedInputs = currentPlan?.context.targetMappingSelection;
   const sameDraft =
-    currentPlan?.status === "DRAFT" &&
+    packageDraft &&
     savedInputs &&
-    currentPlan.context.workspaceId === workspace &&
-    currentPlan.context.sourcePreparation?.exportId === selectedExportId &&
     JSON.stringify(savedInputs) === JSON.stringify(targetPreview);
+  const revisedDraft = packageDraft && savedInputs && !sameDraft;
   const replay = guidedChoices?.replaySummary;
   const recheckExclusions =
     sameDraft &&
@@ -1007,6 +1038,11 @@ export function RuntimeValidationPanel({
       (r) =>
         r.kind === "Job" && r.blockers.includes("SELECTED_DEFINITION_MISSING"),
     );
+  // Preserve read-only access to a matching draft even if no candidates
+  // can be recovered. Never POST known gaps through the recheck action.
+  const openSaved = sameDraft && !recheckExclusions && onView;
+  const returnToClaims =
+    needsClaimReview || (unboundMissing.length > 0 && !openSaved);
   async function createDraft(preview: boolean) {
     if (
       !enabled ||
@@ -2020,16 +2056,33 @@ export function RuntimeValidationPanel({
                         needs a separate manifest.
                       </p>
                     )}
-                    {canEdit && onScope && (
-                      <button
-                        type="button"
-                        className={ui.link}
-                        disabled={busy}
-                        onClick={onScope}
-                      >
-                        <FileCheck2 size={15} aria-hidden /> Review migration
-                        scope
-                      </button>
+                    {canEdit &&
+                    missing.every((r) => r.kind === "PersistentVolumeClaim") &&
+                    plan.context.targetMappingSelection ? (
+                      <p>
+                        This draft contains{" "}
+                        {
+                          plan.context.targetMappingSelection.claimBindings
+                            .length
+                        }{" "}
+                        StatefulSet claim bindings.{" "}
+                        {editingPlan === plan.planId && revisedDraft
+                          ? "Your package edits are still in Preview. Create a revised validation draft to save them."
+                          : "Review the missing claims against their StatefulSet templates or source files."}
+                      </p>
+                    ) : (
+                      canEdit &&
+                      onScope && (
+                        <button
+                          type="button"
+                          className={ui.link}
+                          disabled={busy}
+                          onClick={onScope}
+                        >
+                          <FileCheck2 size={15} aria-hidden /> Review migration
+                          scope
+                        </button>
+                      )
                     )}
                   </div>
                 )}
@@ -2356,21 +2409,30 @@ export function RuntimeValidationPanel({
             ? "Review claim bindings"
             : "Review image mappings",
         run: () => {
-          setWorkspace(plan.context.workspaceId);
-          setExportId(source.exportId);
-          clearMappings();
-          setImageOverrides(
-            Object.fromEntries(
-              selection.images.map((i) => [i.sourceImage, i.targetRepository]),
-            ),
-          );
-          setClaimRows(
-            selection.claimBindings.map((c) => ({
-              ...c,
-              ordinal: String(c.ordinal),
-            })),
-          );
-          setStep(legacyJobReview ? 3 : claims ? 2 : 1);
+          if (
+            editingPlan !== plan.planId ||
+            packageDraft?.planId !== plan.planId
+          ) {
+            setWorkspace(plan.context.workspaceId);
+            setExportId(source.exportId);
+            clearMappings();
+            setImageOverrides(
+              Object.fromEntries(
+                selection.images.map((i) => [
+                  i.sourceImage,
+                  i.targetRepository,
+                ]),
+              ),
+            );
+            setClaimRows(
+              selection.claimBindings.map((c) => ({
+                ...c,
+                ordinal: String(c.ordinal),
+              })),
+            );
+            setEditingPlan(plan.planId);
+          }
+          setStep(legacyJobReview && !claims ? 3 : claims ? 2 : 1);
           onView("package");
         },
       };
@@ -3024,9 +3086,50 @@ export function RuntimeValidationPanel({
                       )}
                       <ClaimBindings
                         rows={claimRows}
-                        candidates={available?.claimCandidates ?? []}
-                        onChange={setClaimRows}
+                        candidates={candidates}
+                        review={claimReview}
+                        onChange={(rows) => {
+                          setStandaloneReview("");
+                          setClaimRows(rows);
+                          setEditingPlan(packageDraft?.planId ?? "");
+                        }}
                       />
+                      {unboundMissing.length > 0 && (
+                        <div className={admission.blocker} role="status">
+                          The saved draft lacks definitions for{" "}
+                          {unboundMissing
+                            .map((r) => r.namespace + "/" + r.name)
+                            .join(", ")}
+                          . Add reviewed bindings for controller-managed claims.
+                          For standalone claims, check the source files and
+                          export.{" "}
+                          {onFiles && (
+                            <button
+                              type="button"
+                              className={ui.link}
+                              onClick={onFiles}
+                            >
+                              Review files and images
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {claimReview.pending.length > 0 &&
+                        !unboundMissing.length && (
+                          <label className={ui.standaloneClaims}>
+                            <input
+                              type="checkbox"
+                              checked={standaloneReview === standaloneKey}
+                              onChange={(e) =>
+                                setStandaloneReview(
+                                  e.target.checked ? standaloneKey : "",
+                                )
+                              }
+                            />
+                            I verified that all remaining claims have standalone
+                            PVC definitions in this export.
+                          </label>
+                        )}
                       {!claimsValid && (
                         <p role="alert">
                           Complete all five fields. Use each namespace and
@@ -3051,7 +3154,21 @@ export function RuntimeValidationPanel({
                           ]}
                         />
                       )}
-                      {recheckExclusions ? (
+                      {returnToClaims ? (
+                        <p role="alert">
+                          Review the remaining claim bindings before preparing a
+                          draft.
+                        </p>
+                      ) : revisedDraft ? (
+                        <p role="status">
+                          {savedInputs.claimBindings.length !== claimRows.length
+                            ? `${savedInputs.claimBindings.length} bindings in the saved draft, ${claimRows.length} bindings in this preview.`
+                            : "The preview inputs differ from the saved draft."}{" "}
+                          Create a revised validation draft to save your
+                          changes. The previous draft remains in validation
+                          history.
+                        </p>
+                      ) : recheckExclusions ? (
                         <p role="status">
                           The saved draft lists historical Jobs as missing.
                           Recheck the verified exclusions and mappings before
@@ -3231,9 +3348,11 @@ export function RuntimeValidationPanel({
                             ? "Select a verified export to continue."
                             : step === 1 && !imagesValid
                               ? "Complete the missing mappings."
-                              : step === 2 && storageReviewPending
-                                ? "Confirm storage mappings before preview."
-                                : undefined
+                              : step === 2 && returnToClaims
+                                ? "Resolve the outstanding claims to continue."
+                                : step === 2 && storageReviewPending
+                                  ? "Confirm storage mappings before preview."
+                                  : undefined
                 }
               >
                 {staleTarget && onReassessTarget ? (
@@ -3260,15 +3379,19 @@ export function RuntimeValidationPanel({
                           !exportValid ||
                           (savedChoices.isError && !manualFallback),
                         !imagesValid,
-                        !claimsValid || storageReviewPending > 0,
-                        !canCreatePreview,
+                        !claimsValid ||
+                          returnToClaims ||
+                          storageReviewPending > 0,
+                        !returnToClaims && !openSaved && !canCreatePreview,
                       ][step]
                     }
                     onClick={() =>
                       step === 3
-                        ? sameDraft && !recheckExclusions && onView
-                          ? onView("plan")
-                          : void createDraft(true)
+                        ? returnToClaims
+                          ? setStep(2)
+                          : openSaved
+                            ? openSaved("plan")
+                            : void createDraft(true)
                         : setStep(step + 1)
                     }
                   >
@@ -3279,11 +3402,15 @@ export function RuntimeValidationPanel({
                           ? "Review claim bindings"
                           : "Continue to storage and claims",
                         "Review deployment package",
-                        recheckExclusions
-                          ? "Recheck validation inputs"
-                          : sameDraft && onView
-                            ? "Open existing validation draft"
-                            : "Create validation draft",
+                        returnToClaims
+                          ? "Review claim bindings"
+                          : revisedDraft
+                            ? "Create revised validation draft"
+                            : recheckExclusions
+                              ? "Recheck validation inputs"
+                              : openSaved
+                                ? "Open existing validation draft"
+                                : "Create validation draft",
                       ][step]
                     }{" "}
                     <ArrowRight size={16} aria-hidden />

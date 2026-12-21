@@ -214,6 +214,18 @@
   border-radius: 6px;
   text-overflow: ellipsis;
 }
+.form label.standaloneClaims {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  line-height: 1.5;
+}
+.form .standaloneClaims input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin-top: 2px;
+  accent-color: #17633c;
+}
 .form :is(select, input):focus,
 .storageRow input:focus {
   outline: 2px solid #2c689d;

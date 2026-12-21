@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 21 December 2026 — Review StatefulSet claim bindings before validation
+
+Review the frontend changes on fix/review-stateful-claim-bindings against main at 1d7d966613fd2929a527edfff08b562d63148c29. Verify the PR diff and CI before separate merge and PROD approvals. Keep existing migration scopes, validation history and approvals intact.
+
+For authenticated acceptance after rollout, refresh stale target evidence through Reassess target and retry. Stop if choices remain stale. Verify the export and image mappings, explicitly review and add the correct bindings, then confirm Preview distinguishes saved and pending inputs. Create one revised draft only after checking the inputs. Check the saved bindings, definition coverage, target prerequisites and available admission action before requesting approval.
+
 ## 21 December 2026 — Reviewed historical Job replay candidate
 
 Review the historical Job replay and saved draft recovery changes on fix/reviewed-job-replay. Verify CI and the final diff before requesting separate merge and production approvals. Retain the original scope and historical drafts. Coordinate migration API, staging consumers and frontend deployment. Confirm worker readiness and rollback baselines before rollout. Leave disabled writers disabled.
