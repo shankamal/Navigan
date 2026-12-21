@@ -99,7 +99,7 @@ export function ViewTabs<T extends string>({
   locked = false,
 }: {
   label: string;
-  items: readonly (readonly [T, string, boolean?])[];
+  items: readonly (readonly [T, React.ReactNode, boolean?])[];
   active: T;
   onChange: (view: T) => void;
   locked?: boolean;

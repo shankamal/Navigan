@@ -325,3 +325,47 @@
     padding: 15px;
   }
 }
+.stage nav[aria-label="Migration detail views"] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  color: #526882;
+}
+.route svg {
+  color: #147574;
+}
+.route strong {
+  display: block;
+  color: #172c42;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.stage .hero .metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.stage [data-selected="true"] {
+  box-shadow: inset 3px 0 0 #285a90;
+  background: #f5f8fb;
+}
+@container (max-width: 1060px) {
+  .stage .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stage .hero .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 500px) {
+  .route {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .route svg {
+    transform: rotate(90deg);
+  }
+}

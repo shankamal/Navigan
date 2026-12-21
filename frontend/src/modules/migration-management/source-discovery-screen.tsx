@@ -432,7 +432,10 @@ export function SourceDiscoveryScreen({
           Review findings <ArrowRight size={16} />
         </button>
       ) : ready && !query.isError && (!guided || verifiedSource) ? (
-        <Link className={flow.primary} href={`/migrations/${migrationId}/plan`}>
+        <Link
+          className={flow.primary}
+          href={`/migrations/${migrationId}/plan?step=scope`}
+        >
           Continue to migration scope <ArrowRight size={16} />
         </Link>
       ) : guided && !ready ? null : (

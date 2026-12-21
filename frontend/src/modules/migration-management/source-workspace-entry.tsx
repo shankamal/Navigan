@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
 import { PageHeading } from "@/shared/components/ui";
@@ -9,6 +10,7 @@ import { useSourceDiscoverySnapshot } from "./source-discovery-screen";
 import { sourceWorkspaceReady } from "./source-discovery-state";
 
 export function SourceWorkspaceEntry({ migrationId }: { migrationId: string }) {
+  const enterScope = useSearchParams().get("step") === "scope";
   const { identity } = useAuth();
   const query = useSourceDiscoverySnapshot(migrationId, false);
   if (query.isPending) return <p role="status">Checking source assessment…</p>;
@@ -47,6 +49,8 @@ export function SourceWorkspaceEntry({ migrationId }: { migrationId: string }) {
     );
   return (
     <SourceMigrationWorkspace
+      key={JSON.stringify([migrationId, enterScope])}
+      enterScope={enterScope}
       migration={data.migration}
       assessment={data.assessment!}
       inventory={data.inventory!}

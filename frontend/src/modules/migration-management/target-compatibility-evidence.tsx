@@ -1,4 +1,4 @@
-import { ClipboardCheck } from "lucide-react";
+import { ClipboardCheck, ListChecks } from "lucide-react";
 import type { TargetCompatibilityResponse } from "./service";
 import { EvidenceTable, State, RecordFields } from "./migration-evidence";
 import styles from "./target-compatibility-workspace.module.css";
@@ -12,6 +12,14 @@ export function TargetCompatibilityEvidence({
   const blockers = resources.filter(
     (r) => r.status === "REMEDIATION_REQUIRED" || r.status === "INCOMPATIBLE",
   );
+  const capabilities = new Map<string, Map<string, number>>();
+  for (const { checks } of resources) {
+    for (const { capability, status } of checks) {
+      const counts = capabilities.get(capability) ?? new Map<string, number>();
+      counts.set(status, (counts.get(status) ?? 0) + 1);
+      capabilities.set(capability, counts);
+    }
+  }
   return (
     <section className={styles.card} aria-label="Selected scope compatibility">
       <h3>
@@ -27,6 +35,28 @@ export function TargetCompatibilityEvidence({
           {blockers.length} resources need attention. Open a resource to review
           remediation.
         </p>
+      )}
+      {capabilities.size > 0 && (
+        <>
+          <h3>
+            <ListChecks size={18} aria-hidden />
+            Compatibility checks
+          </h3>
+          <dl className={styles.metadata}>
+            {Array.from(capabilities, ([name, counts]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>
+                  {Array.from(
+                    counts,
+                    ([status, count]) =>
+                      count + " " + status.replaceAll("_", " ").toLowerCase(),
+                  ).join(" · ")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </>
       )}
       {resources.length === 0 ? (
         <p>No per-resource checks were returned.</p>
