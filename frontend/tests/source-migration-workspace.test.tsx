@@ -30,6 +30,7 @@ const api = vi.hoisted(() => ({
   update: vi.fn(),
   source: vi.fn(),
   targets: vi.fn(),
+  cluster: vi.fn(),
   analyzeTarget: vi.fn(),
   compatibility: vi.fn(),
   canEdit: true,
@@ -43,7 +44,7 @@ vi.mock("@/shared/auth/permissions", () => ({
     privilege === "migration.approve" ? api.canApprove : api.canEdit,
 }));
 vi.mock("@/modules/cluster-management/service", () => ({
-  clusters: { list: api.targets },
+  clusters: { list: api.targets, get: api.cluster },
 }));
 vi.mock("@/modules/migration-management/service", () => ({
   sourceClusters: { get: api.source },
@@ -100,20 +101,51 @@ const inventory = {
     },
   ],
 };
-function open(sourceInventory = inventory, savedMigration = migration) {
+function open(
+  sourceInventory = inventory,
+  savedMigration = migration,
+  enterScope = false,
+) {
   return render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <SourceMigrationWorkspace
-        migration={savedMigration as never}
-        assessment={assessment as never}
-        inventory={sourceInventory as never}
-      />
+      <main tabIndex={-1}>
+        <SourceMigrationWorkspace
+          enterScope={enterScope}
+          migration={savedMigration as never}
+          assessment={assessment as never}
+          inventory={sourceInventory as never}
+        />
+      </main>
     </QueryClientProvider>,
   );
+}
+async function continueThroughEmptyWorkspace() {
+  const read = vi
+    .spyOn(apiClient, "get")
+    .mockResolvedValue({ data: { workspaces: [] } });
+  try {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Continue to files & images" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Create workspace" }),
+      ).toBeEnabled(),
+    );
+    expect(read).toHaveBeenCalledWith(
+      "/migrations/MIG-fixture/artifact-workspaces",
+      expect.any(Object),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to destination" }),
+    );
+  } finally {
+    read.mockRestore();
+  }
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -123,6 +155,13 @@ beforeEach(() => {
     name: "example-source",
     distribution: "kubeadm",
   });
+  api.cluster.mockImplementation(async (id: string) => ({
+    clusterId: id,
+    customerId: "CUS-fixture",
+    environmentId: "ENV-fixture",
+    platform: "EKS",
+    configuration: { kubernetesVersion: "1.35" },
+  }));
   api.targets.mockResolvedValue({ items: [], pagination: { totalPages: 1 } });
   api.update.mockImplementation(async (_id, body) => ({
     ...migration,
@@ -327,6 +366,10 @@ it.each([
           screen.getByRole("button", { name: "Back to admission" }),
         );
       fireEvent.click(screen.getByRole("button", { name: "Back to target" }));
+      if (!review)
+        fireEvent.click(
+          screen.getByRole("button", { name: "Back to destination" }),
+        );
       fireEvent.click(
         screen.getByRole("button", { name: "Back to migration scope" }),
       );
@@ -409,12 +452,7 @@ it("saves only the selected workload, its dependencies without asking for deploy
   expect(draft.selectedNamespaces).toEqual(["payments"]);
   expect(draft.deploymentSources).toEqual([]);
   expect(api.targets).not.toHaveBeenCalled();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Continue to collection" }),
-  );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Continue to target" }),
-  );
+  await continueThroughEmptyWorkspace();
   await screen.findByRole("heading", {
     name: "Choose a Navigan-managed destination",
   });
@@ -544,37 +582,71 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   fireEvent.click(
     screen.getByRole("button", { name: "Save & match repository" }),
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Continue to collection" }),
-  );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Continue to target" }),
-  );
+  await continueThroughEmptyWorkspace();
   const target = await screen.findByLabelText("Target cluster *");
   await screen.findByRole("option", { name: /example-target/ });
   expect(
     screen.queryByRole("option", { name: /other-target/ }),
   ).not.toBeInTheDocument();
+  expect(api.cluster).not.toHaveBeenCalled();
   fireEvent.change(target, { target: { value: "CLU-fixture" } });
-  const mapping = screen.getByLabelText(
-    "Target StorageClass for payments/data-payments",
-  );
-  expect(mapping).toHaveValue("");
+  expect(await screen.findByText("1.35")).toBeVisible();
+  expect(api.cluster).toHaveBeenCalledWith("CLU-fixture");
+  const tabs = screen.getByRole("navigation", {
+    name: "Migration detail views",
+  });
+  expect(within(tabs).getAllByRole("button")).toHaveLength(7);
+  expect(within(tabs).getByRole("button", { name: "Storage" })).toBeDisabled();
   expect(
-    screen.queryByLabelText("Target StorageClass for payments/out-of-scope"),
-  ).not.toBeInTheDocument();
-  fireEvent.change(mapping, { target: { value: "target-balanced" } });
+    within(tabs).getByRole("button", { name: "Source export" }),
+  ).toBeDisabled();
+  expect(
+    screen.queryByLabelText("Target StorageClass for payments/data-payments"),
+  ).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "Assess target compatibility" }),
   );
   await screen.findByRole("heading", { name: /Pending evidence/ });
+  expect(screen.queryByLabelText("Target cluster *")).toBeNull();
+  expect(screen.queryByLabelText("Target storage mappings")).toBeNull();
+  expect(
+    within(tabs).getByRole("button", { name: "Source export" }),
+  ).toBeEnabled();
+  expect(within(tabs).getByRole("button", { name: "Preview" })).toBeDisabled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Review storage mappings" }),
+  );
+  expect(screen.queryByLabelText("Selected scope compatibility")).toBeNull();
+  expect(screen.queryByLabelText("Target cluster *")).toBeNull();
+  const mapping = screen.getByLabelText(
+    "Target StorageClass for payments/data-payments",
+  );
+  expect(mapping).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Review next claim" }));
+  expect(mapping).toHaveFocus();
+  expect(
+    screen.queryByRole("button", { name: "Continue to source export" }),
+  ).toBeNull();
+  expect(
+    screen.queryByLabelText("Target StorageClass for payments/out-of-scope"),
+  ).not.toBeInTheDocument();
+  fireEvent.change(mapping, { target: { value: "target-balanced" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reassess target" }));
+  await screen.findByRole("button", {
+    name: "Confirm storage mapping for payments/data-payments",
+  });
+  await waitFor(() => expect(api.analyzeTarget).toHaveBeenCalledTimes(2));
   expect(api.update.mock.calls[1][1].target.clusterId).toBe("CLU-fixture");
   expect(api.update.mock.calls[1][1]).not.toHaveProperty("planningDraft");
+  expect(api.update.mock.invocationCallOrder[1]).toBeLessThan(
+    api.analyzeTarget.mock.invocationCallOrder[0],
+  );
+  expect(api.update.mock.calls[2][1].target.clusterId).toBe("CLU-fixture");
   expect(api.update).toHaveBeenNthCalledWith(
-    3,
+    4,
     "MIG-fixture",
     expect.objectContaining({
-      version: 8,
+      version: 9,
       planningDraft: expect.objectContaining({
         dataStrategy: "DATA_MIGRATION_HANDLED_SEPARATELY",
         storageMappings: [
@@ -590,9 +662,15 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
       }),
     }),
   );
-  expect(api.update.mock.calls[2][1]).not.toHaveProperty("target");
-  expect(api.update.mock.invocationCallOrder[2]).toBeLessThan(
-    api.analyzeTarget.mock.invocationCallOrder[0],
+  expect(api.update.mock.calls[3][1]).not.toHaveProperty("target");
+  fireEvent.click(screen.getByRole("button", { name: "data-payments" }));
+  expect(
+    within(screen.getByLabelText("Migration and destination")).getByText(
+      "Target StorageClass and CSI evidence observed.",
+    ),
+  ).toBeVisible();
+  expect(api.update.mock.invocationCallOrder[3]).toBeLessThan(
+    api.analyzeTarget.mock.invocationCallOrder[1],
   );
   expect(api.analyzeTarget).toHaveBeenCalledWith("MIG-fixture");
   fireEvent.click(
@@ -602,10 +680,10 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
   );
   await screen.findByText("Storage mapping reviewed");
   expect(api.update).toHaveBeenNthCalledWith(
-    4,
+    5,
     "MIG-fixture",
     expect.objectContaining({
-      version: 9,
+      version: 10,
       planningDraft: expect.objectContaining({
         storageMappings: [
           expect.objectContaining({
@@ -617,6 +695,7 @@ it("saves target mappings for selected PVCs before checking readiness and keeps 
       }),
     }),
   );
+  fireEvent.click(screen.getByRole("button", { name: "Back to checks" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Review scope & readiness" }),
   );
@@ -732,7 +811,7 @@ it("guides files and images through one navigation toolbar and reuses an existin
       within(navigation).getByRole("button", { name: "Match repository" }),
     ).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(
-      screen.getByRole("button", { name: "Continue to collection" }),
+      screen.getByRole("button", { name: "Continue to files & images" }),
     );
     await screen.findByRole("heading", { name: "Collect files and images" });
     await screen.findByRole("table", { name: "Artifact collection summary" });
@@ -756,12 +835,14 @@ it("guides files and images through one navigation toolbar and reuses an existin
       screen.getByRole("columnheader", { name: "S3 location" }),
     ).toBeVisible();
     expect(screen.getByText("api.yaml")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Continue to target" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to destination" }),
+    );
     await screen.findByRole("heading", {
       name: "Choose a Navigan-managed destination",
     });
     expect(
-      screen.getByRole("heading", { name: "Target Compatibility" }),
+      screen.getByRole("heading", { name: "Choose a destination" }),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Target Compatibility" }),
@@ -838,5 +919,124 @@ it("opens an evidence-backed dependency map and list without saving or changing 
   expect(
     screen.getByRole("checkbox", { name: "Migrate payments/api" }),
   ).toBeChecked();
+  expect(api.update).not.toHaveBeenCalled();
+});
+
+it("opens the saved scope from discovery, keeps the selected workload and shows saved compatibility only on request", async () => {
+  const target = {
+    clusterId: "CLU-fixture",
+    environmentId: "ENV-fixture",
+    customerId: migration.customerId,
+    clusterName: "example-target",
+    platform: "EKS",
+    status: "ACTIVE",
+    environmentApprovedVersion: 8,
+  };
+  api.targets.mockResolvedValue({
+    items: [target],
+    pagination: { totalPages: 1 },
+  });
+  api.compatibility.mockResolvedValue({
+    coverageComplete: false,
+    decision: { path: "PENDING_EVIDENCE" },
+    resourceEvaluations: [],
+  });
+  open(
+    inventory,
+    {
+      ...migration,
+      targetConfiguration: target,
+      planningDraft: {
+        schemaVersion: 1,
+        workflow: "SOURCE_FIRST",
+        inventoryDigest: inventory.inventoryDigest,
+        assessmentVersion: assessment.assessmentVersion,
+        selectedNamespaces: ["payments"],
+        resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
+      },
+    },
+    true,
+  );
+  expect(
+    screen.getByRole("checkbox", { name: "Migrate payments/payment-api" }),
+  ).toBeChecked();
+  expect(
+    screen.queryByRole("heading", { name: "Target Compatibility" }),
+  ).toBeNull();
+  expect(api.targets).not.toHaveBeenCalled();
+  expect(api.cluster).not.toHaveBeenCalled();
+  expect(screen.getByText("1 workload · 1 namespace")).toBeVisible();
+  const main = screen.getByRole("main");
+  main.scrollTop = 450;
+  fireEvent.click(
+    screen.getByRole("button", { name: "Match repository files" }),
+  );
+  expect(main.scrollTop).toBe(0);
+  expect(main).toHaveFocus();
+  await continueThroughEmptyWorkspace();
+  expect(await screen.findByText("1.35")).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review saved compatibility" }),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Target Compatibility" }),
+  ).toBeVisible();
+  expect(api.update).not.toHaveBeenCalled();
+  expect(api.analyzeTarget).not.toHaveBeenCalled();
+});
+
+it("shows the provisioned version for the selected cluster only and recovers after a failed read", async () => {
+  const target = {
+    customerId: migration.customerId,
+    clusterId: "CLU-fixture",
+    environmentId: "ENV-fixture",
+    clusterName: "one",
+    platform: "EKS",
+    status: "ACTIVE",
+    environmentApprovedVersion: 8,
+  };
+  api.targets.mockResolvedValue({
+    items: [target, { ...target, clusterId: "CLU-two", clusterName: "two" }],
+    pagination: { totalPages: 1 },
+  });
+  api.cluster
+    .mockResolvedValueOnce({
+      ...target,
+      configuration: { kubernetesVersion: "1.34" },
+    })
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValueOnce({
+      ...target,
+      clusterId: "CLU-two",
+      configuration: { kubernetesVersion: "1.36" },
+    });
+  api.compatibility.mockResolvedValue({
+    coverageComplete: false,
+    decision: { path: "PENDING_EVIDENCE" },
+    resourceEvaluations: [],
+  });
+  open(inventory, {
+    ...migration,
+    targetConfiguration: target,
+    planningDraft: {
+      schemaVersion: 1,
+      workflow: "SOURCE_FIRST",
+      inventoryDigest: inventory.inventoryDigest,
+      assessmentVersion: 1,
+      selectedNamespaces: ["payments"],
+      resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
+    },
+  });
+  await screen.findByText("1.34");
+  fireEvent.click(screen.getByRole("button", { name: "Destination" }));
+  fireEvent.change(screen.getByLabelText("Target cluster *"), {
+    target: { value: "CLU-two" },
+  });
+  expect(screen.queryByText("1.34")).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Retry cluster details" }),
+  );
+  expect(await screen.findByText("1.36")).toBeVisible();
+  expect(api.cluster).toHaveBeenLastCalledWith("CLU-two");
   expect(api.update).not.toHaveBeenCalled();
 });

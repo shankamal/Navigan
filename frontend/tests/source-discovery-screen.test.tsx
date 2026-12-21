@@ -148,7 +148,7 @@ it("enables workspace only for completed matching evidence and shows source fact
   const link = await screen.findByRole("link", {
     name: "Continue to migration scope",
   });
-  expect(link).toHaveAttribute("href", "/migrations/MIG-demo/plan");
+  expect(link).toHaveAttribute("href", "/migrations/MIG-demo/plan?step=scope");
   expect(await screen.findByText("DB Schenker")).toBeVisible();
   await openDiagnostics();
   fireEvent.click(screen.getByRole("button", { name: "View resources" }));
@@ -734,7 +734,7 @@ it("CE-17 opens a read-only summary and retains the existing scope link", async 
   expect(screen.getByText("Evidence for scope selection")).toBeVisible();
   expect(
     screen.getByRole("link", { name: "Continue to migration scope" }),
-  ).toHaveAttribute("href", "/migrations/MIG-demo/plan");
+  ).toHaveAttribute("href", "/migrations/MIG-demo/plan?step=scope");
   expect(api.assess).not.toHaveBeenCalled();
   expect(api.discover).not.toHaveBeenCalled();
 });

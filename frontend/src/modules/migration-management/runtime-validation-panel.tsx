@@ -329,6 +329,91 @@ const admissionBlockers: Record<string, string> = {
     "The target validator registration changed. Review the registration and create a new draft.",
 };
 
+const stagingChecks = new Map<string, string>([
+  [
+    "STAGING_EXECUTOR_REQUIRED",
+    "Verify the staging executor for this workload set.",
+  ],
+  [
+    "WORKLOAD_PULL_AUTHORIZATION_REQUIRED",
+    "Confirm that workloads can pull the mapped images.",
+  ],
+  [
+    "STAGING_TRAFFIC_AND_DATA_REVIEW_REQUIRED",
+    "Check traffic isolation and data handling before staging.",
+  ],
+  [
+    "TARGET_RESOURCE_REVIEW_REQUIRED",
+    "Check the target for existing resources.",
+  ],
+  [
+    "TARGET_PREREQUISITES_REQUIRED",
+    "Check namespace and configuration prerequisites.",
+  ],
+  [
+    "TARGET_REGISTRY_DIGEST_EVIDENCE_REQUIRED",
+    "Verify the image digests in the target registry.",
+  ],
+  [
+    "FRESH_STAGING_PREFLIGHT_REQUIRED",
+    "Run a fresh preflight for this admission plan.",
+  ],
+  [
+    "ADMISSION_EVIDENCE_NOT_CURRENT",
+    "Review the admission evidence and run a current dry run before staging.",
+  ],
+  [
+    "STAGING_SCOPE_REVIEW_REQUIRED",
+    "Review the saved scope and target evidence before staging.",
+  ],
+]);
+
+function stagingCheckLabel(code: string, claims?: number) {
+  if (code === "CONTROLLER_MANAGED_CLAIM_REVIEW_REQUIRED") {
+    if (claims === 1) return "Review the controller-managed claim.";
+    if (claims === 2) return "Review both controller-managed claims.";
+    return "Review all controller-managed claims.";
+  }
+  return stagingChecks.get(code) ?? code.replaceAll("_", " ").toLowerCase();
+}
+
+type PlanDetail = z.infer<typeof planSchema>;
+function preflightPending(detail: PlanDetail) {
+  return ["QUEUED", "RUNNING"].includes(detail.stagingPreflight?.status ?? "");
+}
+
+function canRequestStaging(detail: PlanDetail) {
+  return (
+    detail.status === "COMPLETED" &&
+    !detail.stagingExecution &&
+    detail.stagingPreflightAvailable &&
+    detail.stagingPreflight?.status === "COMPLETED" &&
+    detail.stagingExecutionAvailable &&
+    detail.stagingCanSubmit
+  );
+}
+
+function preflightLabel(detail: PlanDetail) {
+  if (preflightPending(detail)) return "Waiting for preflight results";
+  const status = detail.stagingReadiness?.status;
+  if (status === "PREFLIGHT_REQUIRED") return "Preflight required";
+  if (status === "PREFLIGHT_OBSERVED_WITH_BLOCKERS")
+    return "Preflight found checks that require separate evidence";
+  return status?.replaceAll("_", " ") ?? "Not reported";
+}
+
+function stagingInstructions(detail: PlanDetail) {
+  if (detail.stagingExecution)
+    return "The Platform Architect approves the staging request. The Cloud Engineer deploys the approved workloads.";
+  if (preflightPending(detail))
+    return "Preflight is running. Refresh staging status to check for results.";
+  if (canRequestStaging(detail))
+    return "The preflight completed. Navigan checks separate operator evidence on submission before sending this request to the Platform Architect.";
+  if (detail.stagingPreflight?.status === "COMPLETED")
+    return "Review the preflight evidence before requesting workload staging.";
+  return "Check the target and registry against the approved admission plan before requesting workload staging.";
+}
+
 function evidenceDeadline(value: string | null | undefined) {
   if (!value) return "Unavailable";
   const deadline = new Date(value);
@@ -477,6 +562,8 @@ export function RuntimeValidationPanel({
   onView,
   onBusy,
   onPackageStep,
+  preparationTabs,
+  onStorage,
   onFiles,
 }: {
   migrationId: string;
@@ -495,6 +582,12 @@ export function RuntimeValidationPanel({
   embedded?: boolean;
   view?: MigrationView;
   onView?: (view: MigrationView) => void;
+  preparationTabs?: (
+    index: number,
+    back: (n: number) => void,
+    loading: boolean,
+  ) => ReactNode;
+  onStorage?: () => void;
   onPackageStep?: (step: number) => void;
   onFiles?: () => void;
   onBusy?: (busy: boolean) => void;
@@ -516,6 +609,10 @@ export function RuntimeValidationPanel({
   const [reviewedPlanId, setReviewedPlanId] = useState("");
   const [exportId, setExportId] = useState(sessionExport?.exportId ?? "");
   const [step, setStep] = useState(0);
+  // Re-enter through the export checks while preserving edits for this scope.
+  useEffect(() => {
+    if (view === "target") setStep(0);
+  }, [view]);
   useEffect(() => {
     onPackageStep?.(step);
   }, [step, onPackageStep]);
@@ -849,7 +946,7 @@ export function RuntimeValidationPanel({
       (!canEdit || !detail.stagingPreflightAvailable)
     )
       return;
-    if (action === "submit" && !detail.stagingCanSubmit) return;
+    if (action === "submit" && (!canEdit || !canRequestStaging(detail))) return;
     if (action === "verify" && (!canEdit || !stage?.canVerify)) return;
     if (
       !isAdmission &&
@@ -927,9 +1024,9 @@ export function RuntimeValidationPanel({
                         : stage.status === "CLEANUP_REQUIRED"
                           ? "Review required cleanup"
                           : "Workload staging"
-              : detail.stagingCanSubmit
+              : canRequestStaging(detail)
                 ? "Request workload staging"
-                : preflight && ["RUNNING", "QUEUED"].includes(preflight.status)
+                : preflightPending(detail)
                   ? "Staging preflight in progress"
                   : "Check staging prerequisites"
             : observe
@@ -962,10 +1059,7 @@ export function RuntimeValidationPanel({
         )}
         {staging && (
           <>
-            <p>
-              Admission dry-run does not deploy workloads. Staging requires
-              separately verified prerequisites and approval.
-            </p>
+            <p>{stagingInstructions(detail)}</p>
             <RecordFields
               items={[
                 [
@@ -973,11 +1067,7 @@ export function RuntimeValidationPanel({
                   preflight ? <State value={preflight.status} /> : "Not run",
                 ],
                 ["Preflight expires", evidenceDeadline(preflight?.expiresAt)],
-                [
-                  "Readiness",
-                  detail.stagingReadiness?.status.replaceAll("_", " ") ??
-                    "Not reported",
-                ],
+                ["Readiness", preflightLabel(detail)],
               ]}
             />
             {preflight && (
@@ -1021,7 +1111,7 @@ export function RuntimeValidationPanel({
               <ul className={admission.evidenceList}>
                 {detail.stagingReadiness.blockers.map((blocker) => (
                   <li key={blocker}>
-                    {blocker.replaceAll("_", " ").toLowerCase()}
+                    {stagingCheckLabel(blocker, claimCount)}
                   </li>
                 ))}
               </ul>
@@ -1344,7 +1434,7 @@ export function RuntimeValidationPanel({
             <ClipboardCheck size={16} aria-hidden /> Run staging preflight
           </button>
         )}
-        {detail.stagingExecutionAvailable && detail.stagingCanSubmit && (
+        {canRequestStaging(detail) && (
           <button
             type="button"
             className={flow.primary}
@@ -1713,7 +1803,7 @@ export function RuntimeValidationPanel({
               plan for the next available action.
             </p>
           )}
-        {(!current || showRun) &&
+        {(!current || (showRun && !(view === "staging" && onView))) &&
           admissionResultStatuses.includes(plan.status) && (
             <button
               className={ui.link}
@@ -1898,6 +1988,55 @@ export function RuntimeValidationPanel({
           })()}
       </div>
     );
+  }
+
+  const runDetail =
+    planDetail.data?.planId === currentRunPlanId ? planDetail.data : undefined;
+  function footerHint() {
+    if (view === "plan") {
+      if (currentPlan?.status === "SUBMITTED")
+        return canApprove
+          ? "Review the submitted plan before approval."
+          : "Waiting for independent admission approval.";
+      if (currentPlan?.status === "APPROVED")
+        return "The admission dry run checks resources without creating them.";
+      if (currentRunPlanId) return "Review the dry-run results before staging.";
+      return "Admission does not create workloads.";
+    }
+    if (
+      view === "results" &&
+      runDetail?.status === "COMPLETED" &&
+      runDetail.stagingPreflightAvailable
+    )
+      return "Review findings before continuing to workload staging.";
+    if (
+      view === "staging" &&
+      runDetail?.stagingPreflightAvailable &&
+      runDetail.status === "COMPLETED"
+    ) {
+      const stage = runDetail.stagingExecution;
+      if (stage?.status === "SUBMITTED")
+        return canApprove
+          ? "Review the staging request before approval."
+          : "Waiting for independent staging approval.";
+      if (stage?.nextAction === "execute" && canEdit)
+        return "Confirm the approved workload set before deployment.";
+      if (stage?.receipts.length)
+        return "Inspect creation receipts before runtime verification.";
+      if (stage) return "Check the latest staging status before continuing.";
+      if (canEdit && canRequestStaging(runDetail))
+        return "Submit staging for separate approval.";
+      if (preflightPending(runDetail))
+        return "Preflight is in progress. Refresh to check readiness.";
+      if (runDetail.stagingPreflight?.status === "COMPLETED")
+        return "Review staging readiness and any remaining blockers.";
+      return canEdit
+        ? "Check staging prerequisites before submitting for approval."
+        : "Waiting for the Cloud Engineer to complete preflight.";
+    }
+    if (view === "receipts" && runDetail?.stagingExecution)
+      return "Review the recorded outcomes, then inspect runtime evidence.";
+    if (view === "verification") return "Verification is read-only.";
   }
 
   return (
@@ -2178,36 +2317,40 @@ export function RuntimeValidationPanel({
           </div>
           {showPackage && canEdit && assessmentReady && (
             <div className={styles.targetGuide}>
-              <nav className={ui.steps} aria-label="Target assessment steps">
-                {onView && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onView("target")}
-                  >
-                    <CircleCheck size={15} aria-hidden /> Target Compatibility
-                  </button>
-                )}
-                {[
-                  "Source export",
-                  "Image mappings",
-                  "Storage and claims",
-                  "Preview",
-                ].map((text, index) => (
-                  <button
-                    type="button"
-                    key={text}
-                    aria-current={index === step ? "step" : undefined}
-                    disabled={busy || savedChoices.isFetching || index > step}
-                    onClick={() => setStep(index)}
-                  >
-                    {step > index ? (
-                      <CircleCheck size={15} aria-hidden />
-                    ) : null}
-                    {text}
-                  </button>
-                ))}
-              </nav>
+              {preparationTabs ? (
+                preparationTabs(step, setStep, busy || savedChoices.isFetching)
+              ) : (
+                <nav className={ui.steps} aria-label="Target assessment steps">
+                  {onView && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onView("target")}
+                    >
+                      <CircleCheck size={15} aria-hidden /> Target Compatibility
+                    </button>
+                  )}
+                  {[
+                    "Source export",
+                    "Image mappings",
+                    "Storage and claims",
+                    "Preview",
+                  ].map((text, index) => (
+                    <button
+                      type="button"
+                      key={text}
+                      aria-current={index === step ? "step" : undefined}
+                      disabled={busy || savedChoices.isFetching || index > step}
+                      onClick={() => setStep(index)}
+                    >
+                      {step > index ? (
+                        <CircleCheck size={15} aria-hidden />
+                      ) : null}
+                      {text}
+                    </button>
+                  ))}
+                </nav>
+              )}
               <div className={ui.layout}>
                 <div className={ui.card}>
                   {step === 0 && (
@@ -2461,7 +2604,7 @@ export function RuntimeValidationPanel({
                             <button
                               type="button"
                               className={ui.link}
-                              onClick={() => onView("target")}
+                              onClick={onStorage ?? (() => onView("target"))}
                             >
                               target storage mappings
                             </button>
@@ -2496,6 +2639,12 @@ export function RuntimeValidationPanel({
                       <RecordFields
                         items={[
                           ["Export", selectedExportId],
+                          [
+                            "Storage mappings",
+                            storageReviewPending
+                              ? `${storageReviewPending} awaiting confirmation`
+                              : "No pending mappings",
+                          ],
                           ["Image mappings", resolvedImages.length],
                           ["StatefulSet claim bindings", claimRows.length],
                           [
@@ -2584,7 +2733,7 @@ export function RuntimeValidationPanel({
                         "Use an export from this scope. A manual ID must also belong to the selected workspace.",
                         "Only authorized repositories can be selected. Mapping an image does not publish it or verify pull access.",
                         "Bind claims to StatefulSet templates and ordinals. Volume contents are handled separately.",
-                        "The preview uses the selected export and mappings. Admission and deployment require separate approvals.",
+                        "Create the draft, review it and submit it for independent approval. After approval, run the admission dry run before staging.",
                       ][step]
                     }
                   </Guidance>
@@ -2609,7 +2758,9 @@ export function RuntimeValidationPanel({
                           "",
                           "Back to export",
                           "Back to images",
-                          "Back to storage and claims",
+                          preparationTabs
+                            ? "Back to claim bindings"
+                            : "Back to storage and claims",
                         ][step]
                       }
                     </button>
@@ -2617,9 +2768,10 @@ export function RuntimeValidationPanel({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onView("target")}
+                      onClick={onStorage ?? (() => onView("target"))}
                     >
-                      <ArrowLeft size={16} aria-hidden /> Back to target
+                      <ArrowLeft size={16} aria-hidden />{" "}
+                      {onStorage ? "Back to storage" : "Back to target"}
                     </button>
                   ) : null
                 }
@@ -2660,7 +2812,9 @@ export function RuntimeValidationPanel({
                   {
                     [
                       "Continue to image mappings",
-                      "Continue to storage and claims",
+                      preparationTabs
+                        ? "Review claim bindings"
+                        : "Continue to storage and claims",
                       "Review preview inputs",
                       "Create validation draft",
                     ][step]
@@ -2718,13 +2872,7 @@ export function RuntimeValidationPanel({
                         : "Back to target"}
               </button>
             }
-            status={
-              view === "plan"
-                ? "Admission does not create workloads."
-                : view === "staging"
-                  ? "Staging requires separate approval."
-                  : undefined
-            }
+            status={footerHint()}
           >
             {view === "plan" && enabled && plans.isSuccess && (
               <button
@@ -2765,6 +2913,15 @@ export function RuntimeValidationPanel({
                 onClick={() => onView("results")}
               >
                 Open latest evidence
+              </button>
+            )}
+            {view === "staging" && enabled && currentRunPlanId && (
+              <button
+                type="button"
+                disabled={busy || planDetail.isFetching}
+                onClick={() => void planDetail.refetch()}
+              >
+                <RefreshCw size={15} aria-hidden /> Refresh staging status
               </button>
             )}
             {view === "staging" &&
@@ -2823,7 +2980,10 @@ export function RuntimeValidationPanel({
                   disabled={busy}
                   onClick={() => onView("staging")}
                 >
-                  Review workload staging
+                  {architectReview
+                    ? "Review workload staging"
+                    : "Continue to workload staging"}{" "}
+                  <ArrowRight size={16} aria-hidden />
                 </button>
               )}
             {view === "staging" &&
@@ -2831,9 +2991,10 @@ export function RuntimeValidationPanel({
                 <button
                   type="button"
                   disabled={busy}
+                  className={flow.primary}
                   onClick={() => onView("receipts")}
                 >
-                  View creation receipts
+                  View creation receipts <ArrowRight size={16} aria-hidden />
                 </button>
               )}
             {view === "receipts" && planDetail.data?.stagingExecution && (
