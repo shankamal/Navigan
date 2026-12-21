@@ -744,13 +744,13 @@ export function SourceMigrationWorkspace({
                           "Match source claims to StatefulSet templates and ordinals.",
                           "Check the package inputs before creating a validation draft.",
                         ][packageStep],
-                        plan: "Review the exact plan and evidence window before requesting an independent decision.",
+                        plan: "Submit a prepared plan for Platform Architect approval before running the admission dry-run.",
                         results:
                           "Inspect admission findings and address any blockers before staging.",
                         history:
                           "Inspect earlier plans and their recorded evidence separately from the current plan.",
                         staging:
-                          "Check prerequisites and obtain separate approval before creating workloads.",
+                          "Run staging preflight, submit the staging request and wait for Platform Architect approval before deployment.",
                         receipts:
                           "Compare creation receipts with the original staging report.",
                         verification:
@@ -2021,6 +2021,7 @@ export function SourceMigrationWorkspace({
                     <RuntimeValidationPanel
                       view={view}
                       onView={go}
+                      onScope={() => selectStage(3)}
                       onFiles={() => {
                         setScopeView("artifacts");
                         setFilesStage(2);

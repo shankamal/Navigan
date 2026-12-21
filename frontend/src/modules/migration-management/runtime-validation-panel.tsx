@@ -286,6 +286,10 @@ const choicesSchema = z.object({
 });
 
 const previewNextActions: Record<string, string> = {
+  MANIFEST_SCOPE_INCOMPLETE:
+    "Check the selected workloads against the exported definitions. Review StatefulSet claims against their bindings.",
+  DEPLOYMENT_PACKAGE_INCOMPLETE:
+    "Review the missing definitions and target prerequisites before preparing a new draft.",
   PUBLICATION_EXPORT_BINDING_MISMATCH:
     "Verify that the source export belongs to the selected workspace and scope, then create a new draft.",
   TARGET_IMAGE_MAPPING_REQUIRED:
@@ -378,6 +382,70 @@ function stagingCheckLabel(code: string, claims?: number) {
 }
 
 type PlanDetail = z.infer<typeof planSchema>;
+function incompleteScope(plan: PlanDetail) {
+  const preview = plan.context.sourcePreparation?.targetPreview;
+  return (
+    plan.status === "DRAFT" &&
+    preview?.status === "OFFLINE_TARGET_PACKAGE_BLOCKED" &&
+    ["MANIFEST_SCOPE_INCOMPLETE", "DEPLOYMENT_PACKAGE_INCOMPLETE"].includes(
+      preview.reason,
+    )
+  );
+}
+
+const admissionSteps = [
+  ["Submit plan", "Cloud Engineer"],
+  ["Approve plan", "Platform Architect"],
+  ["Admission dry-run", "Cloud Engineer"],
+  ["Review results", "Cloud Engineer"],
+];
+const stagingSteps = [
+  ["Run preflight", "Cloud Engineer"],
+  ["Submit staging", "Cloud Engineer"],
+  ["Approve staging", "Platform Architect"],
+  ["Deploy workloads", "Cloud Engineer"],
+];
+
+function WorkflowSteps({
+  staging = false,
+  blocked = false,
+  phase,
+}: {
+  staging?: boolean;
+  blocked?: boolean;
+  phase: number;
+}) {
+  return (
+    <ol
+      className={admission.progress}
+      aria-label={staging ? "Staging workflow" : "Admission workflow"}
+    >
+      {(staging ? stagingSteps : admissionSteps).map(([label, role], index) => (
+        <li
+          key={label}
+          aria-current={phase === index ? "step" : undefined}
+          data-complete={phase > index}
+          data-blocked={blocked && phase === index}
+        >
+          {blocked && phase === index ? (
+            <ShieldAlert size={16} aria-hidden />
+          ) : phase > index ? (
+            <CheckCircle2 size={16} aria-hidden />
+          ) : (
+            <span aria-hidden>{index + 1}</span>
+          )}
+          <div>
+            {blocked && phase === index ? "Resolve blockers" : label}
+            <small>
+              {blocked && phase === index ? "Cloud Engineer" : role}
+            </small>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function preflightPending(detail: PlanDetail) {
   return ["QUEUED", "RUNNING"].includes(detail.stagingPreflight?.status ?? "");
 }
@@ -402,16 +470,26 @@ function preflightLabel(detail: PlanDetail) {
   return status?.replaceAll("_", " ") ?? "Not reported";
 }
 
-function stagingInstructions(detail: PlanDetail) {
-  if (detail.stagingExecution)
-    return "The Platform Architect approves the staging request. The Cloud Engineer deploys the approved workloads.";
+function stagingInstructions(detail: PlanDetail, reviewer: boolean) {
+  const stage = detail.stagingExecution;
+  if (stage) {
+    if (stage.status === "SUBMITTED")
+      return reviewer && stage.nextAction === "approve"
+        ? "Review the preflight evidence before approving this workload set for deployment."
+        : "Waiting for independent Platform Architect approval. Deployment remains locked.";
+    if (stage.status === "APPROVED")
+      return "Staging approved. The Cloud Engineer reviews the target and confirms deployment.";
+    return "Review the staging record and creation receipts before continuing.";
+  }
+  if (reviewer)
+    return "The Cloud Engineer runs preflight and submits the staging request. Review the submitted evidence before approving deployment.";
   if (preflightPending(detail))
     return "Preflight is running. Refresh staging status to check for results.";
   if (canRequestStaging(detail))
     return "The preflight completed. Navigan checks separate operator evidence on submission before sending this request to the Platform Architect.";
   if (detail.stagingPreflight?.status === "COMPLETED")
     return "Review the preflight evidence before requesting workload staging.";
-  return "Check the target and registry against the approved admission plan before requesting workload staging.";
+  return "Run preflight to check the target and registry. Then submit workload staging for separate Platform Architect approval.";
 }
 
 function evidenceDeadline(value: string | null | undefined) {
@@ -565,6 +643,7 @@ export function RuntimeValidationPanel({
   preparationTabs,
   onStorage,
   onFiles,
+  onScope,
 }: {
   migrationId: string;
   version: number;
@@ -590,6 +669,7 @@ export function RuntimeValidationPanel({
   onStorage?: () => void;
   onPackageStep?: (step: number) => void;
   onFiles?: () => void;
+  onScope?: () => void;
   onBusy?: (busy: boolean) => void;
   sessionExport?: { workspaceId: string; exportId: string };
 }) {
@@ -1011,9 +1091,13 @@ export function RuntimeValidationPanel({
           )}
           {staging
             ? stage
-              ? stage.nextAction === "execute"
-                ? "Confirm workload deployment"
-                : stage.nextAction === "approve"
+              ? stage.status === "APPROVED" &&
+                stage.nextAction === "execute" &&
+                canEdit
+                ? "Ready for deployment"
+                : stage.status === "SUBMITTED" &&
+                    stage.nextAction === "approve" &&
+                    canApprove
                   ? "Review workload staging"
                   : stage.status === "SUBMITTED"
                     ? "Waiting for staging approval"
@@ -1024,11 +1108,13 @@ export function RuntimeValidationPanel({
                         : stage.status === "CLEANUP_REQUIRED"
                           ? "Review required cleanup"
                           : "Workload staging"
-              : canRequestStaging(detail)
-                ? "Request workload staging"
-                : preflightPending(detail)
-                  ? "Staging preflight in progress"
-                  : "Check staging prerequisites"
+              : canEdit && canRequestStaging(detail)
+                ? "Submit the staging request"
+                : architectReview
+                  ? "Awaiting the Cloud Engineer’s staging request"
+                  : preflightPending(detail)
+                    ? "Staging preflight in progress"
+                    : "Check staging prerequisites"
             : observe
               ? latest?.status === "PASSED"
                 ? "Runtime verified"
@@ -1039,6 +1125,25 @@ export function RuntimeValidationPanel({
                     : "Verify staged workloads"
               : "Original staging record"}
         </h4>
+        {current &&
+          staging &&
+          (!stage ||
+            ["SUBMITTED", "APPROVED", "QUEUED", "RUNNING"].includes(
+              stage.status,
+            )) && (
+            <WorkflowSteps
+              staging
+              phase={
+                stage
+                  ? stage.status === "SUBMITTED"
+                    ? 2
+                    : 3
+                  : preflight?.status === "COMPLETED"
+                    ? 1
+                    : 0
+              }
+            />
+          )}
         {current && !detail.planDigest && (
           <p role="alert">
             A sealed validation plan is required before continuing.
@@ -1059,7 +1164,7 @@ export function RuntimeValidationPanel({
         )}
         {staging && (
           <>
-            <p>{stagingInstructions(detail)}</p>
+            <p>{stagingInstructions(detail, architectReview)}</p>
             <RecordFields
               items={[
                 [
@@ -1175,16 +1280,7 @@ export function RuntimeValidationPanel({
                 />
               </details>
             </details>{" "}
-            {staging && current && (
-              <>
-                {!view && stageControls(detail)}
-                {stage.status === "APPROVED" && architectReview && (
-                  <p role="status">
-                    Staging approved. The Cloud Engineer performs deployment.
-                  </p>
-                )}
-              </>
-            )}
+            {staging && current && !view && stageControls(detail)}
             {[
               "RECONCILIATION_REQUIRED",
               "CLEANUP_REQUIRED",
@@ -1458,26 +1554,6 @@ export function RuntimeValidationPanel({
       return null;
     return (
       <div className={nav.actions}>
-        {stage.nextAction === "approve" && canApprove && (
-          <button
-            type="button"
-            disabled={busy || !detail.planDigest}
-            className={flow.primary}
-            onClick={() => void changeStage(detail, "approve")}
-          >
-            Approve workload staging
-          </button>
-        )}
-        {stage.nextAction === "execute" && canEdit && (
-          <button
-            type="button"
-            disabled={busy || !detail.planDigest}
-            className={flow.primary}
-            onClick={() => setDialog({ type: "deploy", record: detail })}
-          >
-            Deploy approved workloads
-          </button>
-        )}
         {stage.canCancel && canEdit && (
           <button
             type="button"
@@ -1487,14 +1563,40 @@ export function RuntimeValidationPanel({
             Cancel staging
           </button>
         )}
+        {stage.status === "SUBMITTED" &&
+          stage.nextAction === "approve" &&
+          canApprove && (
+            <button
+              type="button"
+              disabled={busy || !detail.planDigest}
+              className={flow.primary}
+              onClick={() => void changeStage(detail, "approve")}
+            >
+              <ShieldCheck size={16} aria-hidden /> Approve workload staging
+            </button>
+          )}
+        {stage.status === "APPROVED" &&
+          stage.nextAction === "execute" &&
+          canEdit && (
+            <button
+              type="button"
+              disabled={busy || !detail.planDigest}
+              className={flow.primary}
+              onClick={() => setDialog({ type: "deploy", record: detail })}
+            >
+              <Rocket size={16} aria-hidden /> Deploy approved workloads
+            </button>
+          )}
       </div>
     );
   }
   function decisionFor(plan: z.infer<typeof planSchema>, current: boolean) {
-    const action =
-      current && (plan.admissionAction === "approve" ? canApprove : canEdit)
-        ? plan.admissionAction
-        : undefined;
+    const expected = {
+      DRAFT: "submit",
+      SUBMITTED: "approve",
+      APPROVED: "execute",
+    }[plan.status];
+    const preview = plan.context.sourcePreparation?.targetPreview;
     const awaitingAdmission = ["SUBMITTED", "APPROVED"].includes(plan.status);
     const previousContext =
       plan.context.migrationVersion !== version ||
@@ -1504,29 +1606,32 @@ export function RuntimeValidationPanel({
       (awaitingAdmission && previousContext
         ? "VALIDATION_CONTEXT_CHANGED"
         : undefined) ??
-      plan.context.admissionPreparationBlocker;
+      plan.context.admissionPreparationBlocker ??
+      (plan.status === "DRAFT" &&
+      preview?.status === "OFFLINE_TARGET_PACKAGE_BLOCKED"
+        ? preview.reason
+        : undefined);
+    const action =
+      current &&
+      !blocker &&
+      plan.planDigest &&
+      plan.admissionAction === expected &&
+      (plan.admissionAction === "approve" ? canApprove : canEdit)
+        ? plan.admissionAction
+        : undefined;
     const blockerMessage = blocker
       ? (admissionBlockers[blocker] ??
+        previewNextActions[blocker] ??
         `Admission blocked: ${blocker.replaceAll("_", " ").toLowerCase()}.`)
       : undefined;
 
     return { action, blocker, blockerMessage, awaitingAdmission };
   }
   function planControls(plan: z.infer<typeof planSchema>) {
-    const { action, blocker } = decisionFor(plan, true);
+    const { action } = decisionFor(plan, true);
     return (
       (action || (canEdit && plan.status === "DRAFT")) && (
         <div className={admission.actions}>
-          {action && !blocker && (
-            <button
-              className={flow.primary}
-              type="button"
-              disabled={busy || !plan.planDigest}
-              onClick={() => void changePlan(plan, action)}
-            >
-              {admissionActionLabels[action]}
-            </button>
-          )}
           {canEdit && plan.status === "DRAFT" && (
             <button
               type="button"
@@ -1534,6 +1639,23 @@ export function RuntimeValidationPanel({
               onClick={() => setDialog({ type: "draft", record: plan })}
             >
               Cancel draft
+            </button>
+          )}
+          {action && (
+            <button
+              className={flow.primary}
+              type="button"
+              disabled={busy || plans.isFetching}
+              onClick={() => void changePlan(plan, action)}
+            >
+              {action === "execute" ? (
+                <Play size={16} aria-hidden />
+              ) : (
+                <ShieldCheck size={16} aria-hidden />
+              )}
+              {action === "submit"
+                ? "Submit admission plan for approval"
+                : admissionActionLabels[action]}
             </button>
           )}
         </div>
@@ -1553,27 +1675,41 @@ export function RuntimeValidationPanel({
       plan,
       current,
     );
-    const next =
-      {
-        DRAFT: architectReview
-          ? "Awaiting submission"
-          : "Prepare the admission plan",
-        SUBMITTED: "Awaiting independent approval",
-        APPROVED: architectReview
-          ? "Approved · Cloud Engineer handoff"
-          : "Approved · dry-run pending",
-        QUEUED: "Admission dry-run queued",
-        COMPLETED: "Admission dry-run completed",
-        FAILED: "Admission dry-run failed",
-        CLEANUP_REQUIRED: "Cleanup required",
-      }[plan.status] ?? "Admission plan";
-    const ActionIcon =
-      action === "execute"
+    const next = blockerMessage
+      ? "Admission blocked"
+      : ({
+          DRAFT: architectReview
+            ? "Awaiting submission"
+            : action === "submit"
+              ? "Ready for submission"
+              : !plan.planDigest
+                ? "Draft requires preparation"
+                : "Submission unavailable",
+          SUBMITTED:
+            action === "approve"
+              ? "Review the admission plan"
+              : "Awaiting Platform Architect approval",
+          APPROVED:
+            action === "execute"
+              ? "Ready for the admission dry-run"
+              : "Awaiting the Cloud Engineer",
+          QUEUED: "Admission dry-run queued",
+          COMPLETED: "Admission dry-run completed",
+          FAILED: "Admission dry-run failed",
+          CLEANUP_REQUIRED: "Cleanup required",
+        }[plan.status] ?? "Admission plan");
+    const ActionIcon = blockerMessage
+      ? ShieldAlert
+      : action === "execute"
         ? Play
         : action === "approve"
           ? ClipboardCheck
           : ShieldCheck;
     const coverage = plan.context.sourcePreparation?.coverage;
+    const missing =
+      coverage?.resourceFindings.filter((r) =>
+        r.blockers.includes("SELECTED_DEFINITION_MISSING"),
+      ) ?? [];
     const offlinePreview = plan.context.sourcePreparation?.targetPreview;
     const preparationBlockers = plan.context.preparationBlockers.filter(
       (item) =>
@@ -1604,7 +1740,11 @@ export function RuntimeValidationPanel({
               data-review={architectReview}
             >
               <div className={admission.scope}>
-                <h4>{architectReview ? "Submitted scope" : "Plan details"}</h4>
+                <h4>
+                  {architectReview && plan.status !== "DRAFT"
+                    ? "Submitted scope"
+                    : "Plan details"}
+                </h4>
                 <dl>
                   <div>
                     <dt>Target cluster</dt>
@@ -1669,7 +1809,7 @@ export function RuntimeValidationPanel({
               </div>
               <div className={admission.actionCard}>
                 <p className={admission.nextLabel}>
-                  {architectReview ? "Approval decision" : "Next action"}
+                  {action === "approve" ? "Approval decision" : "Next action"}
                 </p>
                 <h4>
                   <ActionIcon size={18} aria-hidden="true" />
@@ -1717,46 +1857,67 @@ export function RuntimeValidationPanel({
                 {!blockerMessage && (
                   <p>
                     {plan.status === "SUBMITTED"
-                      ? "An independent Platform Architect reviews this exact plan before the Cloud Engineer can run admission."
+                      ? "An independent Platform Architect approves this plan for a dry-run only."
                       : plan.status === "DRAFT"
-                        ? "Submission requests approval for a dry run only."
+                        ? architectReview
+                          ? "The Cloud Engineer must submit a prepared plan before you can review it."
+                          : action === "submit"
+                            ? "Submit this plan to a Platform Architect for an admission dry-run. Staging requires separate approval."
+                            : !plan.planDigest
+                              ? "This draft has no sealed plan digest. Review the evidence and prepare a target package before submission."
+                              : "Refresh the plan and check your permission to submit it."
                         : plan.status === "APPROVED"
-                          ? "Admission verifies resource definitions without creating workloads."
+                          ? "The Cloud Engineer runs the approved admission check without creating workloads."
                           : "Review the recorded results before continuing."}
                   </p>
                 )}
-                {current && action && !plan.planDigest && (
-                  <p role="alert">
-                    A sealed plan digest is required. Prepare a current plan.
-                  </p>
+                {incompleteScope(plan) && missing.length > 0 && (
+                  <div className={admission.missing}>
+                    <strong>Missing source definitions</strong>
+                    <ul>
+                      {missing.map((r) => (
+                        <li
+                          key={JSON.stringify([
+                            r.apiVersion,
+                            r.kind,
+                            r.namespace,
+                            r.name,
+                          ])}
+                        >
+                          {r.kind} · {r.namespace && r.namespace + "/"}
+                          {r.name}
+                        </li>
+                      ))}
+                    </ul>
+                    {missing.some((r) => r.kind === "Job") && (
+                      <p>
+                        Check whether each Job is a historical CronJob run or
+                        needs a separate manifest.
+                      </p>
+                    )}
+                    {canEdit && onFiles && (
+                      <button
+                        type="button"
+                        className={ui.link}
+                        disabled={busy}
+                        onClick={onFiles}
+                      >
+                        <FileCheck2 size={15} aria-hidden /> Review files &amp;
+                        images
+                      </button>
+                    )}
+                  </div>
                 )}
                 {!view && planControls(plan)}
               </div>
             </div>
-            {!architectReview && (
-              <ol
-                className={admission.progress}
-                aria-label="Admission workflow"
-              >
-                {[
-                  "Prepare plan",
-                  "Independent approval",
-                  "Admission dry-run",
-                  "Results",
-                ].map((label, index) => (
-                  <li
-                    key={label}
-                    aria-current={phase === index ? "step" : undefined}
-                    data-complete={phase > index}
-                  >
-                    {phase > index && (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    )}
-                    {label}
-                  </li>
-                ))}
-              </ol>
-            )}
+            <WorkflowSteps
+              phase={phase}
+              blocked={
+                Boolean(blockerMessage) ||
+                (plan.status === "DRAFT" && !plan.planDigest)
+              }
+            />
           </>
         ) : (
           <>
@@ -1861,13 +2022,21 @@ export function RuntimeValidationPanel({
           </section>
         )}
         {current && showPlan && preparationBlockers.length > 0 && (
-          <ul className={admission.evidenceList}>
-            {preparationBlockers.map((blocker) => (
-              <li key={blocker}>
-                {blocker.replaceAll("_", " ").toLowerCase()}
-              </li>
-            ))}
-          </ul>
+          <details
+            className={admission.evidence}
+            open={!blockerMessage || undefined}
+          >
+            <summary>
+              Preparation requirements ({preparationBlockers.length})
+            </summary>
+            <ul className={admission.evidenceList}>
+              {preparationBlockers.map((blocker) => (
+                <li key={blocker}>
+                  {blocker.replaceAll("_", " ").toLowerCase()}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         {current &&
           showPlan &&
@@ -1881,7 +2050,7 @@ export function RuntimeValidationPanel({
                 open={architectReview || undefined}
               >
                 <summary>
-                  {architectReview
+                  {architectReview && plan.status !== "DRAFT"
                     ? "Submitted evidence"
                     : "Source preparation snapshot"}{" "}
                   · {coverage.admissionShapeVerified} /{" "}
@@ -1992,10 +2161,21 @@ export function RuntimeValidationPanel({
 
   const runDetail =
     planDetail.data?.planId === currentRunPlanId ? planDetail.data : undefined;
+  const needsScopeReview =
+    currentPlan && incompleteScope(currentPlan) && Boolean(onScope);
+  const needsPackage =
+    !currentPlan ||
+    decisionFor(currentPlan, true).blocker ||
+    (currentPlan.status === "DRAFT" && !currentPlan.planDigest);
+
   function footerHint() {
     if (view === "plan") {
+      if (currentPlan && decisionFor(currentPlan, true).blocker)
+        return "Resolve the reported blockers before continuing.";
+      if (currentPlan?.status === "DRAFT" && !currentPlan.planDigest)
+        return "A prepared admission plan is required for submission.";
       if (currentPlan?.status === "SUBMITTED")
-        return canApprove
+        return decisionFor(currentPlan, true).action === "approve"
           ? "Review the submitted plan before approval."
           : "Waiting for independent admission approval.";
       if (currentPlan?.status === "APPROVED")
@@ -2016,7 +2196,7 @@ export function RuntimeValidationPanel({
     ) {
       const stage = runDetail.stagingExecution;
       if (stage?.status === "SUBMITTED")
-        return canApprove
+        return canApprove && stage.nextAction === "approve"
           ? "Review the staging request before approval."
           : "Waiting for independent staging approval.";
       if (stage?.nextAction === "execute" && canEdit)
@@ -2202,7 +2382,7 @@ export function RuntimeValidationPanel({
                         : architectReview
                           ? "Admission plan review"
                           : currentPlan.status === "DRAFT"
-                            ? "Request an admission dry-run"
+                            ? "Validation draft"
                             : currentPlan.status === "SUBMITTED"
                               ? "Waiting for admission approval"
                               : currentPlan.status === "APPROVED"
@@ -2472,10 +2652,11 @@ export function RuntimeValidationPanel({
                             </p>
                           )}
                           <details>
-                            <summary>Prepare a source-only draft</summary>
+                            <summary>Advanced options</summary>
                             <p>
-                              Review source coverage without a rendered target
-                              package. No workloads are created.
+                              A source-only draft checks coverage without
+                              preparing a target package. For admission,
+                              continue to image mappings.
                             </p>
                             <button
                               type="button"
@@ -2733,7 +2914,7 @@ export function RuntimeValidationPanel({
                         "Use an export from this scope. A manual ID must also belong to the selected workspace.",
                         "Only authorized repositories can be selected. Mapping an image does not publish it or verify pull access.",
                         "Bind claims to StatefulSet templates and ordinals. Volume contents are handled separately.",
-                        "Create the draft, review it and submit it for independent approval. After approval, run the admission dry run before staging.",
+                        "Creating a draft checks the package. Submit the prepared admission plan separately for Platform Architect approval.",
                       ][step]
                     }
                   </Guidance>
@@ -2815,7 +2996,7 @@ export function RuntimeValidationPanel({
                       preparationTabs
                         ? "Review claim bindings"
                         : "Continue to storage and claims",
-                      "Review preview inputs",
+                      "Review deployment package",
                       "Create validation draft",
                     ][step]
                   }{" "}
@@ -2875,28 +3056,45 @@ export function RuntimeValidationPanel({
             status={footerHint()}
           >
             {view === "plan" && enabled && plans.isSuccess && (
-              <button
-                type="button"
-                disabled={busy || plans.isFetching}
-                onClick={() => void plans.refetch()}
-              >
-                <RefreshCw size={15} aria-hidden /> Refresh decision
-              </button>
-            )}
-            {view === "plan" &&
-              canEdit &&
-              enabled &&
-              assessmentReady &&
-              (!currentPlan || decisionFor(currentPlan, true).blocker) && (
+              <>
                 <button
                   type="button"
-                  className={flow.primary}
-                  disabled={busy}
-                  onClick={() => onView("package")}
+                  disabled={busy || plans.isFetching}
+                  onClick={() => void plans.refetch()}
                 >
-                  Review deployment package <ArrowRight size={16} aria-hidden />
+                  <RefreshCw size={15} aria-hidden /> Refresh admission status
                 </button>
-              )}
+                {currentPlan && planControls(currentPlan)}
+                {canEdit &&
+                  (needsScopeReview ? (
+                    <button
+                      type="button"
+                      className={flow.primary}
+                      disabled={busy}
+                      onClick={onScope}
+                    >
+                      Review migration scope{" "}
+                      <ArrowRight size={16} aria-hidden />
+                    </button>
+                  ) : (
+                    assessmentReady &&
+                    needsPackage && (
+                      <button
+                        type="button"
+                        className={flow.primary}
+                        disabled={busy}
+                        onClick={() => {
+                          setStep(0);
+                          onView("package");
+                        }}
+                      >
+                        Review source export{" "}
+                        <ArrowRight size={16} aria-hidden />
+                      </button>
+                    )
+                  ))}
+              </>
+            )}
             {view === "verification" && currentRunPlanId && (
               <button
                 type="button"
@@ -2950,11 +3148,6 @@ export function RuntimeValidationPanel({
                   (read-only)
                 </button>
               )}
-            {view === "plan" &&
-              enabled &&
-              plans.isSuccess &&
-              currentPlan &&
-              planControls(currentPlan)}
             {view === "staging" &&
               enabled &&
               plans.isSuccess &&
@@ -2972,8 +3165,9 @@ export function RuntimeValidationPanel({
               </button>
             )}
             {view === "results" &&
-              planDetail.data?.status === "COMPLETED" &&
-              planDetail.data.stagingPreflightAvailable && (
+              planDetail.isSuccess &&
+              runDetail?.status === "COMPLETED" &&
+              runDetail.stagingPreflightAvailable && (
                 <button
                   type="button"
                   className={flow.primary}
@@ -2982,7 +3176,10 @@ export function RuntimeValidationPanel({
                 >
                   {architectReview
                     ? "Review workload staging"
-                    : "Continue to workload staging"}{" "}
+                    : !runDetail?.stagingPreflight &&
+                        !runDetail?.stagingExecution
+                      ? "Continue to staging preflight"
+                      : "Review workload staging"}{" "}
                   <ArrowRight size={16} aria-hidden />
                 </button>
               )}

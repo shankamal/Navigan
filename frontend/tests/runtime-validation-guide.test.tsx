@@ -124,11 +124,11 @@ it("loads the saved export, preselects an authorized image destination and submi
     { target: { value: "0" } },
   );
   expect(
-    screen.getByRole("button", { name: "Review preview inputs" }),
+    screen.getByRole("button", { name: "Review deployment package" }),
   ).toBeDisabled();
   page.rerender(view(0));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review preview inputs" }),
+    screen.getByRole("button", { name: "Review deployment package" }),
   );
   fireEvent.click(
     screen.getByRole("button", { name: "Create validation draft" }),
