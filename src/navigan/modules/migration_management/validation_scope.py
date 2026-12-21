@@ -4,7 +4,7 @@ No target rendering, resource creation, secret retrieval, or scope expansion.
 from collections import Counter
 from copy import deepcopy
 
-from .validation_preparation import NAMESPACED, DNS, identity, require, validate_admission_document, PreparationError
+from .validation_preparation import NAMESPACED, DNS, identity, digest, require, validate_admission_document, PreparationError
 from .dependency_artifact_planning import DEPENDENCIES
 
 FIELDS = ('apiVersion', 'kind', 'namespace', 'name')
@@ -48,7 +48,26 @@ def resource_key(value):
     return key
 
 
-def resolve_scope(planned, artifact_documents, *, confirmations=()):
+def reviewed_job_keys(planned, exclusions):
+    """Only explicit, in-scope batch Jobs with a retained CronJob can leave replay."""
+    workloads = {resource_key(r) for r in planned
+                 if r.get('treatment') == 'MIGRATE' and not r.get('dependency')}
+    keys = set()
+    for entry in exclusions:
+        job, parent = resource_key(entry['job']), resource_key(entry['parent'])
+        require(job in workloads and job[:2] == ('batch/v1', 'Job') and job not in keys
+                and parent in workloads and parent[:2] == ('batch/v1', 'CronJob')
+                and job[2] and job[2] == parent[2], 'HISTORICAL_JOB_REVIEW_INVALID')
+        keys.add(job)
+    return keys
+
+
+def replay_mapping_digest(mapping_digest, exclusions):
+    # Seal the exact decisions into the approved plan. Legacy plans keep their original digest.
+    return digest({'mappingDigest': mapping_digest, 'historicalJobExclusions': exclusions})
+
+
+def resolve_scope(planned, artifact_documents, *, confirmations=(), excluded_jobs=()):
     """Inputs must be loaded from the current server-owned scope/index/config.
 
     A namespace omission is resolved only with a unique exact API/kind/name
@@ -61,11 +80,13 @@ def resolve_scope(planned, artifact_documents, *, confirmations=()):
     all_keys = [resource_key(r) for r in planned]
     selected = [resource_key(r) for r in planned if r.get('treatment') in {'MIGRATE', 'RECREATE'}]
     require(selected and len(set(all_keys)) == len(all_keys), 'PLANNED_SCOPE_INVALID')
-    keys = set(selected)
-    retired = set(all_keys) - keys
+    retired = set(all_keys) - set(selected)
+    # Keep all_keys for namespace ambiguity checks. A contradictory Job manifest must block.
+    keys = set(selected).difference(excluded_jobs)
     prerequisites = {k for k in keys if prerequisite_key(k)}
     workload_keys = {resource_key(r) for r in planned if r.get('treatment') == 'MIGRATE' and not r.get('dependency')
                      and r.get('kind') in {'Deployment','StatefulSet','DaemonSet','Job','CronJob','Pod','DeploymentConfig'}}
+    workload_keys.difference_update(excluded_jobs)
     seen = Counter()
     usable = {}
     blockers = Counter()

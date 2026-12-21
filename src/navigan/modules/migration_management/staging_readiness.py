@@ -15,7 +15,7 @@ from .validation_contracts import ValidationPlan
 from .validation_core import scope_path
 from .validation_preparation import DNS, NAMESPACED, PreparationError, digest, require, validate_admission_document
 from .validation_rendering import WORKLOADS, _pod_spec
-from .validation_scope import FIELDS, prerequisite_key, resource_key
+from .validation_scope import FIELDS, prerequisite_key, resource_key, reviewed_job_keys, replay_mapping_digest
 from .validation_target_resources import assess_target_resources
 
 ECR_IMAGE = re.compile(
@@ -150,6 +150,18 @@ def build_scope(row, migration, task_inputs):
     selected = {resource_key(r) for r in planned if r["treatment"] != "RETIRE"}
     prerequisites = {key for key in selected if prerequisite_key(key)}
     preview = ((context.get("sourcePreparation") or {}).get("targetPreview") or {}).get("report") or {}
+    decisions = (source_preparation.get("coverage") or {}).get("historicalJobExclusions", [])
+    if decisions:
+        require(isinstance(decisions, list) and len(decisions) <= 100
+                and decisions == (preview.get("sourceCoverage") or {}).get("historicalJobExclusions")
+                and replay_mapping_digest(preview.get("baseMappingDigest"), decisions) == plan.binding.mappingDigest,
+                "STAGING_REPLAY_EVIDENCE_INVALID")
+        # Only the approved decision set may close a gap in the saved scope.
+        excluded = reviewed_job_keys(planned, decisions)
+        require(excluded.isdisjoint(documents)
+                and all(resource_key(item["parent"]) in documents for item in decisions),
+                "STAGING_REPLAY_EVIDENCE_INVALID")
+        selected -= excluded
     claims_raw = preview.get("controllerManagedClaims")
     require(isinstance(claims_raw, list), "STAGING_CLAIM_EVIDENCE_INVALID")
     claims = {resource_key(r) for r in claims_raw}

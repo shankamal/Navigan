@@ -64,6 +64,34 @@ def verify_object(client, bucket, key_id, owner, prefix, record, *, image=None, 
                 fullSha256Verification='MATCHED_S3_CHECKSUM' if scope == 'FULL_OBJECT' else 'VERIFIED_AT_COLLECTION')
 
 
+def check_review_receipt(receipt, artifact, workspace, by_id, by_record):
+    """Match operator evidence and pinned parent objects at both export and admission."""
+    review = artifact['validation']['historicalReview']
+    resource = artifact['source']['resource']
+    parent = review['parent']
+    definition = by_id[review['parentDefinitionArtifactId']]
+    image_ids = {a['artifactId'] for a in by_id.values() if a['kind'] == 'IMAGE'
+                 and any(all(w.get(k) == v for k, v in parent.items()) for w in a.get('workloads', []))}
+    reviewed_objects = {obj['artifact_id']: obj for obj in receipt.get('collectedParentObjects', [])}
+    required_ids = {review['parentDefinitionArtifactId'], *image_ids}
+    object_fields = ('artifact_id', 'object_key', 'object_version', 'sha256', 'size_bytes')
+    versions_match = (set(reviewed_objects) == required_ids and all(
+        all(reviewed_objects[aid].get(field) == by_record[aid].get(field) for field in object_fields) for aid in required_ids))
+    if (len(reviewed_objects) != len(receipt['collectedParentObjects']) or not versions_match or artifact['kind'] != 'LIVE_DEFINITION' or resource['kind'] != 'Job'
+            or receipt.get('kind') != 'HISTORICAL_JOB_REVIEW' or receipt.get('workspaceId') != workspace['workspaceId']
+            or receipt.get('migrationId') != workspace['migrationId'] or receipt.get('sourceClusterId') != workspace['sourceClusterId']
+            or receipt.get('inventoryDigest') != workspace['inventoryDigest'] or receipt.get('artifactId') != artifact['artifactId']
+            or receipt.get('resource') != resource or receipt.get('review') != review
+            or parent.get('kind') != 'CronJob' or parent.get('namespace') != resource['namespace']
+            or review.get('sourceAbsence') != 'OPERATOR_CONFIRMED' or review.get('parentOwnership') != 'OPERATOR_ASSERTED'
+            or review.get('replayRequired') is not False or review.get('targetReady') is not False
+            or definition['kind'] not in {'REPOSITORY_DEFINITION', 'LIVE_DEFINITION'} or definition['status'] != 'COLLECTED'
+            or not any(all(w.get(k) == v for k, v in parent.items()) for w in definition.get('workloads', []))
+            or not image_ids or set(review['imageArtifactIds']) != image_ids
+            or any(by_id[i]['status'] != 'COLLECTED' for i in image_ids)):
+        raise ValueError()
+
+
 def verify_review(client, bucket, owner, record, artifact, workspace, by_id, by_record):
     try:
         body = client.get_object(Bucket=bucket, Key=record['object_key'], VersionId=record['object_version'],
@@ -75,30 +103,7 @@ def verify_review(client, bucket, owner, record, artifact, workspace, by_id, by_
         if len(raw) > 2 * 1024**2 or len(raw) != record['size_bytes'] or hashlib.sha256(raw).hexdigest() != record['sha256']:
             raise ValueError()
         receipt = json.loads(raw)
-        review = artifact['validation']['historicalReview']
-        resource = artifact['source']['resource']
-        parent = review['parent']
-        definition = by_id[review['parentDefinitionArtifactId']]
-        image_ids = {a['artifactId'] for a in by_id.values() if a['kind'] == 'IMAGE'
-                     and any(all(w.get(k) == v for k, v in parent.items()) for w in a.get('workloads', []))}
-        reviewed_objects = {obj['artifact_id']: obj for obj in receipt.get('collectedParentObjects', [])}
-        required_ids = {review['parentDefinitionArtifactId'], *image_ids}
-        object_fields = ('artifact_id', 'object_key', 'object_version', 'sha256', 'size_bytes')
-        versions_match = (set(reviewed_objects) == required_ids and all(
-            all(reviewed_objects[aid].get(field) == by_record[aid].get(field) for field in object_fields) for aid in required_ids))
-        if (not versions_match or artifact['kind'] != 'LIVE_DEFINITION' or resource['kind'] != 'Job'
-                or receipt.get('kind') != 'HISTORICAL_JOB_REVIEW' or receipt.get('workspaceId') != workspace['workspaceId']
-                or receipt.get('migrationId') != workspace['migrationId'] or receipt.get('sourceClusterId') != workspace['sourceClusterId']
-                or receipt.get('inventoryDigest') != workspace['inventoryDigest'] or receipt.get('artifactId') != artifact['artifactId']
-                or receipt.get('resource') != resource or receipt.get('review') != review
-                or parent.get('kind') != 'CronJob' or parent.get('namespace') != resource['namespace']
-                or review.get('sourceAbsence') != 'OPERATOR_CONFIRMED' or review.get('parentOwnership') != 'OPERATOR_ASSERTED'
-                or review.get('replayRequired') is not False or review.get('targetReady') is not False
-                or definition['kind'] not in {'REPOSITORY_DEFINITION', 'LIVE_DEFINITION'} or definition['status'] != 'COLLECTED'
-                or not any(all(w.get(k) == v for k, v in parent.items()) for w in definition.get('workloads', []))
-                or not image_ids or set(review['imageArtifactIds']) != image_ids
-                or any(by_id[i]['status'] != 'COLLECTED' for i in image_ids)):
-            raise ValueError()
+        check_review_receipt(receipt, artifact, workspace, by_id, by_record)
     except Exception:
         raise ApiError(409, 'EXPORT_REVIEW_INVALID', 'A historical exclusion receipt could not be verified against this workspace.',
                        {'artifactId': artifact['artifactId']}) from None

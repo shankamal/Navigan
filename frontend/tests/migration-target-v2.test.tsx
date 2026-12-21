@@ -61,7 +61,13 @@ function open(
     reviewer = false,
     claimCount,
     guided = false,
-  }: { reviewer?: boolean; claimCount?: number; guided?: boolean } = {},
+    replay = false,
+  }: {
+    reviewer?: boolean;
+    claimCount?: number;
+    guided?: boolean;
+    replay?: boolean;
+  } = {},
 ) {
   let detail = initial;
   const onScope = vi.fn(),
@@ -78,6 +84,9 @@ function open(
         ? {
             exports: [{ exportId, createdAt: null }],
             selectedExportId: exportId,
+            ...(replay
+              ? { replaySummary: { selected: 9, excluded: 2, eligible: 7 } }
+              : {}),
             claimCandidates: [],
             repositories: ["registry.test/pay", "registry.test/web"],
             images: [
@@ -89,7 +98,7 @@ function open(
           ? detail
           : { migrationId: plan.migrationId, items: [detail] },
   }));
-  render(
+  const panel = (screenView: typeof view) => (
     <QueryClientProvider client={client}>
       <RuntimeValidationPanel
         actorKey={reviewer ? "architect" : "engineer"}
@@ -101,15 +110,17 @@ function open(
         preparationTabs={guided ? () => null : undefined}
         assessmentReady
         targetId="target"
-        view={view}
+        view={screenView}
         onView={onView}
         onScope={onScope}
         onFiles={onFiles}
         storageReviewPending={0}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const mounted = render(panel(view));
   return {
+    navigate: (next: typeof view) => mounted.rerender(panel(next)),
     onScope,
     onFiles,
     onView,
@@ -589,7 +600,7 @@ it("shows missing definitions for an incomplete preview and offers read-only rec
   expect(screen.getByText(/historical CronJob run/)).toBeVisible();
   expect(screen.getByText("Job · shop/periodic-check-29962970")).toBeVisible();
   expect(screen.queryByRole("button", { name: /Submit admission/ })).toBeNull();
-  fireEvent.click(btn("Review files & images"));
+  fireEvent.click(btn("Resolve missing definitions"));
   fireEvent.click(btn("Review migration scope"));
   expect(onScope).toHaveBeenCalledOnce();
   expect(onFiles).toHaveBeenCalledOnce();
@@ -630,4 +641,120 @@ it("runs preflight only on request and keeps approval and deployment locked", as
     ),
   );
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+function savedBlockedDraft(kind: string, checked = false) {
+  return {
+    ...plan,
+    status: "DRAFT",
+    planDigest: null,
+    context: {
+      ...plan.context,
+      targetMappingSelection: {
+        retainSourceNamespaces: true,
+        images: [
+          { sourceImage: source, targetRepository: "registry.test/pay" },
+          { sourceImage: "web:v1", targetRepository: "registry.test/web" },
+        ],
+        claimBindings: [
+          {
+            namespace: "shop",
+            statefulSet: "cache",
+            template: "data",
+            sourceClaim: "data-cache-0",
+            ordinal: 0,
+          },
+        ],
+      },
+      sourcePreparation: {
+        exportId,
+        status: "SOURCE_COVERAGE_SNAPSHOT",
+        targetPreview: {
+          status: "OFFLINE_TARGET_PACKAGE_BLOCKED",
+          reason: "MANIFEST_SCOPE_INCOMPLETE",
+        },
+        coverage: {
+          selectedResources: 24,
+          admissionShapeVerified: 17,
+          targetPrerequisiteCount: 3,
+          ...(checked ? { historicalJobExclusions: [] } : {}),
+          missingByKind: { [kind]: 1 },
+          targetReady: false,
+          blockers: { SELECTED_DEFINITION_MISSING: 1 },
+          resourceFindings: [
+            {
+              kind,
+              name: "resource",
+              apiVersion: kind === "Job" ? "batch/v1" : "v1",
+              namespace: "shop",
+              preparationStatus: "PENDING_EVIDENCE",
+              blockers: ["SELECTED_DEFINITION_MISSING"],
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
+it("rechecks a legacy blocked draft with its original export and mappings after verified exclusions", async () => {
+  const saved = savedBlockedDraft("Job");
+  const { navigate, onView, post, onScope } = open("plan", saved, {
+    guided: true,
+    replay: true,
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review saved package" }),
+  );
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  await waitFor(() => expect(btn("Recheck validation inputs")).toBeEnabled());
+  expect(
+    screen.getByText("Historical Jobs excluded").nextElementSibling,
+  ).toHaveTextContent("2");
+  expect(
+    screen.getByText("Eligible for replay").nextElementSibling,
+  ).toHaveTextContent("7");
+  expect(onScope).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(btn("Recheck validation inputs"));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/migrations/MIG-test/validation-plans",
+      {
+        version: 8,
+        workspaceId,
+        exportId,
+        targetPreview: saved.context.targetMappingSelection,
+      },
+      expect.anything(),
+    ),
+  );
+});
+
+it("takes a claim gap to bindings and opens the unchanged draft without another POST", async () => {
+  const { navigate, onView, post } = open(
+    "plan",
+    savedBlockedDraft("PersistentVolumeClaim"),
+    { guided: true },
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  expect(await screen.findByText("shop/data-cache-0")).toBeVisible();
+  await waitFor(() => expect(btn("Review deployment package")).toBeEnabled());
+  fireEvent.click(btn("Review deployment package"));
+  fireEvent.click(btn("Open existing validation draft"));
+  expect(onView).toHaveBeenLastCalledWith("plan");
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("keeps a checked but unreviewed Job blocked and sends the engineer to collection", async () => {
+  const { onFiles, post } = open("plan", savedBlockedDraft("Job", true));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Resolve missing definitions" }),
+  );
+  expect(onFiles).toHaveBeenCalledOnce();
+  expect(post).not.toHaveBeenCalled();
 });

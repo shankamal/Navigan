@@ -1,5 +1,11 @@
 # Navigan current state
 
+## 21 December 2026 — Reviewed historical Job replay candidate
+
+PR #89 main a400e8b8eef0a7ff9a9c316a6dae4365b58e10ba includes the migration workflow updates through the approval handoffs. The operator reported frontend revision 112 healthy with rollback 111. Authenticated acceptance found that an excluded historical Job could still block a validation draft. This change keeps the saved selection, rechecks the pinned review evidence and parent CronJob and carries the same replay decisions through validation and staging. The UI supports rechecking a saved package and reusing unchanged drafts. Missing standalone manifests, invalid receipts and unbound claims remain gated. No route, schema, permission or approval changes.
+
+Local evidence on the available snapshot includes 481 backend tests, 415 frontend tests, typecheck, frontend production build and mocked browser checks. PostgreSQL integration and full repository checks require CI. No deployment of this change has taken place.
+
 ## 19 December 2026 — Discover source inventory request fix prepared locally
 
 PR #81 passed CI and merged to main at `2dc784004f732e4b9c94922c1e870a9326d5cf41`. The operator reported `PROD_PR81_FRONTEND_VERIFIED_PENDING_AUTHENTICATED_ACCEPTANCE`. In the authenticated Cloud Engineer workflow, Payment Migration reached source verification with an expired connector credential. The operator restored the connector via the existing Systems Manager workflow. The UI then showed a verified heartbeat and opened Source & Discover. Do not repeat restoration for the discovery error.

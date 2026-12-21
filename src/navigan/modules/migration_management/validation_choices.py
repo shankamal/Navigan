@@ -1,6 +1,7 @@
 """Read-only, tenant-scoped choices for the guided target assessment."""
 import os
 import re
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 
@@ -9,7 +10,8 @@ from navigan.shared.errors import ApiError
 from .artifact_workspace import read, s3_client, storage_configuration, storage_prefix
 from .deployment_sources import image_parts
 from .storage_evidence import ACCESS_MODES, VOLUME_MODES, storage_bytes
-from .validation_plans import authorize, current_context, read_export_manifest
+from .validation_plans import authorize, current_context, read_export_manifest, pinned_reader
+from .validation_integration import reviewed_exclusions
 from .validation_preparation import PreparationError, verify_export
 from .validation_scope import resource_key
 from .validation_target_preview import deployment_policy, target_registration
@@ -116,6 +118,7 @@ def get_choices(service, identifier, workspace_id, export_id=None):
         except (ApiError, PreparationError):
             return None
 
+    deadline = time.monotonic() + 12
     ids = saved_export_ids(service.repo.db, identifier, workspace_id)
     if export_id and export_id not in ids:
         ids = [export_id, *ids]
@@ -137,11 +140,24 @@ def get_choices(service, identifier, workspace_id, export_id=None):
     inventory = service.repo.get_source_inventory(identifier).get('inventory') or {}
     if inventory.get('inventoryDigest') != context['sourceInventoryDigest']:
         raise ApiError(409, 'VALIDATION_SCOPE_STALE', 'Source inventory changed. Refresh the saved scope.')
-    selected = {resource_key(r) for r in migration['planning_draft']['resources']
+    planned = migration['planning_draft']['resources']
+    excluded = set()
+    if chosen:
+        try:
+            _, excluded = reviewed_exclusions(chosen, artifacts, planned,
+                pinned_reader(client, bucket, prefix, owner, kms_key, deadline))
+        except PreparationError as error:
+            if str(error) == 'SOURCE_PREPARATION_BUDGET_EXCEEDED':
+                raise ApiError(503, 'VALIDATION_CHOICES_TIMEOUT', 'Job review verification timed out. Retry.') from None
+            raise ApiError(409, 'VALIDATION_JOB_REVIEW_INVALID',
+                           'Check historical Job receipts and parent CronJobs in Files & images.') from None
+    selected = {resource_key(r) for r in planned
                 if r.get('treatment') in {'MIGRATE', 'RECREATE'}}
+    workloads = sum(r.get('treatment') == 'MIGRATE' and not r.get('dependency') for r in planned)
     return dict(
+        replaySummary=dict(selected=workloads, excluded=len(excluded), eligible=workloads-len(excluded)) if chosen else None,
         exports=[dict(exportId=export['exportId'], createdAt=export.get('createdAt')) for export in exports],
         selectedExportId=chosen['exportId'] if chosen else None, repositories=repositories,
-        images=image_choices(chosen['artifacts'], selected, repositories) if chosen else [],
+        images=image_choices(chosen['artifacts'], selected - excluded, repositories) if chosen else [],
         claimCandidates=claim_candidates(inventory.get('resources') or [], selected),
     )
