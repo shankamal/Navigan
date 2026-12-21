@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeValidationPanel } from "@/modules/migration-management/runtime-validation-panel";
-import { apiClient } from "@/shared/api/client";
+import { apiClient, ApiError } from "@/shared/api/client";
 import { EvidenceTable } from "@/modules/migration-management/migration-evidence";
 
 vi.mock("@/shared/config/runtime-config", () => ({
@@ -62,14 +62,21 @@ function open(
     claimCount,
     guided = false,
     replay = false,
+    candidates = [],
+    stale = false,
   }: {
     reviewer?: boolean;
     claimCount?: number;
     guided?: boolean;
     replay?: boolean;
+    candidates?: typeof claimOptions;
+    stale?: boolean;
   } = {},
 ) {
   let detail = initial;
+  const reassess = vi.fn(async () => {
+    stale = false;
+  });
   const onScope = vi.fn(),
     onFiles = vi.fn(),
     onView = vi.fn();
@@ -77,27 +84,34 @@ function open(
     defaultOptions: { queries: { retry: false } },
   });
   const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data: initial });
-  vi.spyOn(apiClient, "get").mockImplementation(async (path, config) => ({
-    data: path.endsWith("/artifact-workspaces")
-      ? { workspaces: [{ workspaceId, namespaces: ["shop"], stale: false }] }
-      : config?.params
-        ? {
-            exports: [{ exportId, createdAt: null }],
-            selectedExportId: exportId,
-            ...(replay
-              ? { replaySummary: { selected: 9, excluded: 2, eligible: 7 } }
-              : {}),
-            claimCandidates: [],
-            repositories: ["registry.test/pay", "registry.test/web"],
-            images: [
-              { sourceImage: source, suggestedRepository: "registry.test/pay" },
-              { sourceImage: "web:v1", suggestedRepository: null },
-            ],
-          }
-        : path.endsWith("/VAL-test")
-          ? detail
-          : { migrationId: plan.migrationId, items: [detail] },
-  }));
+  vi.spyOn(apiClient, "get").mockImplementation(async (path, config) => {
+    if (stale && config?.params)
+      throw new ApiError("Stale", 409, "VALIDATION_TARGET_STALE");
+    return {
+      data: path.endsWith("/artifact-workspaces")
+        ? { workspaces: [{ workspaceId, namespaces: ["shop"], stale: false }] }
+        : config?.params
+          ? {
+              exports: [{ exportId, createdAt: null }],
+              selectedExportId: exportId,
+              ...(replay
+                ? { replaySummary: { selected: 9, excluded: 2, eligible: 7 } }
+                : {}),
+              claimCandidates: candidates,
+              repositories: ["registry.test/pay", "registry.test/web"],
+              images: [
+                {
+                  sourceImage: source,
+                  suggestedRepository: "registry.test/pay",
+                },
+                { sourceImage: "web:v1", suggestedRepository: null },
+              ],
+            }
+          : path.endsWith("/VAL-test")
+            ? detail
+            : { migrationId: plan.migrationId, items: [detail] },
+    };
+  });
   const panel = (screenView: typeof view) => (
     <QueryClientProvider client={client}>
       <RuntimeValidationPanel
@@ -112,6 +126,7 @@ function open(
         targetId="target"
         view={screenView}
         onView={onView}
+        onReassessTarget={reassess}
         onScope={onScope}
         onFiles={onFiles}
         storageReviewPending={0}
@@ -120,6 +135,7 @@ function open(
   );
   const mounted = render(panel(view));
   return {
+    reassess,
     navigate: (next: typeof view) => mounted.rerender(panel(next)),
     onScope,
     onFiles,
@@ -756,5 +772,372 @@ it("keeps a checked but unreviewed Job blocked and sends the engineer to collect
     await screen.findByRole("button", { name: "Resolve missing definitions" }),
   );
   expect(onFiles).toHaveBeenCalledOnce();
+  expect(post).not.toHaveBeenCalled();
+});
+
+const claimOptions = ["north", "south"].map((namespace) => ({
+  namespace,
+  statefulSet: "ledger",
+  template: "logs",
+  sourceClaim: "logs-ledger-3",
+  ordinal: 3,
+  requestedStorage: "20Gi",
+}));
+
+function emptyClaimDraft() {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  saved.context.targetMappingSelection.claimBindings = [];
+  const prep = saved.context.sourcePreparation;
+  prep.targetPreview.reason = "DEPLOYMENT_PACKAGE_INCOMPLETE";
+  prep.coverage.resourceFindings = claimOptions.map(
+    ({ namespace, sourceClaim }) => ({
+      ...prep.coverage.resourceFindings[0],
+      namespace,
+      name: sourceClaim,
+    }),
+  );
+  prep.coverage.blockers.SELECTED_DEFINITION_MISSING = 2;
+  return saved;
+}
+
+it("recovers a blocked zero-binding draft, keeps pending edits across review and posts both reviewed namespaces once", async () => {
+  const draft = emptyClaimDraft();
+  const { navigate, post } = open("plan", draft, {
+    guided: true,
+    replay: true,
+    candidates: claimOptions,
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  await screen.findByLabelText("Captured StatefulSet claim candidates");
+  expect(btn("Review deployment package")).toBeDisabled();
+  fireEvent.click(btn("Add reviewed bindings (2)"));
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(btn("Review deployment package"));
+  expect(screen.getByText(/2 bindings in this preview/)).toBeVisible();
+  navigate("plan");
+  expect(
+    await screen.findByText(/Your package edits are still in Preview/),
+  ).toBeVisible();
+  fireEvent.click(btn("Review claim bindings"));
+  navigate("package");
+  await waitFor(() => expect(btn("Review deployment package")).toBeEnabled());
+  fireEvent.click(btn("Review deployment package"));
+  fireEvent.click(btn("Create revised validation draft"));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post).toHaveBeenCalledWith(
+    "/migrations/MIG-test/validation-plans",
+    {
+      version: 8,
+      workspaceId,
+      exportId,
+      targetPreview: {
+        ...draft.context.targetMappingSelection,
+        claimBindings: claimOptions.map(
+          ({ requestedStorage, ...binding }) => binding,
+        ),
+      },
+    },
+    expect.anything(),
+  );
+});
+
+it("requires explicit review on a new migration and catches partial or removed bindings", async () => {
+  const { post } = open("package", plan, {
+    guided: true,
+    candidates: claimOptions,
+  });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  fireEvent.click(btn("Continue to image mappings"));
+  fireEvent.change(screen.getByLabelText("Destination repository for web:v1"), {
+    target: { value: "registry.test/web" },
+  });
+  fireEvent.click(btn("Review claim bindings"));
+  expect(btn("Review deployment package")).toBeDisabled();
+  fireEvent.change(
+    screen.getByLabelText("Captured StatefulSet claim candidates"),
+    { target: { value: "0" } },
+  );
+  expect(btn("Review deployment package")).toBeDisabled();
+  fireEvent.click(btn("Add reviewed bindings (1)"));
+  expect(btn("Review deployment package")).toBeEnabled();
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Remove claim binding" })[0],
+  );
+  expect(btn("Review deployment package")).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("reassesses stale choices without creating a draft and restores the saved export for claim review", async () => {
+  const { navigate, post, reassess } = open("plan", emptyClaimDraft(), {
+    guided: true,
+    candidates: claimOptions,
+    stale: true,
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reassess target and retry" }),
+  );
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  expect(screen.getByLabelText("Eligible source export")).toHaveValue(exportId);
+  expect(reassess).toHaveBeenCalledTimes(1);
+  fireEvent.click(btn("Continue to image mappings"));
+  fireEvent.click(btn("Review claim bindings"));
+  expect(btn("Review deployment package")).toBeDisabled();
+  expect(btn("Add reviewed bindings (2)")).toBeEnabled();
+  expect(post).not.toHaveBeenCalled();
+});
+it("keeps ambiguous owners out of bulk review and checks the chosen ordinal", async () => {
+  const duplicate = { ...claimOptions[0], statefulSet: "ledger-alt" };
+  const { navigate, post } = open("plan", emptyClaimDraft(), {
+    guided: true,
+    candidates: [...claimOptions, duplicate],
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Add reviewed bindings (1)" }),
+  );
+  expect(btn("Review deployment package")).toBeDisabled();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.change(
+    screen.getByLabelText("Captured StatefulSet claim candidates"),
+    { target: { value: "0" } },
+  );
+  expect(btn("Review deployment package")).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Ordinal 2"), {
+    target: { value: "4" },
+  });
+  expect(btn("Review deployment package")).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+});
+it("preserves separately defined claims and never submits inferred bindings", async () => {
+  const { post } = open("package", plan, {
+    guided: true,
+    candidates: claimOptions,
+  });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  fireEvent.click(btn("Continue to image mappings"));
+  fireEvent.change(screen.getByLabelText("Destination repository for web:v1"), {
+    target: { value: "registry.test/web" },
+  });
+  fireEvent.click(btn("Review claim bindings"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /standalone PVC/ }));
+  fireEvent.click(btn("Review deployment package"));
+  fireEvent.click(btn("Create validation draft"));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][1]).toMatchObject({
+    targetPreview: { claimBindings: [] },
+  });
+});
+
+it("requires claim review when an older draft also has excluded Job findings", async () => {
+  const legacy = savedBlockedDraft("Job");
+  const draft = emptyClaimDraft();
+  const coverage = draft.context.sourcePreparation.coverage;
+  delete coverage.historicalJobExclusions;
+  coverage.resourceFindings.push(
+    ...legacy.context.sourcePreparation.coverage.resourceFindings,
+  );
+  const { navigate, post } = open("plan", draft, {
+    guided: true,
+    replay: true,
+    candidates: claimOptions,
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review saved package" }),
+  );
+  navigate("package");
+  const add = await screen.findByRole("button", {
+    name: "Add reviewed bindings (2)",
+  });
+  expect(
+    screen.queryByRole("button", { name: "Recheck validation inputs" }),
+  ).toBeNull();
+  expect(btn("Review deployment package")).toBeDisabled();
+  fireEvent.click(add);
+  fireEvent.click(btn("Review deployment package"));
+  expect(btn("Create revised validation draft")).toBeEnabled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+const staleValidator = "VALIDATION_EXECUTOR_EVIDENCE_STALE";
+function validatorDraft(reason = staleValidator) {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  return {
+    ...saved,
+    context: {
+      ...saved.context,
+      admissionPreparationBlocker: reason,
+      sourcePreparation: {
+        ...saved.context.sourcePreparation,
+        targetPreview: {
+          status: "OFFLINE_TARGET_PACKAGE_SNAPSHOT",
+          report: {
+            renderedResourceCount: 17,
+            controllerManagedClaimCount: 1,
+            publicationRequestCount: 2,
+            blockers: [],
+            executionReady: false,
+            targetReady: false,
+            targetResources: { counts: {} },
+          },
+        },
+        coverage: {
+          ...saved.context.sourcePreparation.coverage,
+          resourceFindings: [],
+          blockers: {},
+          missingByKind: {},
+        },
+      },
+    },
+  };
+}
+const liveBlock = (blocker: string) => ({
+  planExpiresAt: null,
+  targetEvidenceExpiresAt: null,
+  blocker,
+});
+it("keeps a validator-blocked draft on admission and rechecks saved mappings only on explicit request", async () => {
+  const saved = validatorDraft();
+  const { post, onView, navigate, reassess } = open("plan", saved, {
+    guided: true,
+  });
+  await screen.findByText("Admission blocked");
+  expect(screen.queryByText("Review source export")).toBeNull();
+  fireEvent.click(btn("Review validator readiness"));
+  expect(
+    screen.getByText(/recorded when this draft was created/i),
+  ).toBeVisible();
+  expect(onView).not.toHaveBeenCalled();
+  expect(reassess).not.toHaveBeenCalled();
+  fireEvent.click(btn("Review saved package"));
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  const recheck = await screen.findByRole("button", {
+    name: "Recheck validation inputs",
+  });
+  await waitFor(() => expect(recheck).toBeEnabled());
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(recheck);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][1]).toEqual({
+    version: 8,
+    workspaceId,
+    exportId,
+    targetPreview: saved.context.targetMappingSelection,
+  });
+});
+it.each(["DRAFT", "SUBMITTED", "APPROVED"])(
+  "refreshes live %s validator evidence without opening the export or mutating a plan",
+  async (status) => {
+    const { post, onView, reassess } = open(
+      "plan",
+      {
+        ...plan,
+        status,
+        admissionReadiness: liveBlock(staleValidator),
+        admissionAction: "submit",
+      },
+      { reviewer: status === "SUBMITTED" },
+    );
+    await screen.findByText("Admission blocked");
+    expect(screen.queryByText("Review source export")).toBeNull();
+    const reads = vi.mocked(apiClient.get).mock.calls.length;
+    fireEvent.click(btn("Check validator readiness"));
+    await waitFor(() =>
+      expect(vi.mocked(apiClient.get).mock.calls.length).toBeGreaterThan(reads),
+    );
+    expect(vi.mocked(apiClient.get).mock.calls.at(-1)?.[0]).toBe(
+      "/migrations/MIG-test/validation-plans",
+    );
+    expect(onView).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(reassess).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", {
+        name: /Submit admission|Approve admission|Run admission/,
+      }),
+    ).toBeNull();
+  },
+);
+it("prioritizes stale assessment over older package findings", async () => {
+  const { reassess, post, onView } = open("plan", {
+    ...emptyClaimDraft(),
+    admissionReadiness: liveBlock("VALIDATION_TARGET_STALE"),
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reassess target" }),
+  );
+  await waitFor(() => expect(onView).toHaveBeenCalledWith("target"));
+  expect(reassess).toHaveBeenCalledTimes(1);
+  expect(post).not.toHaveBeenCalled();
+});
+it("shows reassessment failures on admission without restarting the export", async () => {
+  const { reassess, onView, post } = open(
+    "plan",
+    validatorDraft("VALIDATION_TARGET_STALE"),
+  );
+  reassess.mockRejectedValueOnce(
+    new ApiError("Target unavailable", 409, "TARGET_NOT_READY"),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reassess target" }),
+  );
+  expect(await screen.findByText("Target unavailable")).toBeVisible();
+  expect(onView).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+it("does not offer source export for registration or unknown blockers, but keeps genuine export recovery", async () => {
+  const { refresh, onView, post } = open(
+    "plan",
+    validatorDraft("VALIDATION_EXECUTOR_NOT_ENABLED"),
+  );
+  await screen.findByText("Admission blocked");
+  expect(screen.queryByText("Review source export")).toBeNull();
+  expect(btn("Review validator registration")).toBeEnabled();
+  await refresh(validatorDraft("UNRECOGNIZED_GATE"));
+  expect(screen.queryByText("Review source export")).toBeNull();
+  await refresh(validatorDraft("PUBLICATION_EXPORT_BINDING_MISMATCH"));
+  fireEvent.click(btn("Review source export"));
+  expect(onView).toHaveBeenCalledWith("package");
+  expect(post).not.toHaveBeenCalled();
+});
+it("returns an expired plan to saved package review instead of source selection", async () => {
+  const { onView, navigate, post } = open(
+    "plan",
+    {
+      ...validatorDraft(),
+      planDigest: "expired",
+      admissionReadiness: liveBlock("VALIDATION_PLAN_EXPIRED"),
+    },
+    { guided: true },
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review saved package" }),
+  );
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  await waitFor(() => expect(btn("Recheck validation inputs")).toBeEnabled());
+  expect(screen.queryByText("Review source export")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+it("keeps saved validator recovery read-only for an architect", async () => {
+  const { post, reassess } = open("plan", validatorDraft(), { reviewer: true });
+  await screen.findByText("Admission blocked");
+  fireEvent.click(screen.getByText("Target validator checks"));
+  expect(
+    screen.queryByRole("button", {
+      name: /Review saved package|Review source export|Approve admission|Cancel draft|Reassess target/,
+    }),
+  ).toBeNull();
+  expect(reassess).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
 });
