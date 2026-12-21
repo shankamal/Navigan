@@ -3344,16 +3344,8 @@ export function RuntimeValidationPanel({
                       ) : (
                         sameDraft && (
                           <p role="status">
-                            These mappings match the current draft. Open it to
-                            review the decision, or recheck the evidence if it
-                            has changed.
-                            <button
-                              type="button"
-                              disabled={!canCreatePreview}
-                              onClick={() => void createDraft(true)}
-                            >
-                              Recheck validation inputs
-                            </button>
+                            These mappings match the current draft. Recheck only
+                            if the evidence has changed.
                           </p>
                         )
                       )}
@@ -3521,6 +3513,17 @@ export function RuntimeValidationPanel({
                                   : undefined
                 }
               >
+                {step === 3 && openSaved && !returnToClaims && !staleTarget && (
+                  <button
+                    type="button"
+                    className={flow.recheckInputs}
+                    disabled={busy || !canCreatePreview}
+                    onClick={() => void createDraft(true)}
+                  >
+                    <RefreshCw size={16} aria-hidden /> Recheck validation
+                    inputs
+                  </button>
+                )}
                 {staleTarget && onReassessTarget ? (
                   <button
                     type="button"
