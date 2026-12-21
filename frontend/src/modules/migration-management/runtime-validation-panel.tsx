@@ -21,7 +21,12 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { ImageMappings, ClaimBindings } from "./migration-mappings";
+import {
+  ImageMappings,
+  ClaimBindings,
+  reviewClaims,
+  type Binding,
+} from "./migration-mappings";
 import {
   EvidenceTable,
   State,
@@ -359,9 +364,22 @@ const admissionBlockers: Record<string, string> = {
     "The registered target validator is not enabled.",
   VALIDATION_EXECUTOR_UNAVAILABLE:
     "An authorized target validator is unavailable. Check the target registration.",
+  VALIDATION_EXECUTOR_NAMESPACE_SCOPE_INVALID:
+    "Check the validator's authorized namespace list.",
+  VALIDATION_EXECUTOR_NAMESPACE_SCOPE_MISMATCH:
+    "The validator does not cover all selected namespaces.",
+  VALIDATION_TARGET_ADAPTER_UNAVAILABLE:
+    "A validation adapter is unavailable for this target.",
   VALIDATION_EXECUTOR_REGISTRATION_CHANGED:
     "The target validator registration changed. Review the registration and create a new draft.",
 };
+
+function validatorBlocker(code?: string | null) {
+  return (
+    code?.startsWith("VALIDATION_EXECUTOR_") ||
+    code === "VALIDATION_TARGET_ADAPTER_UNAVAILABLE"
+  );
+}
 
 const stagingChecks = new Map<string, string>([
   [
@@ -718,6 +736,7 @@ export function RuntimeValidationPanel({
   const [workspaceSelection, setWorkspace] = useState(
     sessionExport?.workspaceId ?? "",
   );
+  const validatorDetails = useRef<HTMLDetailsElement>(null);
   const [reviewedPlanId, setReviewedPlanId] = useState("");
   const [exportId, setExportId] = useState(sessionExport?.exportId ?? "");
   const [step, setStep] = useState(0);
@@ -739,15 +758,9 @@ export function RuntimeValidationPanel({
   const [imageRows, setImageRows] = useState<
     { sourceImage: string; targetRepository: string }[]
   >([]);
-  const [claimRows, setClaimRows] = useState<
-    {
-      namespace: string;
-      statefulSet: string;
-      template: string;
-      sourceClaim: string;
-      ordinal: string;
-    }[]
-  >([]);
+  const [claimRows, setClaimRows] = useState<Binding[]>([]);
+  const [standaloneReview, setStandaloneReview] = useState("");
+  const [editingPlan, setEditingPlan] = useState("");
   const exportValid =
     !exportId.trim() || /^EXP-[a-f0-9]{32}$/.test(exportId.trim());
   const claimsValid =
@@ -771,6 +784,8 @@ export function RuntimeValidationPanel({
     setImageOverrides({});
     setImageRows([]);
     setClaimRows([]);
+    setStandaloneReview("");
+    setEditingPlan("");
   }
 
   function chooseExport(value: string) {
@@ -968,12 +983,43 @@ export function RuntimeValidationPanel({
     ) &&
     new Set(resolvedImages.map((row) => row.sourceImage.trim())).size ===
       resolvedImages.length;
+  const packageDraft =
+    currentPlan?.status === "DRAFT" &&
+    currentPlan.context.workspaceId === workspace &&
+    currentPlan.context.sourcePreparation?.exportId === selectedExportId
+      ? currentPlan
+      : undefined;
+  const candidates = guidedChoices?.claimCandidates ?? [];
+  const claimReview = reviewClaims(claimRows, candidates);
+  const missingPVCs =
+    packageDraft?.context.sourcePreparation?.coverage.resourceFindings.filter(
+      (r) =>
+        r.kind === "PersistentVolumeClaim" &&
+        r.blockers.includes("SELECTED_DEFINITION_MISSING"),
+    ) ?? [];
+  const unboundMissing = missingPVCs.filter(
+    (r) => !claimReview.bound.has(r.namespace + "/" + r.name),
+  );
+  // An apparent name match can be a standalone PVC. This acknowledgement
+  // never changes API inputs or exempts a claim from server validation.
+  const standaloneKey = JSON.stringify([
+    key,
+    workspace,
+    selectedExportId,
+    packageDraft?.planId,
+    claimReview.pending,
+  ]);
+  const pendingReview =
+    claimReview.pending.length > 0 && standaloneReview !== standaloneKey;
+  const needsClaimReview = pendingReview || claimReview.conflicts.size > 0;
   const canCreatePreview =
     (!savedChoices.isError || manualFallback) &&
     !!selectedExportId &&
     exportValid &&
     imagesValid &&
     claimsValid &&
+    !needsClaimReview &&
+    !unboundMissing.length &&
     !savedChoices.isFetching &&
     storageReviewPending === 0;
   const targetPreview = {
@@ -992,11 +1038,10 @@ export function RuntimeValidationPanel({
   };
   const savedInputs = currentPlan?.context.targetMappingSelection;
   const sameDraft =
-    currentPlan?.status === "DRAFT" &&
+    packageDraft &&
     savedInputs &&
-    currentPlan.context.workspaceId === workspace &&
-    currentPlan.context.sourcePreparation?.exportId === selectedExportId &&
     JSON.stringify(savedInputs) === JSON.stringify(targetPreview);
+  const revisedDraft = packageDraft && savedInputs && !sameDraft;
   const replay = guidedChoices?.replaySummary;
   const recheckExclusions =
     sameDraft &&
@@ -1007,6 +1052,25 @@ export function RuntimeValidationPanel({
       (r) =>
         r.kind === "Job" && r.blockers.includes("SELECTED_DEFINITION_MISSING"),
     );
+  // Preserve read-only access to a matching draft even if no candidates
+  // can be recovered. Never POST known gaps through the recheck action.
+  // Unsealed drafts retain the preparation result. Reading the draft again
+  // cannot update that snapshot after a validator has recovered.
+  const recheckValidator =
+    sameDraft &&
+    !packageDraft.planDigest &&
+    validatorBlocker(packageDraft.context.admissionPreparationBlocker);
+  const recheckExpired =
+    sameDraft &&
+    packageDraft.admissionReadiness?.blocker === "VALIDATION_PLAN_EXPIRED";
+  const openSaved =
+    sameDraft &&
+    !recheckExclusions &&
+    !recheckValidator &&
+    !recheckExpired &&
+    onView;
+  const returnToClaims =
+    needsClaimReview || (unboundMissing.length > 0 && !openSaved);
   async function createDraft(preview: boolean) {
     if (
       !enabled ||
@@ -1773,7 +1837,7 @@ export function RuntimeValidationPanel({
           : ["APPROVED", "QUEUED"].includes(plan.status)
             ? 2
             : 3;
-    const { action, awaitingAdmission, blockerMessage } = decisionFor(
+    const { action, awaitingAdmission, blocker, blockerMessage } = decisionFor(
       plan,
       current,
     );
@@ -1971,6 +2035,52 @@ export function RuntimeValidationPanel({
                     {blockerMessage}
                   </p>
                 )}
+                {current && validatorBlocker(blocker) && (
+                  <details ref={validatorDetails} key={blocker}>
+                    <summary>Target validator checks</summary>
+                    <p>
+                      Ask the platform operator to verify the validator
+                      registration, authorized namespaces, readiness and worker
+                      heartbeat for {targetName}.
+                    </p>
+                    {plan.admissionReadiness?.blocker ? (
+                      <p>
+                        Check validator readiness again after the worker
+                        recovers. This reads the current admission decision
+                        without changing the plan.
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          This result was recorded when this draft was created.
+                          Refreshing admission status cannot renew the worker or
+                          update the saved result.
+                        </p>
+                        {canEdit &&
+                          plan.status === "DRAFT" &&
+                          assessmentReady &&
+                          onView &&
+                          plan.context.targetMappingSelection &&
+                          plan.context.sourcePreparation && (
+                            <>
+                              <p>
+                                After the operator confirms recovery, review the
+                                saved mappings and recheck validation inputs.
+                                This may create a new draft.
+                              </p>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => reviewSavedPackage(plan, 3)}
+                              >
+                                Review saved package
+                              </button>
+                            </>
+                          )}
+                      </>
+                    )}
+                  </details>
+                )}
                 {actionError?.planId === plan.planId && (
                   <p className={admission.blocker} role="alert">
                     {actionError.message}
@@ -2020,16 +2130,33 @@ export function RuntimeValidationPanel({
                         needs a separate manifest.
                       </p>
                     )}
-                    {canEdit && onScope && (
-                      <button
-                        type="button"
-                        className={ui.link}
-                        disabled={busy}
-                        onClick={onScope}
-                      >
-                        <FileCheck2 size={15} aria-hidden /> Review migration
-                        scope
-                      </button>
+                    {canEdit &&
+                    missing.every((r) => r.kind === "PersistentVolumeClaim") &&
+                    plan.context.targetMappingSelection ? (
+                      <p>
+                        This draft contains{" "}
+                        {
+                          plan.context.targetMappingSelection.claimBindings
+                            .length
+                        }{" "}
+                        StatefulSet claim bindings.{" "}
+                        {editingPlan === plan.planId && revisedDraft
+                          ? "Your package edits are still in Preview. Create a revised validation draft to save them."
+                          : "Review the missing claims against their StatefulSet templates or source files."}
+                      </p>
+                    ) : (
+                      canEdit &&
+                      onScope && (
+                        <button
+                          type="button"
+                          className={ui.link}
+                          disabled={busy}
+                          onClick={onScope}
+                        >
+                          <FileCheck2 size={15} aria-hidden /> Review migration
+                          scope
+                        </button>
+                      )
                     )}
                   </div>
                 )}
@@ -2314,9 +2441,102 @@ export function RuntimeValidationPanel({
 
   const runDetail =
     planDetail.data?.planId === currentRunPlanId ? planDetail.data : undefined;
+  function reviewSavedPackage(plan: PlanDetail, destination: number) {
+    const selection = plan.context.targetMappingSelection;
+    const source = plan.context.sourcePreparation;
+    if (
+      !canEdit ||
+      !onView ||
+      !selection ||
+      !source ||
+      !assessmentReady ||
+      busy
+    )
+      return;
+    if (editingPlan !== plan.planId || packageDraft?.planId !== plan.planId) {
+      setWorkspace(plan.context.workspaceId);
+      setExportId(source.exportId);
+      clearMappings();
+      setImageOverrides(
+        Object.fromEntries(
+          selection.images.map((i) => [i.sourceImage, i.targetRepository]),
+        ),
+      );
+      setClaimRows(
+        selection.claimBindings.map((c) => ({
+          ...c,
+          ordinal: String(c.ordinal),
+        })),
+      );
+      setEditingPlan(plan.planId);
+    }
+
+    setStep(destination);
+    onView("package");
+  }
+  async function reassessAdmissionTarget() {
+    if (!onReassessTarget || !canEdit || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onReassessTarget();
+      await plans.refetch({ throwOnError: true });
+      onView?.("target");
+    } catch (e) {
+      setError(normalizeApiError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   function recoveryAction(plan: PlanDetail) {
-    if (plan.status !== "DRAFT") return;
     const reason = decisionFor(plan, true).blocker ?? "";
+    if (validatorBlocker(reason)) {
+      if (plan.admissionReadiness?.blocker) return;
+      return {
+        label:
+          reason === "VALIDATION_EXECUTOR_EVIDENCE_STALE"
+            ? "Review validator readiness"
+            : "Review validator registration",
+        run: () => {
+          const details = validatorDetails.current;
+          if (details) {
+            details.open = true;
+            details.querySelector("summary")?.focus();
+          }
+        },
+      };
+    }
+    if (reason === "VALIDATION_TARGET_STALE")
+      return onReassessTarget && assessmentReady
+        ? { label: "Reassess target", run: reassessAdmissionTarget }
+        : {
+            label: "Review target compatibility",
+            run: () => onView?.("target"),
+          };
+    if (
+      [
+        "VALIDATION_TARGET_EVIDENCE_CHANGED",
+        "VALIDATION_CONTEXT_CHANGED",
+        "TARGET_REGISTRATION_CHANGED",
+      ].includes(reason)
+    )
+      return {
+        label: "Review target compatibility",
+        run: () => onView?.("target"),
+      };
+    if (reason === "VALIDATION_PLAN_EXPIRED")
+      return assessmentReady &&
+        plan.context.targetMappingSelection &&
+        plan.context.sourcePreparation
+        ? {
+            label: "Review saved package",
+            run: () => reviewSavedPackage(plan, 3),
+          }
+        : {
+            label: "Review target compatibility",
+            run: () => onView?.("target"),
+          };
+    if (plan.status !== "DRAFT") return;
     const missing =
       plan.context.sourcePreparation?.coverage.resourceFindings.filter((r) =>
         r.blockers.includes("SELECTED_DEFINITION_MISSING"),
@@ -2356,37 +2576,35 @@ export function RuntimeValidationPanel({
             ? "Review claim bindings"
             : "Review image mappings",
         run: () => {
-          setWorkspace(plan.context.workspaceId);
-          setExportId(source.exportId);
-          clearMappings();
-          setImageOverrides(
-            Object.fromEntries(
-              selection.images.map((i) => [i.sourceImage, i.targetRepository]),
-            ),
+          reviewSavedPackage(
+            plan,
+            legacyJobReview && !claims ? 3 : claims ? 2 : 1,
           );
-          setClaimRows(
-            selection.claimBindings.map((c) => ({
-              ...c,
-              ordinal: String(c.ordinal),
-            })),
-          );
-          setStep(legacyJobReview ? 3 : claims ? 2 : 1);
-          onView("package");
         },
       };
     if (incompleteScope(plan) && onFiles)
       return { label: "Resolve missing definitions", run: onFiles };
   }
   const recovery = currentPlan && recoveryAction(currentPlan);
+  const blocker = currentPlan && decisionFor(currentPlan, true).blocker;
+  const liveValidator = validatorBlocker(
+    currentPlan?.admissionReadiness?.blocker,
+  );
   const needsPackage =
     !currentPlan ||
-    decisionFor(currentPlan, true).blocker ||
-    (currentPlan.status === "DRAFT" && !currentPlan.planDigest);
+    (blocker
+      ? /^(PUBLICATION_|VALIDATION_|PREPARATION_)?EXPORT_/.test(blocker)
+      : currentPlan.status === "DRAFT" && !currentPlan.planDigest);
 
   function footerHint() {
     if (view === "plan") {
-      if (currentPlan && decisionFor(currentPlan, true).blocker)
-        return "Resolve the reported blockers before continuing.";
+      if (liveValidator)
+        return plans.isFetching
+          ? "Checking the current admission decision…"
+          : "Check again after the platform operator verifies the validator.";
+      if (validatorBlocker(blocker))
+        return "This draft records the validator status at preparation time.";
+      if (blocker) return "Resolve the reported blockers before continuing.";
       if (currentPlan?.status === "DRAFT" && !currentPlan.planDigest)
         return "A prepared admission plan is required for submission.";
       if (currentPlan?.status === "SUBMITTED")
@@ -3024,9 +3242,50 @@ export function RuntimeValidationPanel({
                       )}
                       <ClaimBindings
                         rows={claimRows}
-                        candidates={available?.claimCandidates ?? []}
-                        onChange={setClaimRows}
+                        candidates={candidates}
+                        review={claimReview}
+                        onChange={(rows) => {
+                          setStandaloneReview("");
+                          setClaimRows(rows);
+                          setEditingPlan(packageDraft?.planId ?? "");
+                        }}
                       />
+                      {unboundMissing.length > 0 && (
+                        <div className={admission.blocker} role="status">
+                          The saved draft lacks definitions for{" "}
+                          {unboundMissing
+                            .map((r) => r.namespace + "/" + r.name)
+                            .join(", ")}
+                          . Add reviewed bindings for controller-managed claims.
+                          For standalone claims, check the source files and
+                          export.{" "}
+                          {onFiles && (
+                            <button
+                              type="button"
+                              className={ui.link}
+                              onClick={onFiles}
+                            >
+                              Review files and images
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {claimReview.pending.length > 0 &&
+                        !unboundMissing.length && (
+                          <label className={ui.standaloneClaims}>
+                            <input
+                              type="checkbox"
+                              checked={standaloneReview === standaloneKey}
+                              onChange={(e) =>
+                                setStandaloneReview(
+                                  e.target.checked ? standaloneKey : "",
+                                )
+                              }
+                            />
+                            I verified that all remaining claims have standalone
+                            PVC definitions in this export.
+                          </label>
+                        )}
                       {!claimsValid && (
                         <p role="alert">
                           Complete all five fields. Use each namespace and
@@ -3051,7 +3310,31 @@ export function RuntimeValidationPanel({
                           ]}
                         />
                       )}
-                      {recheckExclusions ? (
+                      {returnToClaims ? (
+                        <p role="alert">
+                          Review the remaining claim bindings before preparing a
+                          draft.
+                        </p>
+                      ) : revisedDraft ? (
+                        <p role="status">
+                          {savedInputs.claimBindings.length !== claimRows.length
+                            ? `${savedInputs.claimBindings.length} bindings in the saved draft, ${claimRows.length} bindings in this preview.`
+                            : "The preview inputs differ from the saved draft."}{" "}
+                          Create a revised validation draft to save your
+                          changes. The previous draft remains in validation
+                          history.
+                        </p>
+                      ) : recheckExpired ? (
+                        <p role="status">
+                          The saved plan expired. Recheck these inputs to
+                          prepare a current draft for independent approval.
+                        </p>
+                      ) : recheckValidator ? (
+                        <p role="status">
+                          Recheck only after the target validator recovers. The
+                          saved draft stays in validation history.
+                        </p>
+                      ) : recheckExclusions ? (
                         <p role="status">
                           The saved draft lists historical Jobs as missing.
                           Recheck the verified exclusions and mappings before
@@ -3231,9 +3514,11 @@ export function RuntimeValidationPanel({
                             ? "Select a verified export to continue."
                             : step === 1 && !imagesValid
                               ? "Complete the missing mappings."
-                              : step === 2 && storageReviewPending
-                                ? "Confirm storage mappings before preview."
-                                : undefined
+                              : step === 2 && returnToClaims
+                                ? "Resolve the outstanding claims to continue."
+                                : step === 2 && storageReviewPending
+                                  ? "Confirm storage mappings before preview."
+                                  : undefined
                 }
               >
                 {staleTarget && onReassessTarget ? (
@@ -3260,15 +3545,19 @@ export function RuntimeValidationPanel({
                           !exportValid ||
                           (savedChoices.isError && !manualFallback),
                         !imagesValid,
-                        !claimsValid || storageReviewPending > 0,
-                        !canCreatePreview,
+                        !claimsValid ||
+                          returnToClaims ||
+                          storageReviewPending > 0,
+                        !returnToClaims && !openSaved && !canCreatePreview,
                       ][step]
                     }
                     onClick={() =>
                       step === 3
-                        ? sameDraft && !recheckExclusions && onView
-                          ? onView("plan")
-                          : void createDraft(true)
+                        ? returnToClaims
+                          ? setStep(2)
+                          : openSaved
+                            ? openSaved("plan")
+                            : void createDraft(true)
                         : setStep(step + 1)
                     }
                   >
@@ -3279,11 +3568,17 @@ export function RuntimeValidationPanel({
                           ? "Review claim bindings"
                           : "Continue to storage and claims",
                         "Review deployment package",
-                        recheckExclusions
-                          ? "Recheck validation inputs"
-                          : sameDraft && onView
-                            ? "Open existing validation draft"
-                            : "Create validation draft",
+                        returnToClaims
+                          ? "Review claim bindings"
+                          : revisedDraft
+                            ? "Create revised validation draft"
+                            : recheckExclusions ||
+                                recheckValidator ||
+                                recheckExpired
+                              ? "Recheck validation inputs"
+                              : openSaved
+                                ? "Open existing validation draft"
+                                : "Create validation draft",
                       ][step]
                     }{" "}
                     <ArrowRight size={16} aria-hidden />
@@ -3346,10 +3641,14 @@ export function RuntimeValidationPanel({
               <>
                 <button
                   type="button"
+                  className={liveValidator ? flow.primary : undefined}
                   disabled={busy || plans.isFetching}
                   onClick={() => void plans.refetch()}
                 >
-                  <RefreshCw size={15} aria-hidden /> Refresh admission status
+                  <RefreshCw size={15} aria-hidden />{" "}
+                  {liveValidator
+                    ? "Check validator readiness"
+                    : "Refresh admission status"}
                 </button>
                 {currentPlan && planControls(currentPlan)}
                 {canEdit &&

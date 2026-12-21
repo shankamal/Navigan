@@ -1,5 +1,9 @@
 # Navigan current state
 
+## 21 December 2026 — PR #91 verified on main and PR #92 synchronized
+
+Sequential merges of #91, #92 and #93 and PROD preparation were approved. Deployment remains on hold. PR #91 merged as 0a190efab42ad394c25e2af095de830d2ff5b294 from 746128ac02356509f4acc3303a778acb4ea01dd0. All six GitHub blobs match the reviewed changes. Push runs 50822008578, 50822008741 and 50822008906 passed all four jobs. This update retains the #91 and #92 checkpoints and the implementation from 9fe04470529dd4009f87ad8f81481064582afd59. Recheck CI for this combined tree and after merging. Retarget #93 after #92. Last reported PROD release was #90, frontend 113. No live changes are included in this merge.
+
 ## 21 December 2026 — Automated migration readiness review
 
 Branch feat/automated-migration-readiness starts at main 1d7d966613fd2929a527edfff08b562d63148c29. PR #90 operator output reported frontend 113, migration API and staging checks passed with the writer disabled. Historical Jobs are excluded in the observed workflow. Draft claim handling and navigation remain on the separate open PR #91 at 746128ac02356509f4acc3303a778acb4ea01dd0. No PR #91 merge or deployment is authorized.
@@ -7,6 +11,22 @@ Branch feat/automated-migration-readiness starts at main 1d7d966613fd2929a527edf
 The admission diagnostic found both readiness and heartbeat expired on 17 December. The 21 December operator recovery passed private guard and RBAC inspection and stopped at UNEXPECTED_PROBE_CONTAINER before the attestation transaction. Inspect the stopped task and private receipt read-only. Do not replay the recovery or infer a successful renewal.
 
 Approved scope covers fresh automatic admission and staging preflight renewal for eligible existing and future registrations. Migration 042, separate role bootstrap, two opt-in worker hooks, a private inspector service, read-only inspection RBAC and alerts are documented in [the runbook](../migration/automated-readiness.md). The first adapter is EKS. Writer, approval, API and UI behaviour stay separate. Local tests used mocked AWS and disposable PostgreSQL fixtures. CloudFormation lint passed. No live rollout. Review PR checks, isolated multi-target acceptance and operator output before separate merge or rollout approval.
+
+## 21 December 2026 — Validator blocker navigation on PR #91
+
+The initial PR #91 head f7a66938a9a3d334e0ba8db78bcd20c504cb40bd passed all five CI jobs (760 frontend and 3,150 backend tests). Subsequent operator evidence showed a distinct validator expiry warning paired with a misleading source export action. The plan API combines stale validator evidence under one code. Unsealed drafts retain the preparation result, whereas prepared plans expose admission readiness on retrieval.
+
+The shared runtime-validation-panel.tsx now routes validator findings to registration or readiness guidance, or to an authorized admission refresh for live decisions. Stale assessments use existing target reassessment. Expired plans can return to saved package review. The export action is limited to package preparation or export findings. No automatic draft creation, worker renewal, API, authorization, database or infrastructure change. Nine regression cases were added in migration-target-v2.test.tsx. Local checks passed with 430 tests, typecheck, formatting, migration production build and mocked Chromium checks at 390, 1280 and 1640 pixels. Live readiness and workflow acceptance remain unverified.
+
+## 21 December 2026 — PR #90 rollout and StatefulSet claim review candidate
+
+PR #90 merged at 1d7d966613fd2929a527edfff08b562d63148c29. The operator verified PROD staging writer and preflight, migration API, frontend revision 113 (rollback 112), authenticated reads and a disabled, idle writer. Release checks matched the API and 13 modules to the approved source. Historical Job exclusions worked in the observed migration. Authenticated acceptance remains open.
+
+The unsealed draft had six image mappings and zero saved claim bindings despite two visible in Preview. Of 24 selected resources, 17 definitions were verified, two historical Jobs excluded, two PVC definitions missing and three target prerequisites outstanding. Choices returned 409 VALIDATION_TARGET_STALE. The original submission was not captured. Local regressions reproduced empty submission and loss of pending edits on returning to a saved draft.
+
+The shared migration UI in migration-mappings.tsx, runtime-validation-panel.tsx and migration-evidence.module.css requires explicit review of unresolved candidates, preserves edits for the same draft and distinguishes pending bindings from saved inputs. The change covers existing blocked drafts and new migrations. It preserves backend contracts, authorization, database, infrastructure and approval gates. Regression coverage is in frontend/tests/migration-target-v2.test.tsx.
+
+Local checks passed with 421 frontend tests across 39 files, typecheck, migration route production build, formatting and diff checks. Mocked Chromium checks at 390, 1280 and 1640 pixels verified the review flow and a request containing both bindings and six image mappings. Platform fixture checks covered EKS, AKS, GKE, OpenShift and self-managed Kubernetes. Live workflow acceptance requires a separate approved rollout.
 
 ## 21 December 2026 — Reviewed historical Job replay candidate
 
