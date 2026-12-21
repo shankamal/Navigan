@@ -245,6 +245,12 @@
     flex: 1;
     justify-content: flex-end;
   }
+  .next:has(> .recheckInputs) {
+    flex-basis: 100%;
+  }
+  .next:has(> .recheckInputs) > button {
+    flex: 1 1 14rem;
+  }
   .actionBar :is(button, a) {
     padding: 6px 9px;
   }

@@ -761,7 +761,18 @@ it("takes a claim gap to bindings and opens the unchanged draft without another 
   expect(await screen.findByText("shop/data-cache-0")).toBeVisible();
   await waitFor(() => expect(btn("Review deployment package")).toBeEnabled());
   fireEvent.click(btn("Review deployment package"));
-  fireEvent.click(btn("Open existing validation draft"));
+  const actions = screen.getByRole("navigation", {
+    name: "Migration step actions",
+  });
+  const recheck = btn("Recheck validation inputs");
+  const existing = btn("Open existing validation draft");
+  expect(within(actions).getAllByRole("button")).toEqual([
+    btn("Back to claim bindings"),
+    recheck,
+    existing,
+  ]);
+  expect(recheck).toBeDisabled();
+  fireEvent.click(existing);
   expect(onView).toHaveBeenLastCalledWith("plan");
   expect(post).not.toHaveBeenCalled();
 });
