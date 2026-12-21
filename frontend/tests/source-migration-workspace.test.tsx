@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { apiClient } from "@/shared/api/client";
+import { apiClient, ApiError } from "@/shared/api/client";
 import * as runtime from "@/shared/config/runtime-config";
 import { SourceMigrationWorkspace } from "@/modules/migration-management/source-migration-workspace";
 vi.mock("@/modules/migration-management/deployment-evidence-service", () => ({
@@ -1039,4 +1039,120 @@ it("shows the provisioned version for the selected cluster only and recovers aft
   expect(await screen.findByText("1.36")).toBeVisible();
   expect(api.cluster).toHaveBeenLastCalledWith("CLU-two");
   expect(api.update).not.toHaveBeenCalled();
+});
+
+it("reassesses a saved target only on request and recovers the source export without rewriting scope", async () => {
+  const settings = vi
+    .spyOn(runtime, "runtimeConfig")
+    .mockReturnValue({ migrationTargetPreparation: true } as ReturnType<
+      typeof runtime.runtimeConfig
+    >);
+  const target = {
+    clusterId: "CLU-fixture",
+    clusterName: "example-destination",
+    environmentId: "ENV-fixture",
+    environmentApprovedVersion: 1,
+    customerId: migration.customerId,
+    platform: "EKS",
+    status: "ACTIVE",
+  };
+  const workspaceId = "AWS-" + "b".repeat(32),
+    exportId = "EXP-" + "a".repeat(32);
+  api.targets.mockResolvedValue({
+    items: [target],
+    pagination: { totalPages: 1 },
+  });
+  api.compatibility.mockResolvedValue({
+    migrationId: migration.migrationId,
+    assessmentVersion: assessment.assessmentVersion,
+    targetClusterId: target.clusterId,
+    coverageComplete: false,
+    decision: { path: "PENDING_EVIDENCE" },
+    resourceEvaluations: [],
+  });
+  api.analyzeTarget.mockResolvedValue({});
+  let current = false;
+  const get = vi
+    .spyOn(apiClient, "get")
+    .mockImplementation(async (path, config) => {
+      if (path.endsWith("/artifact-workspaces"))
+        return {
+          data: {
+            workspaces: [
+              { workspaceId, stale: false, namespaces: ["payments"] },
+            ],
+          },
+        };
+      if (config?.params) {
+        if (!current)
+          throw new ApiError(
+            "Collect fresh target-bound assessment evidence first.",
+            409,
+            "VALIDATION_TARGET_STALE",
+          );
+        return {
+          data: {
+            exports: [{ exportId, createdAt: null }],
+            selectedExportId: exportId,
+            repositories: [],
+            images: [],
+            claimCandidates: [],
+          },
+        };
+      }
+      return { data: { migrationId: migration.migrationId, items: [] } };
+    });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockRejectedValue(new Error("Unexpected draft"));
+  try {
+    open(inventory, {
+      ...migration,
+      targetConfiguration: target,
+      planningDraft: {
+        schemaVersion: 1,
+        workflow: "SOURCE_FIRST",
+        assessmentVersion: assessment.assessmentVersion,
+        inventoryDigest: inventory.inventoryDigest,
+        selectedNamespaces: ["payments"],
+        resources: [{ ...workload("payment-api"), treatment: "MIGRATE" }],
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Continue to source export" }),
+    );
+    const retry = { name: "Reassess target and retry" };
+    const button = await screen.findByRole("button", retry);
+    expect(api.analyzeTarget).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Eligible source export")).toBeDisabled();
+    expect(
+      screen.getByLabelText("Existing workspace export ID"),
+    ).toBeDisabled();
+    expect(screen.getByText("Create source-only draft")).toBeDisabled();
+    fireEvent.click(button);
+    expect(await screen.findByText(/Check the target connector/)).toBeVisible();
+    expect(api.analyzeTarget).toHaveBeenCalledExactlyOnceWith(
+      migration.migrationId,
+    );
+    current = true;
+    fireEvent.click(screen.getByRole("button", retry));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Eligible source export")).toHaveValue(
+        exportId,
+      ),
+    );
+    expect(api.compatibility).toHaveBeenCalledTimes(3);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to image mappings" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Map container images" }),
+    ).toBeVisible();
+    expect(api.update).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    get.mockRestore();
+    post.mockRestore();
+    settings.mockRestore();
+  }
 });

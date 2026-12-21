@@ -124,11 +124,11 @@ it("loads the saved export, preselects an authorized image destination and submi
     { target: { value: "0" } },
   );
   expect(
-    screen.getByRole("button", { name: "Review preview inputs" }),
+    screen.getByRole("button", { name: "Review deployment package" }),
   ).toBeDisabled();
   page.rerender(view(0));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review preview inputs" }),
+    screen.getByRole("button", { name: "Review deployment package" }),
   );
   fireEvent.click(
     screen.getByRole("button", { name: "Create validation draft" }),
@@ -337,4 +337,90 @@ it("keeps admission completion separate from independent staging approval", asyn
       expect.any(Object),
     ),
   );
+});
+
+it("discards stale cached choices and retries the same session export only after assessment", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  let stale = false;
+  const recover = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new ApiError(
+        "Target inventory could not be read.",
+        409,
+        "TARGET_NOT_READY",
+      ),
+    )
+    .mockImplementation(async () => {
+      stale = false;
+    });
+  const get = vi
+    .spyOn(apiClient, "get")
+    .mockImplementation(async (path, config) => {
+      if (path.endsWith("/artifact-workspaces"))
+        return {
+          data: {
+            workspaces: [{ workspaceId, namespaces: ["shop"], stale: false }],
+          },
+        };
+      if (config?.params) {
+        if (stale)
+          throw new ApiError(
+            "Refresh evidence",
+            409,
+            "VALIDATION_TARGET_STALE",
+          );
+        return {
+          data: {
+            exports: [{ exportId, createdAt: null }],
+            selectedExportId: exportId,
+            images: [],
+            repositories: [],
+            claimCandidates: [],
+          },
+        };
+      }
+      return { data: { migrationId: plan.migrationId, items: [] } };
+    });
+  render(
+    <QueryClientProvider client={client}>
+      <RuntimeValidationPanel
+        actorKey="operator"
+        migrationId={plan.migrationId}
+        targetId="target"
+        version={7}
+        view="package"
+        canEdit
+        assessmentReady
+        storageReviewPending={0}
+        sessionExport={{ workspaceId, exportId }}
+        onReassessTarget={recover}
+      />
+    </QueryClientProvider>,
+  );
+  const next = { name: "Continue to image mappings" };
+  await waitFor(() => expect(screen.getByRole("button", next)).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", next));
+  stale = true;
+  await client.invalidateQueries();
+  const retry = { name: "Reassess target and retry" };
+  const button = await screen.findByRole("button", retry);
+  expect(recover).not.toHaveBeenCalled();
+  expect(screen.getByText("Awaiting reassessment")).toBeVisible();
+  expect(screen.queryByRole("button", next)).toBeNull();
+  expect(screen.getByText("Create source-only draft")).toBeDisabled();
+  fireEvent.click(button);
+  expect(
+    await screen.findByText("Target inventory could not be read."),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", retry));
+  await waitFor(() => expect(screen.getByRole("button", next)).toBeEnabled());
+  expect(screen.getByLabelText("Eligible source export")).toHaveValue(exportId);
+  expect(
+    get.mock.calls
+      .filter(([, config]) => config?.params)
+      .map(([, config]) => config?.params),
+  ).toEqual(Array(3).fill({ workspaceId, exportId }));
 });

@@ -168,12 +168,42 @@
   align-items: center;
   gap: 5px;
 }
+.progress li > span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+.progress small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: #52667a;
+}
+.missing {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.missing ul {
+  margin: 0;
+  padding-inline-start: 18px;
+  list-style: disc;
+}
+.missing button {
+  justify-self: start;
+}
 .progress li[data-complete="true"],
 .progress li[aria-current="step"] {
   color: #255631;
 }
 .progress li[aria-current="step"] {
   font-weight: 750;
+}
+.progress li[data-blocked="true"] {
+  color: #854509;
 }
 .evidence summary,
 .history summary {
@@ -292,7 +322,9 @@
   margin-top: 13px;
 }
 .embedded .progress {
-  gap: 10px 18px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px 12px;
   border-block: 1px solid #e0e7ef;
   padding-block: 14px;
 }

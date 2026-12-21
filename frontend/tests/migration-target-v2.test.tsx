@@ -55,7 +55,7 @@ const stage = {
   runtimeReport: null,
 };
 function open(
-  view: "package" | "staging" | "plan" | "verification",
+  view: "package" | "staging" | "plan" | "verification" | "results",
   initial: Record<string, unknown>,
   {
     reviewer = false,
@@ -64,6 +64,9 @@ function open(
   }: { reviewer?: boolean; claimCount?: number; guided?: boolean } = {},
 ) {
   let detail = initial;
+  const onScope = vi.fn(),
+    onFiles = vi.fn(),
+    onView = vi.fn();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -99,12 +102,17 @@ function open(
         assessmentReady
         targetId="target"
         view={view}
-        onView={vi.fn()}
+        onView={onView}
+        onScope={onScope}
+        onFiles={onFiles}
         storageReviewPending={0}
       />
     </QueryClientProvider>,
   );
   return {
+    onScope,
+    onFiles,
+    onView,
     post,
     refresh: async (next: Record<string, unknown>) => {
       detail = next;
@@ -328,8 +336,8 @@ it("keeps claim bindings behind the last image mapping in the guided package", a
     target: { value: "registry.test/web" },
   });
   fireEvent.click(btn("Review claim bindings"));
-  expect(btn("Review preview inputs")).toBeEnabled();
-  fireEvent.click(btn("Review preview inputs"));
+  expect(btn("Review deployment package")).toBeEnabled();
+  fireEvent.click(btn("Review deployment package"));
   expect(btn("Create validation draft")).toBeEnabled();
   expect(post).not.toHaveBeenCalled();
 });
@@ -489,5 +497,137 @@ it("allows the architect to approve the submitted admission plan without running
       name: /Run admission dry-run|Approve admission plan/,
     }),
   ).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the source-only draft behind Advanced options and opens mappings without creating a draft", async () => {
+  const { post } = open("package", plan, { guided: true });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  const advanced = screen.getByText("Advanced options");
+  expect(advanced.closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByText("Create source-only draft")).not.toBeVisible();
+  fireEvent.click(advanced);
+  expect(btn("Create source-only draft")).toBeVisible();
+  fireEvent.click(btn("Continue to image mappings"));
+  expect(btn("Review claim bindings")).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("submits only the sealed admission plan, then waits for an independent approval before offering dry-run", async () => {
+  const draft = { ...plan, status: "DRAFT", admissionAction: "submit" };
+  const { post, refresh } = open("plan", draft);
+  const submit = await screen.findByRole("button", {
+    name: "Submit admission plan for approval",
+  });
+  expect(screen.getByLabelText("Admission workflow")).toHaveTextContent(
+    "Platform Architect",
+  );
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/migrations/MIG-test/validation-plans/VAL-test/submit",
+      { version: 4, planDigest: "plan", reason: "Submit admission plan" },
+      expect.any(Object),
+    ),
+  );
+  await refresh({ ...plan, status: "SUBMITTED", admissionAction: "approve" });
+  expect(
+    screen.getByText("Awaiting Platform Architect approval"),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", {
+      name: /Submit admission|Approve admission|Run admission/,
+    }),
+  ).toBeNull();
+  fireEvent.click(btn("Refresh admission status"));
+  await refresh({ ...plan, status: "APPROVED", admissionAction: "execute" });
+  await waitFor(() => expect(btn("Run admission dry-run")).toBeEnabled());
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("shows missing definitions for an incomplete preview and offers read-only recovery instead of submission", async () => {
+  const blocked = {
+    ...plan,
+    status: "DRAFT",
+    admissionAction: "submit",
+    planDigest: null,
+    context: {
+      ...plan.context,
+      sourcePreparation: {
+        exportId,
+        status: "SOURCE_COVERAGE_SNAPSHOT",
+        targetPreview: {
+          status: "OFFLINE_TARGET_PACKAGE_BLOCKED",
+          reason: "MANIFEST_SCOPE_INCOMPLETE",
+        },
+        coverage: {
+          selectedResources: 24,
+          admissionShapeVerified: 17,
+          targetPrerequisiteCount: 3,
+          missingByKind: { Job: 2, PersistentVolumeClaim: 2 },
+          targetReady: false,
+          blockers: { SELECTED_DEFINITION_MISSING: 4 },
+          resourceFindings: [
+            {
+              kind: "Job",
+              name: "periodic-check-29962970",
+              apiVersion: "batch/v1",
+              namespace: "shop",
+              preparationStatus: "MISSING",
+              blockers: ["SELECTED_DEFINITION_MISSING"],
+            },
+          ],
+        },
+      },
+    },
+  };
+  const { onScope, onFiles, post, refresh } = open("plan", blocked);
+  await screen.findByText("Admission blocked");
+  expect(screen.getByLabelText("Admission workflow")).toHaveTextContent(
+    "Resolve blockers",
+  );
+  expect(screen.getByText(/historical CronJob run/)).toBeVisible();
+  expect(screen.getByText("Job · shop/periodic-check-29962970")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Submit admission/ })).toBeNull();
+  fireEvent.click(btn("Review files & images"));
+  fireEvent.click(btn("Review migration scope"));
+  expect(onScope).toHaveBeenCalledOnce();
+  expect(onFiles).toHaveBeenCalledOnce();
+  await refresh({ ...blocked, planDigest: "inconsistent" });
+  expect(screen.queryByRole("button", { name: /Submit admission/ })).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("navigates from completed admission to preflight without starting a job", async () => {
+  const { post, onView } = open("results", plan);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Continue to staging preflight",
+    }),
+  );
+  expect(onView).toHaveBeenCalledWith("staging");
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("runs preflight only on request and keeps approval and deployment locked", async () => {
+  const { post } = open("staging", plan);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Run staging preflight" }),
+  );
+  expect(screen.getByLabelText("Staging workflow")).toHaveTextContent(
+    "Approve stagingPlatform Architect",
+  );
+  expect(
+    screen.queryByRole("button", {
+      name: /Submit workload staging|Approve workload staging|Deploy approved/,
+    }),
+  ).toBeNull();
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/migrations/MIG-test/validation-plans/VAL-test/staging-preflight",
+      { version: 4, planDigest: "plan", reason: "Workload staging: preflight" },
+      expect.any(Object),
+    ),
+  );
   expect(post).toHaveBeenCalledTimes(1);
 });
