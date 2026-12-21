@@ -967,3 +967,177 @@ it("requires claim review when an older draft also has excluded Job findings", a
   expect(btn("Create revised validation draft")).toBeEnabled();
   expect(post).not.toHaveBeenCalled();
 });
+
+const staleValidator = "VALIDATION_EXECUTOR_EVIDENCE_STALE";
+function validatorDraft(reason = staleValidator) {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  return {
+    ...saved,
+    context: {
+      ...saved.context,
+      admissionPreparationBlocker: reason,
+      sourcePreparation: {
+        ...saved.context.sourcePreparation,
+        targetPreview: {
+          status: "OFFLINE_TARGET_PACKAGE_SNAPSHOT",
+          report: {
+            renderedResourceCount: 17,
+            controllerManagedClaimCount: 1,
+            publicationRequestCount: 2,
+            blockers: [],
+            executionReady: false,
+            targetReady: false,
+            targetResources: { counts: {} },
+          },
+        },
+        coverage: {
+          ...saved.context.sourcePreparation.coverage,
+          resourceFindings: [],
+          blockers: {},
+          missingByKind: {},
+        },
+      },
+    },
+  };
+}
+const liveBlock = (blocker: string) => ({
+  planExpiresAt: null,
+  targetEvidenceExpiresAt: null,
+  blocker,
+});
+it("keeps a validator-blocked draft on admission and rechecks saved mappings only on explicit request", async () => {
+  const saved = validatorDraft();
+  const { post, onView, navigate, reassess } = open("plan", saved, {
+    guided: true,
+  });
+  await screen.findByText("Admission blocked");
+  expect(screen.queryByText("Review source export")).toBeNull();
+  fireEvent.click(btn("Review validator readiness"));
+  expect(
+    screen.getByText(/recorded when this draft was created/i),
+  ).toBeVisible();
+  expect(onView).not.toHaveBeenCalled();
+  expect(reassess).not.toHaveBeenCalled();
+  fireEvent.click(btn("Review saved package"));
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  const recheck = await screen.findByRole("button", {
+    name: "Recheck validation inputs",
+  });
+  await waitFor(() => expect(recheck).toBeEnabled());
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(recheck);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][1]).toEqual({
+    version: 8,
+    workspaceId,
+    exportId,
+    targetPreview: saved.context.targetMappingSelection,
+  });
+});
+it.each(["DRAFT", "SUBMITTED", "APPROVED"])(
+  "refreshes live %s validator evidence without opening the export or mutating a plan",
+  async (status) => {
+    const { post, onView, reassess } = open(
+      "plan",
+      {
+        ...plan,
+        status,
+        admissionReadiness: liveBlock(staleValidator),
+        admissionAction: "submit",
+      },
+      { reviewer: status === "SUBMITTED" },
+    );
+    await screen.findByText("Admission blocked");
+    expect(screen.queryByText("Review source export")).toBeNull();
+    const reads = vi.mocked(apiClient.get).mock.calls.length;
+    fireEvent.click(btn("Check validator readiness"));
+    await waitFor(() =>
+      expect(vi.mocked(apiClient.get).mock.calls.length).toBeGreaterThan(reads),
+    );
+    expect(vi.mocked(apiClient.get).mock.calls.at(-1)?.[0]).toBe(
+      "/migrations/MIG-test/validation-plans",
+    );
+    expect(onView).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(reassess).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", {
+        name: /Submit admission|Approve admission|Run admission/,
+      }),
+    ).toBeNull();
+  },
+);
+it("prioritizes stale assessment over older package findings", async () => {
+  const { reassess, post, onView } = open("plan", {
+    ...emptyClaimDraft(),
+    admissionReadiness: liveBlock("VALIDATION_TARGET_STALE"),
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reassess target" }),
+  );
+  await waitFor(() => expect(onView).toHaveBeenCalledWith("target"));
+  expect(reassess).toHaveBeenCalledTimes(1);
+  expect(post).not.toHaveBeenCalled();
+});
+it("shows reassessment failures on admission without restarting the export", async () => {
+  const { reassess, onView, post } = open(
+    "plan",
+    validatorDraft("VALIDATION_TARGET_STALE"),
+  );
+  reassess.mockRejectedValueOnce(
+    new ApiError("Target unavailable", 409, "TARGET_NOT_READY"),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reassess target" }),
+  );
+  expect(await screen.findByText("Target unavailable")).toBeVisible();
+  expect(onView).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+it("does not offer source export for registration or unknown blockers, but keeps genuine export recovery", async () => {
+  const { refresh, onView, post } = open(
+    "plan",
+    validatorDraft("VALIDATION_EXECUTOR_NOT_ENABLED"),
+  );
+  await screen.findByText("Admission blocked");
+  expect(screen.queryByText("Review source export")).toBeNull();
+  expect(btn("Review validator registration")).toBeEnabled();
+  await refresh(validatorDraft("UNRECOGNIZED_GATE"));
+  expect(screen.queryByText("Review source export")).toBeNull();
+  await refresh(validatorDraft("PUBLICATION_EXPORT_BINDING_MISMATCH"));
+  fireEvent.click(btn("Review source export"));
+  expect(onView).toHaveBeenCalledWith("package");
+  expect(post).not.toHaveBeenCalled();
+});
+it("returns an expired plan to saved package review instead of source selection", async () => {
+  const { onView, navigate, post } = open(
+    "plan",
+    {
+      ...validatorDraft(),
+      planDigest: "expired",
+      admissionReadiness: liveBlock("VALIDATION_PLAN_EXPIRED"),
+    },
+    { guided: true },
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review saved package" }),
+  );
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  await waitFor(() => expect(btn("Recheck validation inputs")).toBeEnabled());
+  expect(screen.queryByText("Review source export")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+it("keeps saved validator recovery read-only for an architect", async () => {
+  const { post, reassess } = open("plan", validatorDraft(), { reviewer: true });
+  await screen.findByText("Admission blocked");
+  fireEvent.click(screen.getByText("Target validator checks"));
+  expect(
+    screen.queryByRole("button", {
+      name: /Review saved package|Review source export|Approve admission|Cancel draft|Reassess target/,
+    }),
+  ).toBeNull();
+  expect(reassess).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});

@@ -1,5 +1,9 @@
 # Navigan active task
 
+## 21 December 2026 — PR #91 admission navigation follow-up
+
+Verify the revised PR head and CI on fix/review-stateful-claim-bindings. Hold merge and deployment for separate approvals. For a validator warning, distinguish the saved draft finding from live admission status. Check the target validator registration, readiness deadline and heartbeat separately. Do not restart source export or change scope to recover from an expired worker check. Once an operator confirms recovery, recheck the saved package for an unsealed draft or refresh the decision for a prepared plan.
+
 ## 21 December 2026 — Review StatefulSet claim bindings before validation
 
 Review the frontend changes on fix/review-stateful-claim-bindings against main at 1d7d966613fd2929a527edfff08b562d63148c29. Verify the PR diff and CI before separate merge and PROD approvals. Keep existing migration scopes, validation history and approvals intact.

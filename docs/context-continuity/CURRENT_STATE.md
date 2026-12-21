@@ -1,5 +1,11 @@
 # Navigan current state
 
+## 21 December 2026 — Validator blocker navigation on PR #91
+
+The initial PR #91 head f7a66938a9a3d334e0ba8db78bcd20c504cb40bd passed all five CI jobs (760 frontend and 3,150 backend tests). Subsequent operator evidence showed a distinct validator expiry warning paired with a misleading source export action. The plan API combines stale validator evidence under one code. Unsealed drafts retain the preparation result, whereas prepared plans expose admission readiness on retrieval.
+
+The shared runtime-validation-panel.tsx now routes validator findings to registration or readiness guidance, or to an authorized admission refresh for live decisions. Stale assessments use existing target reassessment. Expired plans can return to saved package review. The export action is limited to package preparation or export findings. No automatic draft creation, worker renewal, API, authorization, database or infrastructure change. Nine regression cases were added in migration-target-v2.test.tsx. Local checks passed with 430 tests, typecheck, formatting, migration production build and mocked Chromium checks at 390, 1280 and 1640 pixels. Live readiness and workflow acceptance remain unverified.
+
 ## 21 December 2026 — PR #90 rollout and StatefulSet claim review candidate
 
 PR #90 merged at 1d7d966613fd2929a527edfff08b562d63148c29. The operator verified PROD staging writer and preflight, migration API, frontend revision 113 (rollback 112), authenticated reads and a disabled, idle writer. Release checks matched the API and 13 modules to the approved source. Historical Job exclusions worked in the observed migration. Authenticated acceptance remains open.
