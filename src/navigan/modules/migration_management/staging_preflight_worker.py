@@ -97,6 +97,9 @@ def main():
         signal.signal(signum, lambda *_: stopped.set())
     session = boto3.Session(region_name=region)
     verification_enabled = os.environ.get("MIGRATION_STAGING_VERIFICATION_ENABLED") == "true"
+    if verification_enabled and os.environ.get("MIGRATION_READINESS_PROBES") == "true":
+        from .readiness_probe import start_probe
+        start_probe(stopped, "preflight", target, cluster, region, role)
     while not stopped.is_set():
         verification_processed = False
         try:

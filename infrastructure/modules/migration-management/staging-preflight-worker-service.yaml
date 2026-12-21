@@ -28,6 +28,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  ReadinessProbes:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   DesiredCount:
     Type: Number
     Default: 0
@@ -97,6 +101,7 @@ Resources:
           ReadonlyRootFilesystem: true
           StopTimeout: 30
           Environment:
+            - {Name: MIGRATION_READINESS_PROBES, Value: !Ref ReadinessProbes}
             - {Name: AWS_REGION, Value: !Ref AWS::Region}
             - {Name: DB_PROXY_HOST, Value: !Ref DatabaseProxyHost}
             - {Name: DB_NAME, Value: !Ref DatabaseName}
