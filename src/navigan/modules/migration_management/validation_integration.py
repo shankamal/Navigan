@@ -3,12 +3,50 @@ from .models import EXTERNAL_DATA_STRATEGY
 from .validation_preparation import verify_export,load_bundle,prepare_admission_documents,require,digest
 from .validation_core import KubernetesCoreChecks
 from .validation_preparation import validate_admission_document
-from .validation_scope import resolve_scope, PREREQUISITES
+from .validation_scope import resolve_scope, PREREQUISITES, resource_key, reviewed_job_keys, replay_mapping_digest
+from .workspace_export import check_review_receipt
 from .validation_contracts import ValidationBinding, ValidationPlan, ValidationTask
 from .validation_registry_publication import prepare_publication, assess_publication
 from .validation_target_resources import assess_target_resources
 from pydantic import ValidationError
 from .validation_rendering import bind_collected_image_references, render_target_candidate, verify_collected_images
+
+
+def reviewed_exclusions(export, workspace_artifacts, planned, read_bundle):
+    """After verify_export, recheck versioned receipts against the current workspace."""
+    excluded = [a for a in export['artifacts'] if a['status'] == 'EXCLUDED_FROM_REPLAY']
+    if not excluded:
+        return [], set()
+    actual = {a['artifactId']: a for a in workspace_artifacts}
+    records = {}
+    for aid, item in actual.items():
+        pin = item['storage']
+        records[aid] = dict(artifact_id=aid, object_key=pin['key'], object_version=pin['versionId'],
+                            sha256=pin['sha256'], size_bytes=pin['sizeBytes'])
+    selected = {resource_key(r) for r in planned if r.get('treatment') != 'RETIRE'}
+    decisions = []
+    for entry in excluded:
+        original = actual[entry['artifactId']]
+        pin = original['storage']
+        require(entry.get('objectRole') == 'HISTORICAL_REVIEW_RECEIPT'
+                and entry.get('contentFormat') == 'HISTORICAL_JOB_REVIEW'
+                and type(pin['sizeBytes']) is int and 0 < pin['sizeBytes'] <= 2 * 1024**2,
+                'HISTORICAL_JOB_REVIEW_INVALID')
+        receipt = read_bundle(pin)
+        try:
+            check_review_receipt(receipt, original, export, actual, records)
+            job = original['source']['resource']
+            review = original['validation']['historicalReview']
+            if (receipt.get('schemaVersion') != 1 or original.get('workloads') != [job]
+                    or entry['validation']['historicalReview'] != review
+                    or not review.get('decisionId') or not review.get('reviewedBy') or not review.get('reviewedAt')):
+                raise ValueError()
+            if resource_key(job) in selected:
+                decisions.append(dict(job=job, parent=review['parent'], decisionId=review['decisionId'],
+                                      receiptDigest=pin['sha256']))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            require(False, 'HISTORICAL_JOB_REVIEW_INVALID')
+    return decisions, reviewed_job_keys(planned, decisions)
 
 
 def _resolve_plain_export(export, context, workspace_artifacts, planned, *, read_bundle, confirmations=()):
@@ -26,18 +64,27 @@ def _resolve_plain_export(export, context, workspace_artifacts, planned, *, read
         require(a.get('source')==original.get('source') and a.get('workloads')==original.get('workloads'), 'EXPORT_PROVENANCE_MISMATCH')
         if a['status']=='EXCLUDED_FROM_REPLAY' or a['kind']=='IMAGE': continue
         docs.extend((original, doc) for doc in load_bundle(read_bundle(original['storage']),a))
-    return resolve_scope(planned,docs,confirmations=confirmations)
+    decisions, keys = reviewed_exclusions(export, workspace_artifacts, planned, read_bundle)
+    coverage, resolved = resolve_scope(planned, docs, confirmations=confirmations, excluded_jobs=keys)
+    if decisions or coverage['missingByKind'].get('Job'):
+        # An explicit empty list distinguishes a checked export from legacy blocked drafts.
+        coverage['historicalJobExclusions'] = decisions
+    if decisions:
+        coverage['selectedResources'] += len(keys)
+        coverage['decisions']['EXCLUDED_FROM_REPLAY'] = len(keys)
+        planned = [r for r in planned if resource_key(r) not in keys]
+    return coverage, resolved, planned
 
 
 def inspect_plain_export(export, context, workspace_artifacts, planned, *, read_bundle, confirmations=()):
     """Return actionable source coverage without returning raw manifest/Secret content."""
-    coverage, _ = _resolve_plain_export(export, context, workspace_artifacts, planned,
+    coverage, _, _ = _resolve_plain_export(export, context, workspace_artifacts, planned,
                                         read_bundle=read_bundle, confirmations=confirmations)
     return coverage
 
 
 def prepare_plain_export(export, context, workspace_artifacts, planned, *, read_bundle, confirmations=()):
-    coverage, resolved = _resolve_plain_export(export, context, workspace_artifacts, planned,
+    coverage, resolved, planned = _resolve_plain_export(export, context, workspace_artifacts, planned,
                                                read_bundle=read_bundle, confirmations=confirmations)
     require(not coverage['blockers'], 'DEPLOYMENT_PACKAGE_INCOMPLETE')
     result=prepare_admission_documents(resolved,planned)
@@ -56,7 +103,7 @@ def render_plain_export_candidate(export, context, workspace_artifacts, planned,
     may remain unresolved in this offline preview, but no other source blockers
     can be ignored. This does not publish images or seal a runtime plan.
     """
-    coverage, resolved = _resolve_plain_export(export, context, workspace_artifacts, planned,
+    coverage, resolved, planned = _resolve_plain_export(export, context, workspace_artifacts, planned,
                                                read_bundle=read_bundle, confirmations=confirmations)
     return _render_resolved_export(export, context, workspace_artifacts, planned, coverage, resolved,
                                    namespace_mappings=namespace_mappings, storage_mappings=storage_mappings,
@@ -82,6 +129,9 @@ def _render_resolved_export(export, context, workspace_artifacts, planned, cover
         require(missing == represented and len(missing)==coverage['blockers']['SELECTED_DEFINITION_MISSING'],
                 'DEPLOYMENT_PACKAGE_INCOMPLETE')
     verify_collected_images(resolved, workspace_artifacts, image_mappings)
+    if coverage.get('historicalJobExclusions'):
+        result['baseMappingDigest'] = result['mappingDigest']
+        result['mappingDigest'] = replay_mapping_digest(result['mappingDigest'], coverage['historicalJobExclusions'])
     result.update(sourceCoverage=coverage, exportDigest=digest(export))
     return result
 
@@ -125,7 +175,7 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
                                     renderedManifestDigest='0'*64)
     except ValidationError:
         require(False, 'PREPARATION_TARGET_CONTEXT_INVALID')
-    coverage, resolved = _resolve_plain_export(export, context, workspace_artifacts, planned,
+    coverage, resolved, planned = _resolve_plain_export(export, context, workspace_artifacts, planned,
                                                read_bundle=read_bundle, confirmations=confirmations)
     if use_collected_image_references:
         resolved = bind_collected_image_references(resolved, workspace_artifacts)
@@ -162,6 +212,8 @@ def prepare_target_package(export, context, workspace_artifacts, planning_draft,
               'controllerManagedClaims':candidate['controllerManagedClaims'],
               'publicationRequestCount':len(publication['requests']),
               'blockers':blockers, 'targetReady':False, 'executionReady':False}
+    if 'baseMappingDigest' in candidate:
+        report['baseMappingDigest'] = candidate['baseMappingDigest']
     return {'package':package, 'report':report}
 
 

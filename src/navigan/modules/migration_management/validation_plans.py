@@ -192,6 +192,24 @@ def read_export_manifest(client, workspace, export_id, *, bucket, kms_key, owner
     return export, pin
 
 
+def pinned_reader(client, bucket, prefix, owner, kms_key, deadline):
+    """Share the read budget and pin verification for definitions and review receipts."""
+    consumed = 0
+    bundles = {}
+    def read_bundle(storage):
+        key = digest(storage)
+        if key in bundles:
+            return bundles[key]
+        nonlocal consumed
+        size = storage.get('sizeBytes')
+        if type(size) is not int or size <= 0 or consumed + size > 32_000_000 or time.monotonic() >= deadline:
+            raise PreparationError('SOURCE_PREPARATION_BUDGET_EXCEEDED')
+        consumed += size
+        bundles[key] = read_pinned_json(client, storage, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
+        return bundles[key]
+    return read_bundle
+
+
 def prepare_source_inputs(service, migration, context, export_id, *, client=None, target_preview=None, refresh_target=False):
     """Build a diagnostic snapshot from a server-owned, pinned export."""
     identifier = migration['migration_id']
@@ -222,19 +240,7 @@ def prepare_source_inputs(service, migration, context, export_id, *, client=None
                                        owner=owner, prefix=prefix)
     configuration = (source.get('delivery_configuration') or {}).get('deploymentDiscovery') or {}
     confirmations = configuration.get('confirmations') or []
-    consumed = 0
-    bundles = {}
-    def read_bundle(storage):
-        key = digest(storage)
-        if key in bundles:
-            return bundles[key]
-        nonlocal consumed
-        size = storage.get('sizeBytes')
-        if type(size) is not int or size <= 0 or consumed + size > 32_000_000 or time.monotonic() >= deadline:
-            raise PreparationError('SOURCE_PREPARATION_BUDGET_EXCEEDED')
-        consumed += size
-        bundles[key] = read_pinned_json(client, storage, bucket=bucket, prefix=prefix, owner=owner, kms_key=kms_key)
-        return bundles[key]
+    read_bundle = pinned_reader(client, bucket, prefix, owner, kms_key, deadline)
     try:
         coverage = inspect_plain_export(export, {**context, 'migrationId':identifier}, workspace.get('artifacts') or [],
                                         migration['planning_draft']['resources'], read_bundle=read_bundle,
@@ -242,6 +248,8 @@ def prepare_source_inputs(service, migration, context, export_id, *, client=None
     except PreparationError as error:
         if str(error) == 'SOURCE_PREPARATION_BUDGET_EXCEEDED':
             fail('VALIDATION_PREPARATION_BUDGET_EXCEEDED', 'This export exceeds the synchronous source inspection budget; background preparation is required.')
+        if str(error) == 'HISTORICAL_JOB_REVIEW_INVALID':
+            fail('VALIDATION_JOB_REVIEW_INVALID', 'Review the historical Job and its parent CronJob in Files & images.')
         if str(error) == 'EXPORT_INVENTORY_MISMATCH':
             fail('VALIDATION_EXPORT_INVENTORY_MISMATCH',
                  'The export belongs to a different source inventory revision. Select an export from the current workspace inventory.')
@@ -370,6 +378,24 @@ def audit(service, identifier, action, row):
     )
 
 
+def matching_draft(service, identifier, context, prepared):
+    """Called under the migration lock, after rechecking pins, mappings and registration."""
+    row = service.repo.db.execute(
+        f"SELECT {COLUMNS} FROM {TABLE} WHERE migration_id=%s AND status <> 'CANCELLED' "
+        "ORDER BY created_at DESC LIMIT 1 FOR UPDATE", [identifier],
+    ).fetchone()
+    if (not row or row['status'] != 'DRAFT' or row['created_by'] != service.principal.user_id
+            or row['context_digest'] != digest(context) or row['context'] != context
+            or bool(row['plan_digest']) != bool(prepared)):
+        return None
+    if prepared:
+        previous = row['prepared_plan'] or {}
+        if (_freshness(previous.get('createdAt'), previous.get('validUntil')) != 'CURRENT'
+                or previous.get('binding') != prepared.binding.model_dump(mode='json')):
+            return None
+    return row
+
+
 def create(service, identifier, body):
     migration = authorize(service, identifier, 'create', lock=True)
     if body['version'] != migration['version']:
@@ -402,6 +428,10 @@ def create(service, identifier, body):
             )
         except PreparationError as error:
             context['admissionPreparationBlocker'] = str(error)
+    if body.get('targetPreview') is not None:
+        existing = matching_draft(service, identifier, context, plan)
+        if existing:
+            return public(existing, service.access, registration)
     db = service.repo.db
     row = db.execute(
         f"INSERT INTO {TABLE} (plan_id,migration_id,target_platform,context,context_digest,created_by,"

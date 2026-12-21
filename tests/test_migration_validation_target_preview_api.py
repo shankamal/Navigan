@@ -158,6 +158,8 @@ def test_enabled_draft_seals_inputs_with_new_inventory_on_the_same_connector(mon
         monkeypatch.setenv('MIGRATION_TARGET_VALIDATOR_REGISTRY_ENABLED', 'true')
 
     def insert(sql, params):
+        if "ORDER BY created_at DESC LIMIT 1 FOR UPDATE" in sql:
+            return Mock(fetchone=lambda: None)
         if 'FROM migration_management.target_validator_registrations' in sql:
             return Mock(fetchone=lambda: None if registration_state == 'missing' else registered)
         if sql.startswith('INSERT INTO ' + vp.TABLE):

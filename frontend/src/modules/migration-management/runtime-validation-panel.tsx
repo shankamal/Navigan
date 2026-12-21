@@ -74,11 +74,33 @@ const targetPreviewSchema = z.discriminatedUnion("status", [
     }),
   }),
 ]);
+const reviewedRun = z.object({
+  job: z.object({ namespace: z.string(), name: z.string() }),
+  parent: z.object({ namespace: z.string(), name: z.string() }),
+});
+const draftMappings = z.object({
+  retainSourceNamespaces: z.literal(true),
+  images: z.array(
+    z.object({ sourceImage: z.string(), targetRepository: z.string() }),
+  ),
+  claimBindings: z
+    .array(
+      z.object({
+        namespace: z.string(),
+        statefulSet: z.string(),
+        template: z.string(),
+        sourceClaim: z.string(),
+        ordinal: z.number().int(),
+      }),
+    )
+    .default([]),
+});
 const sourceCoverageSchema = z.object({
   exportId: z.string(),
   status: z.literal("SOURCE_COVERAGE_SNAPSHOT"),
   targetPreview: targetPreviewSchema.optional(),
   coverage: z.object({
+    historicalJobExclusions: z.array(reviewedRun).optional(),
     selectedResources: z.number(),
     admissionShapeVerified: z.number(),
     targetPrerequisiteCount: z.number(),
@@ -245,6 +267,7 @@ const planSchema = z.object({
     preparationBlockers: z.array(z.string()),
     admissionPreparationBlocker: z.string().optional(),
     sourcePreparation: sourceCoverageSchema.optional(),
+    targetMappingSelection: draftMappings.nullish(),
   }),
 });
 const plansSchema = z.object({
@@ -262,6 +285,13 @@ const workspacesSchema = z.object({
 });
 
 const choicesSchema = z.object({
+  replaySummary: z
+    .object({
+      selected: z.number().int().nonnegative(),
+      excluded: z.number().int().nonnegative(),
+      eligible: z.number().int().nonnegative(),
+    })
+    .nullish(),
   exports: z.array(
     z.object({ exportId: z.string(), createdAt: z.string().nullable() }),
   ),
@@ -869,10 +899,16 @@ export function RuntimeValidationPanel({
     ? normalizeApiError(savedChoices.error)
     : null;
   const staleTarget = choicesError?.code === "VALIDATION_TARGET_STALE";
+  const manualFallback =
+    !!exportId.trim() &&
+    available === undefined &&
+    ["INVALID_RESPONSE", "VALIDATION_CHOICES_TIMEOUT"].includes(
+      choicesError?.code ?? "",
+    );
   useEffect(() => {
-    if (staleTarget) setStep(0);
+    if (staleTarget || (savedChoices.isError && !manualFallback)) setStep(0);
     else setRecoveryError("");
-  }, [staleTarget]);
+  }, [staleTarget, savedChoices.isError, manualFallback]);
   async function reassessAndRetry() {
     if (
       !onReassessTarget ||
@@ -908,12 +944,6 @@ export function RuntimeValidationPanel({
       setBusy(false);
     }
   }
-  const manualFallback =
-    !!exportId.trim() &&
-    available === undefined &&
-    ["INVALID_RESPONSE", "VALIDATION_CHOICES_TIMEOUT"].includes(
-      choicesError?.code ?? "",
-    );
   const guidedChoices =
     available?.selectedExportId === selectedExportId ? available : undefined;
   const resolvedImages = guidedChoices
@@ -939,12 +969,44 @@ export function RuntimeValidationPanel({
     new Set(resolvedImages.map((row) => row.sourceImage.trim())).size ===
       resolvedImages.length;
   const canCreatePreview =
+    (!savedChoices.isError || manualFallback) &&
     !!selectedExportId &&
     exportValid &&
     imagesValid &&
     claimsValid &&
     !savedChoices.isFetching &&
     storageReviewPending === 0;
+  const targetPreview = {
+    retainSourceNamespaces: true,
+    images: resolvedImages.map((r) => ({
+      sourceImage: r.sourceImage.trim(),
+      targetRepository: r.targetRepository.trim(),
+    })),
+    claimBindings: claimRows.map((r) => ({
+      namespace: r.namespace.trim(),
+      statefulSet: r.statefulSet.trim(),
+      template: r.template.trim(),
+      sourceClaim: r.sourceClaim.trim(),
+      ordinal: Number(r.ordinal),
+    })),
+  };
+  const savedInputs = currentPlan?.context.targetMappingSelection;
+  const sameDraft =
+    currentPlan?.status === "DRAFT" &&
+    savedInputs &&
+    currentPlan.context.workspaceId === workspace &&
+    currentPlan.context.sourcePreparation?.exportId === selectedExportId &&
+    JSON.stringify(savedInputs) === JSON.stringify(targetPreview);
+  const replay = guidedChoices?.replaySummary;
+  const recheckExclusions =
+    sameDraft &&
+    replay &&
+    replay.excluded > 0 &&
+    !currentPlan.context.sourcePreparation?.coverage.historicalJobExclusions &&
+    currentPlan.context.sourcePreparation?.coverage.resourceFindings.some(
+      (r) =>
+        r.kind === "Job" && r.blockers.includes("SELECTED_DEFINITION_MISSING"),
+    );
   async function createDraft(preview: boolean) {
     if (
       !enabled ||
@@ -970,24 +1032,7 @@ export function RuntimeValidationPanel({
               version,
               workspaceId: workspace,
               ...(selectedExportId ? { exportId: selectedExportId } : {}),
-              ...(preview
-                ? {
-                    targetPreview: {
-                      retainSourceNamespaces: true,
-                      images: resolvedImages.map((r) => ({
-                        sourceImage: r.sourceImage.trim(),
-                        targetRepository: r.targetRepository.trim(),
-                      })),
-                      claimBindings: claimRows.map((r) => ({
-                        namespace: r.namespace.trim(),
-                        statefulSet: r.statefulSet.trim(),
-                        template: r.template.trim(),
-                        sourceClaim: r.sourceClaim.trim(),
-                        ordinal: Number(r.ordinal),
-                      })),
-                    },
-                  }
-                : {}),
+              ...(preview ? { targetPreview } : {}),
             },
             { headers: writeHeaders({ key: crypto.randomUUID(), version }) },
           )
@@ -1768,6 +1813,13 @@ export function RuntimeValidationPanel({
         r.blockers.includes("SELECTED_DEFINITION_MISSING"),
       ) ?? [];
     const offlinePreview = plan.context.sourcePreparation?.targetPreview;
+    const representedClaims = new Set(
+      offlinePreview?.status === "OFFLINE_TARGET_PACKAGE_SNAPSHOT"
+        ? offlinePreview.report.controllerManagedClaims?.map(
+            (c) => c.namespace + "/" + c.name,
+          )
+        : [],
+    );
     const preparationBlockers = plan.context.preparationBlockers.filter(
       (item) =>
         !plan.planDigest || item === "RESOURCE_TREATMENT_REVIEW_REQUIRED",
@@ -1819,6 +1871,22 @@ export function RuntimeValidationPanel({
                       <dd>{workloadCount}</dd>
                     </div>
                   )}
+                  {coverage?.historicalJobExclusions?.length &&
+                  workloadCount !== undefined ? (
+                    <>
+                      <div>
+                        <dt>Historical Jobs excluded</dt>
+                        <dd>{coverage.historicalJobExclusions.length}</dd>
+                      </div>
+                      <div>
+                        <dt>Eligible for replay</dt>
+                        <dd>
+                          {workloadCount -
+                            coverage.historicalJobExclusions.length}
+                        </dd>
+                      </div>
+                    </>
+                  ) : null}
                   {claimCount !== undefined && (
                     <div>
                       <dt>Storage claims</dt>
@@ -1952,15 +2020,15 @@ export function RuntimeValidationPanel({
                         needs a separate manifest.
                       </p>
                     )}
-                    {canEdit && onFiles && (
+                    {canEdit && onScope && (
                       <button
                         type="button"
                         className={ui.link}
                         disabled={busy}
-                        onClick={onFiles}
+                        onClick={onScope}
                       >
-                        <FileCheck2 size={15} aria-hidden /> Review files &amp;
-                        images
+                        <FileCheck2 size={15} aria-hidden /> Review migration
+                        scope
                       </button>
                     )}
                   </div>
@@ -2111,7 +2179,11 @@ export function RuntimeValidationPanel({
                     ? "Submitted evidence"
                     : "Source preparation snapshot"}{" "}
                   · {coverage.admissionShapeVerified} /{" "}
-                  {coverage.selectedResources} definitions verified
+                  {coverage.selectedResources -
+                    (coverage.historicalJobExclusions?.length ?? 0) -
+                    representedClaims.size -
+                    coverage.targetPrerequisiteCount}{" "}
+                  definitions verified
                 </summary>
                 <p>
                   Export {report.exportId}. Source coverage at draft creation;
@@ -2122,6 +2194,12 @@ export function RuntimeValidationPanel({
                   {coverage.targetPrerequisiteCount} target prerequisites
                   require separate review.
                 </p>
+                {coverage.historicalJobExclusions?.map(({ job, parent }) => (
+                  <p key={job.namespace + "/" + job.name}>
+                    Excluded historical Job {job.namespace}/{job.name} ·
+                    Retained CronJob {parent.name}
+                  </p>
+                ))}
                 {report.targetPreview &&
                   (report.targetPreview.status ===
                   "OFFLINE_TARGET_PACKAGE_BLOCKED" ? (
@@ -2188,15 +2266,33 @@ export function RuntimeValidationPanel({
                     </section>
                   ))}
                 <ul>
-                  {Object.entries(coverage.blockers).map(([code, count]) => (
-                    <li key={code}>
-                      {code.replaceAll("_", " ").toLowerCase()} ({count})
-                    </li>
-                  ))}
+                  {Object.entries(coverage.blockers).map(([code, count]) => {
+                    const remaining =
+                      code === "SELECTED_DEFINITION_MISSING"
+                        ? count - representedClaims.size
+                        : count;
+                    return (
+                      remaining > 0 && (
+                        <li key={code}>
+                          {code.replaceAll("_", " ").toLowerCase()} ({remaining}
+                          )
+                        </li>
+                      )
+                    );
+                  })}
                 </ul>
                 <ul>
                   {coverage.resourceFindings
-                    .filter((r) => r.blockers.length > 0)
+                    .filter(
+                      (r) =>
+                        r.blockers.length > 0 &&
+                        !(
+                          r.kind === "PersistentVolumeClaim" &&
+                          r.blockers.length === 1 &&
+                          r.blockers[0] === "SELECTED_DEFINITION_MISSING" &&
+                          representedClaims.has(r.namespace + "/" + r.name)
+                        ),
+                    )
                     .map((r) => (
                       <li
                         key={`${r.apiVersion}/${r.kind}/${r.namespace ?? ""}/${r.name}`}
@@ -2218,8 +2314,70 @@ export function RuntimeValidationPanel({
 
   const runDetail =
     planDetail.data?.planId === currentRunPlanId ? planDetail.data : undefined;
-  const needsScopeReview =
-    currentPlan && incompleteScope(currentPlan) && Boolean(onScope);
+  function recoveryAction(plan: PlanDetail) {
+    if (plan.status !== "DRAFT") return;
+    const reason = decisionFor(plan, true).blocker ?? "";
+    const missing =
+      plan.context.sourcePreparation?.coverage.resourceFindings.filter((r) =>
+        r.blockers.includes("SELECTED_DEFINITION_MISSING"),
+      ) ?? [];
+    const selection = plan.context.targetMappingSelection;
+    const source = plan.context.sourcePreparation;
+    const legacyJobReview =
+      incompleteScope(plan) &&
+      !source?.coverage.historicalJobExclusions &&
+      missing.some((r) => r.kind === "Job") &&
+      missing.every(
+        (r) => r.kind === "Job" || r.kind === "PersistentVolumeClaim",
+      );
+    const needsFiles =
+      incompleteScope(plan) &&
+      missing.some((r) => r.kind !== "PersistentVolumeClaim");
+    if (needsFiles && !legacyJobReview && onFiles)
+      return { label: "Resolve missing definitions", run: onFiles };
+    if (/STORAGE_MAPPING|PVC_/.test(reason) && onStorage)
+      return { label: "Review storage mappings", run: onStorage };
+    const claims =
+      /^STATEFULSET_/.test(reason) ||
+      (incompleteScope(plan) &&
+        missing.some((r) => r.kind === "PersistentVolumeClaim"));
+    const images = /IMAGE_|^PUBLICATION_DESTINATION/.test(reason);
+    if (
+      (claims || images || legacyJobReview) &&
+      assessmentReady &&
+      selection &&
+      source &&
+      onView
+    )
+      return {
+        label: legacyJobReview
+          ? "Review saved package"
+          : claims
+            ? "Review claim bindings"
+            : "Review image mappings",
+        run: () => {
+          setWorkspace(plan.context.workspaceId);
+          setExportId(source.exportId);
+          clearMappings();
+          setImageOverrides(
+            Object.fromEntries(
+              selection.images.map((i) => [i.sourceImage, i.targetRepository]),
+            ),
+          );
+          setClaimRows(
+            selection.claimBindings.map((c) => ({
+              ...c,
+              ordinal: String(c.ordinal),
+            })),
+          );
+          setStep(legacyJobReview ? 3 : claims ? 2 : 1);
+          onView("package");
+        },
+      };
+    if (incompleteScope(plan) && onFiles)
+      return { label: "Resolve missing definitions", run: onFiles };
+  }
+  const recovery = currentPlan && recoveryAction(currentPlan);
   const needsPackage =
     !currentPlan ||
     decisionFor(currentPlan, true).blocker ||
@@ -2884,6 +3042,38 @@ export function RuntimeValidationPanel({
                         <Package size={18} aria-hidden /> Preview the deployment
                         package
                       </legend>
+                      {replay && (
+                        <RecordFields
+                          items={[
+                            ["Selected workloads", replay.selected],
+                            ["Historical Jobs excluded", replay.excluded],
+                            ["Eligible for replay", replay.eligible],
+                          ]}
+                        />
+                      )}
+                      {recheckExclusions ? (
+                        <p role="status">
+                          The saved draft lists historical Jobs as missing.
+                          Recheck the verified exclusions and mappings before
+                          requesting approval. The original draft stays in
+                          validation history.
+                        </p>
+                      ) : (
+                        sameDraft && (
+                          <p role="status">
+                            These mappings match the current draft. Open it to
+                            review the decision, or recheck the evidence if it
+                            has changed.
+                            <button
+                              type="button"
+                              disabled={!canCreatePreview}
+                              onClick={() => void createDraft(true)}
+                            >
+                              Recheck validation inputs
+                            </button>
+                          </p>
+                        )
+                      )}
                       <RecordFields
                         items={[
                           ["Export", selectedExportId],
@@ -3075,7 +3265,11 @@ export function RuntimeValidationPanel({
                       ][step]
                     }
                     onClick={() =>
-                      step === 3 ? void createDraft(true) : setStep(step + 1)
+                      step === 3
+                        ? sameDraft && !recheckExclusions && onView
+                          ? onView("plan")
+                          : void createDraft(true)
+                        : setStep(step + 1)
                     }
                   >
                     {
@@ -3085,7 +3279,11 @@ export function RuntimeValidationPanel({
                           ? "Review claim bindings"
                           : "Continue to storage and claims",
                         "Review deployment package",
-                        "Create validation draft",
+                        recheckExclusions
+                          ? "Recheck validation inputs"
+                          : sameDraft && onView
+                            ? "Open existing validation draft"
+                            : "Create validation draft",
                       ][step]
                     }{" "}
                     <ArrowRight size={16} aria-hidden />
@@ -3155,15 +3353,14 @@ export function RuntimeValidationPanel({
                 </button>
                 {currentPlan && planControls(currentPlan)}
                 {canEdit &&
-                  (needsScopeReview ? (
+                  (recovery ? (
                     <button
                       type="button"
                       className={flow.primary}
                       disabled={busy}
-                      onClick={onScope}
+                      onClick={recovery.run}
                     >
-                      Review migration scope{" "}
-                      <ArrowRight size={16} aria-hidden />
+                      {recovery.label} <ArrowRight size={16} aria-hidden />
                     </button>
                   ) : (
                     assessmentReady &&

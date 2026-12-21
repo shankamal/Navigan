@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 21 December 2026 — Reviewed historical Job replay candidate
+
+Review the historical Job replay and saved draft recovery changes on fix/reviewed-job-replay. Verify CI and the final diff before requesting separate merge and production approvals. Retain the original scope and historical drafts. Coordinate migration API, staging consumers and frontend deployment. Confirm worker readiness and rollback baselines before rollout. Leave disabled writers disabled.
+
+After release, verify Review saved package and Recheck validation inputs using a signed-in Cloud Engineer. Check the reviewed exclusions, exact claim bindings, image mappings and remaining prerequisites. Never infer exclusions from names or bypass independent approval.
+
 ## 19 December 2026 — Discover source inventory request fix prepared locally
 
 PR #81 passed CI and merged to main at `2dc784004f732e4b9c94922c1e870a9326d5cf41`. The operator reported `PROD_PR81_FRONTEND_VERIFIED_PENDING_AUTHENTICATED_ACCEPTANCE`. In the authenticated Cloud Engineer workflow, Payment Migration reached source verification with an expired connector credential. The operator restored the connector via the existing Systems Manager workflow. The UI then showed a verified heartbeat and opened Source & Discover. Do not repeat restoration for the discovery error.

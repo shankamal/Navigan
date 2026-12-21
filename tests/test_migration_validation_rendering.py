@@ -162,10 +162,10 @@ def test_candidate_integration_retains_source_blockers(monkeypatch):
     d=doc(); selected=[plan(d)]
     args=dict(read_bundle=lambda pin:None,namespace_mappings=[NS],storage_mappings=[],image_mappings=[IMG])
     context={'dataStrategy':'DATA_MIGRATION_HANDLED_SEPARATELY'}
-    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:({'blockers':{'SELECTED_DEFINITION_MISSING':1}},[d]))
+    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:({'blockers':{'SELECTED_DEFINITION_MISSING':1}},[d],a[3]))
     with pytest.raises(PreparationError,match='DEPLOYMENT_PACKAGE_INCOMPLETE'):
         vi.render_plain_export_candidate({},context,[collected(d)],selected,**args)
-    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:({'blockers':{'TARGET_SECRET_CONFIGURATION_REQUIRED':1}},[d]))
+    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:({'blockers':{'TARGET_SECRET_CONFIGURATION_REQUIRED':1}},[d],a[3]))
     result=vi.render_plain_export_candidate({},context,[collected(d)],selected,**args)
     assert result['targetReady'] is False and result['sourceCoverage']['blockers']
     with pytest.raises(PreparationError,match='COLLECTED_IMAGE_IDENTITY_AMBIGUOUS_OR_MISSING'):
@@ -237,7 +237,7 @@ def test_controller_claim_integration_only_allows_exact_missing_claims(monkeypat
     d,opts=stateful_case(); planned=opts.pop('planned')
     coverage={'blockers':{'SELECTED_DEFINITION_MISSING':1},'resourceFindings':[
         {**planned[1],'blockers':['SELECTED_DEFINITION_MISSING']}]}
-    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:(coverage,[d]))
+    monkeypatch.setattr(vi,'_resolve_plain_export',lambda *a,**kw:(coverage,[d],a[3]))
     args=dict(read_bundle=lambda pin:None,namespace_mappings=[NS],image_mappings=[IMG],**opts)
     result=vi.render_plain_export_candidate({}, {'dataStrategy':'DATA_MIGRATION_HANDLED_SEPARATELY'},[collected(d)],planned,**args)
     assert result['controllerManagedClaims'][0]['name']=='data-db-0' and result['targetReady'] is False
