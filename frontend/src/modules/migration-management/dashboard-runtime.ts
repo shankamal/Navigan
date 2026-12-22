@@ -160,23 +160,37 @@ export function runtimeEvidence(current: z.infer<typeof plan>, data: unknown) {
   };
 }
 
+const resumableStatuses = new Set(["DRAFT", "SUBMITTED", "APPROVED", "QUEUED"]);
+
 async function readRuntime(
   item: MigrationSummary,
   client: QueryClient,
   signal: AbortSignal,
+  canResume: boolean,
 ) {
   const base = `/migrations/${encodeURIComponent(item.migrationId)}/validation-plans`;
   const list = parseResponse(
     plans,
     (await apiClient.get(base, { signal })).data,
   );
-  if (list.migrationId !== item.migrationId) return null;
+  if (
+    list.migrationId !== item.migrationId ||
+    list.items.some((p) => p.migrationId !== item.migrationId)
+  )
+    return null;
   const matching = list.items.filter(
     (p) =>
       p.context.migrationVersion === item.version &&
       !["CANCELLED", "CANCELED"].includes(p.status),
   );
-  if (!matching.some((p) => p.status === "COMPLETED") || signal.aborted)
+  if (
+    signal.aborted ||
+    !matching.some(
+      (p) =>
+        p.status === "COMPLETED" ||
+        (canResume && resumableStatuses.has(p.status)),
+    )
+  )
     return null;
   // Reuse the detail read used by ClusterPath. Only the current target can qualify.
   const detail = await client.fetchQuery({
@@ -197,11 +211,19 @@ async function readRuntime(
   const current = matching.find(
     (p) => p.context.targetClusterId === detail.targetConfiguration.clusterId,
   );
-  if (
-    current?.status !== "COMPLETED" ||
-    current.migrationId !== item.migrationId
-  )
-    return null;
+  if (!current) return null;
+  if (current.status !== "COMPLETED") {
+    const draft = detail.planningDraft;
+    return canResume &&
+      ["ASSESSMENT_READY", "REJECTED"].includes(detail.status) &&
+      resumableStatuses.has(current.status) &&
+      draft?.schemaVersion === 1 &&
+      draft.workflow === "SOURCE_FIRST" &&
+      Array.isArray(draft.resources) &&
+      draft.resources.length
+      ? { resume: true as const }
+      : null;
+  }
   return runtimeEvidence(
     current,
     (
@@ -216,12 +238,15 @@ export function useDashboardRuntime(
   items: MigrationSummary[],
   actor: Identity | null,
   updatedAt: number,
+  sourceFirst: boolean,
 ) {
   const client = useQueryClient();
   const enabled =
     !!actor?.subject &&
     hasPermission(actor, "migration.view") &&
     runtimeConfig().migrationTargetPreparation === true;
+  const canResume =
+    enabled && sourceFirst && hasPermission(actor, "migration.edit");
   const candidates = enabled
     ? items.filter((m) =>
         [
@@ -242,6 +267,7 @@ export function useDashboardRuntime(
         "migration-dashboard-runtime",
         actor?.subject,
         actor?.authorizationRevision,
+        canResume,
         updatedAt,
         item.customerId,
         item.migrationId,
@@ -254,7 +280,7 @@ export function useDashboardRuntime(
       queryFn: ({ signal }: { signal: AbortSignal }) => {
         const i = index % lanes.length;
         const task = lanes[i].then(() =>
-          signal.aborted ? null : readRuntime(item, client, signal),
+          signal.aborted ? null : readRuntime(item, client, signal, canResume),
         );
         lanes[i] = task.then(
           () => undefined,
@@ -268,9 +294,12 @@ export function useDashboardRuntime(
     string,
     NonNullable<ReturnType<typeof runtimeEvidence>>
   >();
+  const resumable = new Set<string>();
   results.forEach((result, i) => {
-    if (result.isSuccess && result.data)
-      evidence.set(candidates[i].migrationId, result.data);
+    if (!result.isSuccess || !result.data) return;
+    const id = candidates[i].migrationId;
+    if ("resume" in result.data) resumable.add(id);
+    else evidence.set(id, result.data);
   });
-  return evidence;
+  return { evidence, resumable };
 }

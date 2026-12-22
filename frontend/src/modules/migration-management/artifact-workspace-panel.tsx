@@ -7,6 +7,7 @@ import {
   CollectionOverview,
   type ArtifactGroup,
 } from "./collection-overview";
+import { readPreparationChoices } from "./preparation-choices";
 import { MigrationActions } from "./migration-actions";
 import { SourceProviderMark } from "./source-provider-mark";
 import flow from "./migration-experience.module.css";
@@ -100,6 +101,7 @@ export function ArtifactWorkspacePanel({
   fixedScope = false,
   stage,
   onExportCreated,
+  onReuseWorkspace,
 }: {
   migrationId: string;
   version: number;
@@ -113,6 +115,7 @@ export function ArtifactWorkspacePanel({
   navigation?: { back: ReactNode; next: ReactNode };
   fixedScope?: boolean;
   stage?: "collect" | "review";
+  onReuseWorkspace?: (workspaceId: string) => void;
   onExportCreated?: (workspaceId: string, exportId: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -535,11 +538,11 @@ export function ArtifactWorkspacePanel({
       </>
     );
   }
-  function exportButton(w: Workspace) {
+  function exportButton(w: Workspace, secondary = false) {
     const { attention, available, required } = workspaceCounts(w);
     return (
       <button
-        className={flow.primary}
+        className={secondary ? undefined : flow.primary}
         type="button"
         disabled={
           busy ||
@@ -564,6 +567,8 @@ export function ArtifactWorkspacePanel({
         )}
         {exports[w.workspaceId]?.pending ? (
           "Verifying files and creating export…"
+        ) : secondary ? (
+          "Create new export"
         ) : collectionPage ? (
           <>
             Create export <ArrowRight size={15} aria-hidden />
@@ -695,7 +700,57 @@ export function ArtifactWorkspacePanel({
   const exported = !!(
     activeWorkspace && exports[activeWorkspace.workspaceId]?.result
   );
-  const prioritizeExport = overview && canExport && canEdit && !exported;
+  const checkWorkspace =
+    collectionPage &&
+    active &&
+    canEdit &&
+    canExport &&
+    loaded &&
+    !exported &&
+    onReuseWorkspace
+      ? activeWorkspace
+      : undefined;
+  const [lookup, setLookup] = useState<{
+    workspace: Workspace;
+    status: "available" | "empty" | "unknown";
+  }>();
+  useEffect(() => {
+    setLookup(undefined);
+    if (!checkWorkspace) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    readPreparationChoices(
+      migrationId,
+      checkWorkspace.workspaceId,
+      undefined,
+      signal,
+    )
+      .then(({ selectedExportId }) => {
+        if (!signal.aborted)
+          setLookup({
+            workspace: checkWorkspace,
+            status: selectedExportId ? "available" : "empty",
+          });
+      })
+      .catch(() => {
+        if (!signal.aborted)
+          setLookup({ workspace: checkWorkspace, status: "unknown" });
+      });
+    return () => controller.abort();
+  }, [migrationId, version, checkWorkspace]);
+  const exportStatus = checkWorkspace
+    ? lookup?.workspace === checkWorkspace
+      ? lookup.status
+      : "checking"
+    : undefined;
+  const reuse = exportStatus === "available";
+  const secondaryExport = exported || reuse || exportStatus === "unknown";
+  const prioritizeExport =
+    overview &&
+    canExport &&
+    canEdit &&
+    !secondaryExport &&
+    exportStatus !== "checking";
 
   function inspect(group: ArtifactGroup, saved = false) {
     if (!activeWorkspace) return;
@@ -901,6 +956,11 @@ export function ArtifactWorkspacePanel({
             )}
 
             {activeWorkspace && !canExport && exportButton(activeWorkspace)}
+            {activeWorkspace &&
+              canEdit &&
+              canExport &&
+              secondaryExport &&
+              exportButton(activeWorkspace, true)}
           </div>
         </details>
       </div>
@@ -942,7 +1002,11 @@ export function ArtifactWorkspacePanel({
         tabIndex={collectionPage ? -1 : undefined}
       >
         {collectionPage && active && (
-          <CollectionHeading ready={canExport} exported={exported} />
+          <CollectionHeading
+            ready={canExport}
+            exported={exported}
+            lookup={exportStatus}
+          />
         )}
         {collectionPage && detailsOpen && (
           <button
@@ -1852,13 +1916,19 @@ export function ArtifactWorkspacePanel({
             status={
               error
                 ? `Action failed: ${error}`
-                : indexFeedback
-                  ? "Workspace updated · Review the saved and remaining counts."
-                  : prioritizeExport
-                    ? "Continue to target once the export is saved."
-                    : activeWorkspace
-                      ? `${activeWorkspace.artifacts.filter((a) => ["COLLECTED", "EXCLUDED_FROM_REPLAY"].includes(a.status)).length} of ${activeWorkspace.artifacts.length} resolved · Target validation follows`
-                      : "Prepare a workspace to collect artifacts"
+                : exportStatus === "checking"
+                  ? "Checking for eligible exports…"
+                  : exportStatus === "unknown"
+                    ? "Could not verify saved exports. Review target compatibility before creating another export."
+                    : reuse
+                      ? "An eligible export is available. Create a new one in Workspace options only if the inputs changed."
+                      : indexFeedback
+                        ? "Workspace updated · Review the saved and remaining counts."
+                        : prioritizeExport
+                          ? "Continue to target once the export is saved."
+                          : activeWorkspace
+                            ? `${activeWorkspace.artifacts.filter((a) => ["COLLECTED", "EXCLUDED_FROM_REPLAY"].includes(a.status)).length} of ${activeWorkspace.artifacts.length} resolved · Target validation follows`
+                            : "Prepare a workspace to collect artifacts"
             }
           >
             {overview &&
@@ -1889,10 +1959,25 @@ export function ArtifactWorkspacePanel({
                 Create workspace
               </button>
             )}
-            {activeWorkspace && canExport && exportButton(activeWorkspace)}
+            {activeWorkspace &&
+              canExport &&
+              !secondaryExport &&
+              exportStatus !== "checking" &&
+              exportButton(activeWorkspace)}
             {activeWorkspace && downloadExport(activeWorkspace)}
-
-            {!prioritizeExport && navigation?.next}
+            {reuse && activeWorkspace && onReuseWorkspace ? (
+              <button
+                type="button"
+                className={flow.primary}
+                disabled={busy}
+                onClick={() => onReuseWorkspace(activeWorkspace.workspaceId)}
+              >
+                Continue with existing export{" "}
+                <ArrowRight size={16} aria-hidden />
+              </button>
+            ) : (
+              !prioritizeExport && navigation?.next
+            )}
           </MigrationActions>
         )}
       </div>

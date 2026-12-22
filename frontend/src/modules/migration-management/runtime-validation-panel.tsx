@@ -35,10 +35,11 @@ import {
   RecordFields,
 } from "./migration-evidence";
 import ui from "./migration-evidence.module.css";
-import { useState, useRef, useEffect, type ReactNode } from "react";
+import { useState, useRef, useEffect, useId, type ReactNode } from "react";
 import { Facts, type MigrationView } from "./migration-views";
 import { MigrationActions } from "./migration-actions";
 import nav from "./migration-navigation.module.css";
+import { readPreparationChoices } from "./preparation-choices";
 import { runtimeConfig } from "@/shared/config/runtime-config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -308,37 +309,6 @@ const workspacesSchema = z.object({
       workspaceId: z.string(),
       stale: z.boolean(),
       namespaces: z.array(z.string()),
-    }),
-  ),
-});
-
-const choicesSchema = z.object({
-  replaySummary: z
-    .object({
-      selected: z.number().int().nonnegative(),
-      excluded: z.number().int().nonnegative(),
-      eligible: z.number().int().nonnegative(),
-    })
-    .nullish(),
-  exports: z.array(
-    z.object({ exportId: z.string(), createdAt: z.string().nullable() }),
-  ),
-  selectedExportId: z.string().nullable(),
-  repositories: z.array(z.string()),
-  images: z.array(
-    z.object({
-      sourceImage: z.string(),
-      suggestedRepository: z.string().nullable(),
-    }),
-  ),
-  claimCandidates: z.array(
-    z.object({
-      namespace: z.string(),
-      statefulSet: z.string(),
-      template: z.string(),
-      sourceClaim: z.string(),
-      ordinal: z.number(),
-      requestedStorage: z.string(),
     }),
   ),
 });
@@ -760,6 +730,7 @@ export function RuntimeValidationPanel({
     sessionExport?.workspaceId ?? "",
   );
   const validatorDetails = useRef<HTMLDetailsElement>(null);
+  const savedPackageHelp = useId();
   const [reviewedPlanId, setReviewedPlanId] = useState("");
   const [exportId, setExportId] = useState(sessionExport?.exportId ?? "");
   const [step, setStep] = useState(0);
@@ -912,12 +883,18 @@ export function RuntimeValidationPanel({
       ),
   });
   const choices = workspaces.data?.workspaces.filter((w) => !w.stale) ?? [];
+  const savedDraft =
+    plans.isSuccess && currentPlan?.status === "DRAFT"
+      ? currentPlan
+      : undefined;
+  const savedWorkspace = choices.find(
+    (w) => w.workspaceId === savedDraft?.context.workspaceId,
+  );
   const workspace = workspaceSelection
     ? (choices.find((item) => item.workspaceId === workspaceSelection)
         ?.workspaceId ?? "")
-    : choices.length === 1
-      ? choices[0].workspaceId
-      : "";
+    : (savedWorkspace?.workspaceId ??
+      (choices.length === 1 ? choices[0].workspaceId : ""));
   const unavailableWorkspace =
     workspaces.isSuccess && !!workspaceSelection && !workspace;
   const savedChoices = useQuery({
@@ -932,21 +909,31 @@ export function RuntimeValidationPanel({
       exportValid,
     staleTime: 0,
     retry: false,
-    queryFn: async () =>
-      parseResponse(
-        choicesSchema,
-        (
-          await apiClient.get(base + "/validation-plans", {
-            params: {
-              workspaceId: workspace,
-              exportId: exportId.trim() || undefined,
-            },
-          })
-        ).data,
-      ),
+    queryFn: () =>
+      readPreparationChoices(migrationId, workspace, exportId.trim()),
   });
   // A failed refresh can leave a previously successful result in the cache.
   const available = savedChoices.isSuccess ? savedChoices.data : undefined;
+  // Prefer the saved draft over a newer suggestion only on first entry.
+  // Refetch that exact export before exposing its images or claim candidates.
+  const savedExport =
+    savedDraft?.context.workspaceId === workspace
+      ? savedDraft.context.sourcePreparation?.exportId
+      : undefined;
+  const preferSaved =
+    showPackage &&
+    step === 0 &&
+    !mappingExport &&
+    !exportId &&
+    !savedChoices.isFetching &&
+    !plans.isFetching &&
+    !workspaces.isFetching &&
+    savedExport &&
+    available?.selectedExportId !== savedExport &&
+    available?.exports.some((item) => item.exportId === savedExport);
+  useEffect(() => {
+    if (preferSaved && savedExport) setExportId(savedExport);
+  }, [preferSaved, savedExport]);
   const selectedExportId = exportId.trim() || available?.selectedExportId || "";
   // The default export is the newest eligible one and can change on a refetch.
   // Never carry mappings over to a replacement workspace or export.
@@ -1065,7 +1052,13 @@ export function RuntimeValidationPanel({
     claimReview.pending.length > 0 && standaloneReview !== standaloneKey;
   const needsClaimReview = pendingReview || claimReview.conflicts.size > 0;
   const packageReady =
-    plans.isSuccess && workspaces.isSuccess && !!workspace && !exportChanged;
+    plans.isSuccess &&
+    workspaces.isSuccess &&
+    !!workspace &&
+    !exportChanged &&
+    !preferSaved &&
+    !plans.isFetching &&
+    !workspaces.isFetching;
   const canCreatePreview =
     packageReady &&
     (!savedChoices.isError || manualFallback) &&
@@ -1118,12 +1111,7 @@ export function RuntimeValidationPanel({
   const recheckExpired =
     sameDraft &&
     packageDraft.admissionReadiness?.blocker === "VALIDATION_PLAN_EXPIRED";
-  const openSaved =
-    sameDraft &&
-    !recheckExclusions &&
-    !recheckValidator &&
-    !recheckExpired &&
-    onView;
+  const openSaved = sameDraft && onView;
   const returnToClaims =
     needsClaimReview || (unboundMissing.length > 0 && !openSaved);
   async function createDraft(preview: boolean) {
@@ -2105,34 +2093,11 @@ export function RuntimeValidationPanel({
                         without changing the plan.
                       </p>
                     ) : (
-                      <>
-                        <p>
-                          This result was recorded when this draft was created.
-                          Refreshing admission status cannot renew the worker or
-                          update the saved result.
-                        </p>
-                        {canEdit &&
-                          plan.status === "DRAFT" &&
-                          assessmentReady &&
-                          onView &&
-                          plan.context.targetMappingSelection &&
-                          plan.context.sourcePreparation && (
-                            <>
-                              <p>
-                                After the operator confirms recovery, review the
-                                saved mappings and recheck validation inputs.
-                                This may create a new draft.
-                              </p>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => reviewSavedPackage(plan, 3)}
-                              >
-                                Review saved package
-                              </button>
-                            </>
-                          )}
-                      </>
+                      <p>
+                        This result was recorded when this draft was created.
+                        Refreshing admission status cannot renew the worker or
+                        update the saved result.
+                      </p>
                     )}
                   </details>
                 )}
@@ -2671,6 +2636,18 @@ export function RuntimeValidationPanel({
   const liveValidator = validatorBlocker(
     currentPlan?.admissionReadiness?.blocker,
   );
+  const savedValidatorDraft =
+    view === "plan" &&
+    canEdit &&
+    assessmentReady &&
+    onView &&
+    currentPlan?.status === "DRAFT" &&
+    validatorBlocker(blocker) &&
+    !currentPlan.admissionReadiness?.blocker &&
+    currentPlan.context.targetMappingSelection &&
+    currentPlan.context.sourcePreparation
+      ? currentPlan
+      : undefined;
   const needsPackage =
     !currentPlan ||
     (blocker
@@ -2877,6 +2854,33 @@ export function RuntimeValidationPanel({
                 : ui.stack
             }
           >
+            {savedValidatorDraft && (
+              <aside
+                className={`${ui.card} ${ui.savedPackage}`}
+                aria-label="Saved deployment package"
+              >
+                <h3>
+                  <Package size={18} aria-hidden /> Saved deployment package
+                </h3>
+                <p id={savedPackageHelp}>
+                  Review the export, image mappings and claim bindings now
+                  without changing this draft.
+                </p>
+                <button
+                  type="button"
+                  className={styles.secondary}
+                  disabled={busy}
+                  aria-describedby={savedPackageHelp}
+                  onClick={() => reviewSavedPackage(savedValidatorDraft, 3)}
+                >
+                  Review saved package <ArrowRight size={16} aria-hidden />
+                </button>
+                <small>
+                  Recheck only after the platform operator confirms the
+                  validator is ready. Rechecking can create a new draft.
+                </small>
+              </aside>
+            )}
             <div className={ui.stack}>
               {(showPlan || showRun) &&
                 (currentPlan ? (
@@ -2936,7 +2940,12 @@ export function RuntimeValidationPanel({
               )}
             </div>
             {view && view !== "package" && view !== "target" && (
-              <aside className={ui.stack}>
+              <aside
+                className={ui.stack}
+                aria-label={
+                  view === "history" ? "Latest plan" : "Execution record"
+                }
+              >
                 <section className={ui.card}>
                   <h3>
                     <ClipboardList size={18} aria-hidden />{" "}
@@ -3152,6 +3161,16 @@ export function RuntimeValidationPanel({
                               ))}
                             </select>
                           </label>
+                          {savedDraft &&
+                            available &&
+                            !savedChoices.isFetching &&
+                            !preferSaved && (
+                              <p role="status">
+                                {packageDraft
+                                  ? "This export matches the saved draft. Continue to review its mappings."
+                                  : "This selection differs from the saved draft. Its mappings will not carry over."}
+                              </p>
+                            )}
                           {available?.exports.length === 0 && (
                             <p>
                               Create an export from the completed workspace or
@@ -3419,8 +3438,10 @@ export function RuntimeValidationPanel({
                         </p>
                       ) : recheckValidator ? (
                         <p role="status">
-                          Recheck only after the target validator recovers. The
-                          saved draft stays in validation history.
+                          This draft recorded a validator issue. Recheck only
+                          after the platform operator confirms the validator is
+                          ready. Rechecking can create a new draft. The saved
+                          draft stays in validation history.
                         </p>
                       ) : recheckExclusions ? (
                         <p role="status">
@@ -3601,6 +3622,18 @@ export function RuntimeValidationPanel({
                                   : undefined
                 }
               >
+                {onView &&
+                  savedDraft &&
+                  (step === 0 ||
+                    (step === 3 && (!packageDraft || returnToClaims))) && (
+                    <button
+                      type="button"
+                      disabled={busy || plans.isFetching}
+                      onClick={() => onView("plan")}
+                    >
+                      Open existing validation draft
+                    </button>
+                  )}
                 {step === 3 && openSaved && !returnToClaims && !staleTarget && (
                   <button
                     type="button"
@@ -3665,13 +3698,9 @@ export function RuntimeValidationPanel({
                           ? "Review claim bindings"
                           : revisedDraft
                             ? "Create revised validation draft"
-                            : recheckExclusions ||
-                                recheckValidator ||
-                                recheckExpired
-                              ? "Recheck validation inputs"
-                              : openSaved
-                                ? "Open existing validation draft"
-                                : "Create validation draft",
+                            : openSaved
+                              ? "Open existing validation draft"
+                              : "Create validation draft",
                       ][step]
                     }{" "}
                     <ArrowRight size={16} aria-hidden />

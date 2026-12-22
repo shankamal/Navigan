@@ -37,7 +37,7 @@ const api = vi.hoisted(() => ({
   canApprove: false,
 }));
 vi.mock("@/shared/auth/auth-provider", () => ({
-  useAuth: () => ({ identity: {} }),
+  useAuth: () => ({ identity: { subject: "engineer" } }),
 }));
 vi.mock("@/shared/auth/permissions", () => ({
   hasPermission: (_identity: unknown, privilege: string) =>
@@ -105,6 +105,7 @@ function open(
   sourceInventory = inventory,
   savedMigration = migration,
   enterScope = false,
+  resume = false,
 ) {
   return render(
     <QueryClientProvider
@@ -115,6 +116,7 @@ function open(
       <main tabIndex={-1}>
         <SourceMigrationWorkspace
           enterScope={enterScope}
+          resume={resume}
           migration={savedMigration as never}
           assessment={assessment as never}
           inventory={sourceInventory as never}
@@ -1156,3 +1158,170 @@ it("reassesses a saved target only on request and recovers the source export wit
     settings.mockRestore();
   }
 });
+
+it.each([
+  "resume",
+  "foreign source",
+  "reuse",
+  "empty",
+  "stale",
+  "malformed",
+  "loading",
+] as const)(
+  "restores a saved assessment safely during %s without submitting or exporting",
+  async (mode) => {
+    const settings = vi
+      .spyOn(runtime, "runtimeConfig")
+      .mockReturnValue({ migrationTargetPreparation: true } as ReturnType<
+        typeof runtime.runtimeConfig
+      >);
+    const workspaceId = "AWS-" + "f".repeat(32);
+    const exportId = "EXP-" + "1".repeat(32);
+    const target = { clusterId: "cluster-south", clusterName: "south" };
+    const saved = {
+      ...migration,
+      targetConfiguration: target,
+      planningDraft: {
+        schemaVersion: 1,
+        workflow: "SOURCE_FIRST",
+        assessmentVersion: 1,
+        inventoryDigest: inventory.inventoryDigest,
+        selectedNamespaces: ["payments"],
+        resources: [{ ...workload("payment-worker"), treatment: "MIGRATE" }],
+      },
+    };
+    api.compatibility.mockResolvedValue({
+      migrationId: migration.migrationId,
+      targetClusterId: target.clusterId,
+      assessmentVersion: 1,
+      coverageComplete: false,
+      decision: { path: "PENDING_EVIDENCE" },
+      resourceEvaluations: [],
+    });
+    const post = vi
+      .spyOn(apiClient, "post")
+      .mockRejectedValue(new Error("No writes"));
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockImplementation(async (path, config) => {
+        if (path.endsWith("/artifact-workspaces"))
+          return {
+            data: {
+              workspaces: [
+                {
+                  workspaceId,
+                  stale: false,
+                  namespaces: ["payments"],
+                  artifacts: [
+                    {
+                      artifactId: "a",
+                      kind: "REPOSITORY_DEFINITION",
+                      status: "COLLECTED",
+                      source: { filePath: "worker.yaml" },
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        if (config?.params) {
+          if (mode === "stale")
+            throw new ApiError("Stale", 409, "VALIDATION_TARGET_STALE");
+          if (mode === "malformed") return { data: {} };
+          if (mode === "loading") return new Promise<never>(() => {});
+          return {
+            data: {
+              exports: mode === "empty" ? [] : [{ exportId, createdAt: null }],
+              selectedExportId: mode === "empty" ? null : exportId,
+              images: [],
+              repositories: [],
+              claimCandidates: [],
+            },
+          };
+        }
+        return {
+          data: {
+            migrationId: migration.migrationId,
+            items: [
+              {
+                migrationId: migration.migrationId,
+                planId: "VAL-active",
+                version: 1,
+                status: "DRAFT",
+                executionReady: false,
+                context: {
+                  migrationVersion: migration.version,
+                  targetClusterId: target.clusterId,
+                  workspaceId,
+                  preparationBlockers: [],
+                },
+              },
+            ],
+          },
+        };
+      });
+    try {
+      const resume = mode === "resume" || mode === "foreign source";
+      api.source.mockResolvedValue({
+        sourceClusterId: "SRC-fixture",
+        customerId: mode === "foreign source" ? "other" : migration.customerId,
+      });
+      open(inventory, saved, !resume, resume);
+      const button = (name: string) => screen.findByRole("button", { name });
+      if (mode === "foreign source") {
+        expect(await screen.findByText(/could not be verified/)).toBeVisible();
+        expect(get).not.toHaveBeenCalled();
+      } else if (resume) {
+        expect(await screen.findByText("VAL-active")).toBeVisible();
+        expect(screen.queryByText("Create export")).toBeNull();
+        expect(get.mock.calls.some(([, config]) => config?.params)).toBe(false);
+      } else {
+        fireEvent.click(await button("Files & images"));
+        if (mode === "empty")
+          expect(await button("Create export")).toBeEnabled();
+        else if (mode === "reuse") {
+          const reuse = await button("Continue with existing export");
+          expect(screen.queryByText("Create export")).toBeNull();
+          expect(
+            screen.getByText("Create new export").closest("details")?.open,
+          ).toBe(false);
+          expect(get).toHaveBeenCalledWith(
+            "/migrations/MIG-fixture/validation-plans",
+            expect.objectContaining({
+              params: { workspaceId, exportId: undefined },
+            }),
+          );
+          fireEvent.click(reuse);
+          fireEvent.click(await button("Continue to source export"));
+          await waitFor(() =>
+            expect(screen.getByLabelText("Eligible source export")).toHaveValue(
+              exportId,
+            ),
+          );
+          fireEvent.click(await button("Open existing validation draft"));
+          expect(await screen.findByText("VAL-active")).toBeVisible();
+        } else {
+          expect(
+            await screen.findByText(
+              mode === "loading"
+                ? /Checking for eligible exports/
+                : /Could not verify saved exports/,
+            ),
+          ).toBeVisible();
+          expect(screen.queryByText("Create export")).toBeNull();
+          expect(
+            screen.queryByText("Continue with existing export"),
+          ).toBeNull();
+          expect(await button("Continue to destination")).toBeEnabled();
+        }
+      }
+      expect(api.update).not.toHaveBeenCalled();
+      expect(api.analyzeTarget).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      post.mockRestore();
+      settings.mockRestore();
+    }
+  },
+);

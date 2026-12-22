@@ -48,14 +48,14 @@ const rows = [
   executionMode: "ASSESSMENT_ONLY",
   updatedAt: "2026-12-19T09:00:00Z",
 }));
-const openDashboard = () =>
+const openDashboard = (sourceFirst = true) =>
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } })
       }
     >
-      <MigrationManagementPage />
+      <MigrationManagementPage sourceFirst={sourceFirst} />
     </QueryClientProvider>,
   );
 const table = () => within(screen.getByRole("table"));
@@ -659,3 +659,129 @@ it("keeps a new assessment separate from a verified migration on the same cluste
   expect(prior.getByText("Runtime verified")).toBeVisible();
   expect(api.action).not.toHaveBeenCalled();
 });
+
+it("resumes only the engineer's matching in-progress assessment on list and board, keeping the report and verification accessible", async () => {
+  const items = [
+    "current",
+    "other",
+    "foreign",
+    "old",
+    "cancelled",
+    "done",
+    "wrong-customer",
+    "wrong-version",
+    "wrong-target",
+    "no-scope",
+  ].map((name) => ({ ...rows[1], name, migrationId: "MIG-" + name }));
+  const reads = withEvidence();
+  api.list.mockResolvedValue({ items });
+  api.get.mockImplementation(async (id: string) => ({
+    ...items.find((i) => i.migrationId === id),
+    ...(id === "MIG-wrong-customer" ? { customerId: "different" } : {}),
+    ...(id === "MIG-wrong-version" ? { version: 2 } : {}),
+    targetConfiguration: { clusterId: "east", clusterName: "same-target" },
+    planningDraft:
+      id === "MIG-no-scope"
+        ? {}
+        : {
+            schemaVersion: 1,
+            workflow: "SOURCE_FIRST",
+            resources: [{ kind: "Deployment", name: "test" }],
+          },
+  }));
+  reads.mockImplementation(async (url) => {
+    const id = url.split("/")[2];
+    const p = verifiedPlan(id);
+    const draft = {
+      ...p,
+      migrationId: id === "MIG-foreign" ? "foreign" : id,
+      status: id === "MIG-cancelled" ? "CANCELLED" : "DRAFT",
+      context: {
+        ...p.context,
+        migrationVersion: id === "MIG-old" ? 2 : 1,
+        targetClusterId: id === "MIG-wrong-target" ? "west" : "east",
+      },
+    };
+    return {
+      data: url.endsWith("/validation-plans")
+        ? {
+            migrationId: id,
+            items: id === "MIG-other" ? [] : [id === "MIG-done" ? p : draft],
+          }
+        : p,
+    };
+  });
+  openDashboard();
+  const link = await screen.findByRole("link", { name: "Resume migration" });
+  expect(link).toHaveAttribute(
+    "href",
+    "/migrations/MIG-current/plan?step=resume",
+  );
+  const row = within(link.closest("tr")!);
+  fireEvent.click(row.getByLabelText("Actions for current"));
+  expect(row.getByText("View feasibility report")).toHaveAttribute(
+    "href",
+    "/migrations/MIG-current#assessment-report-title",
+  );
+  click("Board");
+  await screen.findByText("View verification");
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(items.length + 1));
+  expect(screen.getAllByText("Resume migration")).toHaveLength(1);
+  expect(screen.getByText("Resume migration")).toHaveAttribute(
+    "href",
+    "/migrations/MIG-current/plan?step=resume",
+  );
+  expect(api.action).not.toHaveBeenCalled();
+});
+
+it.each(["read-only", "legacy"])(
+  "keeps report navigation for a %s dashboard with saved plans",
+  async (mode) => {
+    const reads = withEvidence();
+    const current = rows[1];
+    const completed = {
+      ...current,
+      migrationId: "MIG-completed",
+      name: "Prior assessment",
+    };
+    api.list.mockResolvedValue({ items: [current, completed] });
+    api.get.mockImplementation(async (id: string) => ({
+      ...(id === current.migrationId ? current : completed),
+      targetConfiguration: { clusterId: "east" },
+      planningDraft: {
+        schemaVersion: 1,
+        workflow: "SOURCE_FIRST",
+        resources: [{ kind: "Deployment" }],
+      },
+    }));
+    if (mode === "read-only")
+      Object.assign(api.identity, { privileges: ["migration.view"] });
+    try {
+      reads.mockImplementation(async (url) => {
+        const migrationId = url.split("/")[2];
+        const p = verifiedPlan(migrationId);
+        return {
+          data: url.endsWith("/validation-plans")
+            ? {
+                migrationId,
+                items: [
+                  migrationId === completed.migrationId
+                    ? p
+                    : { ...p, status: "DRAFT" },
+                ],
+              }
+            : p,
+        };
+      });
+      openDashboard(mode !== "legacy");
+      await screen.findByText("View verification");
+      expect(table().queryByText("Resume migration")).toBeNull();
+      expect(table().getByText("View report")).toHaveAttribute(
+        "href",
+        "/migrations/MIG-1#assessment-report-title",
+      );
+    } finally {
+      Reflect.deleteProperty(api.identity, "privileges");
+    }
+  },
+);
