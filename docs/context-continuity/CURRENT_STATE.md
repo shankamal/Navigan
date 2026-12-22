@@ -1,5 +1,15 @@
 # Navigan current state
 
+## 22 December 2026 — Migration UI and saved package review
+
+GitHub main at 6c1fb06a16e776d4dff999d8d5bacedb7c9f9750 includes #91 (0a190ef), #92 (a185be9), #93 (8bce544) and #94 (6c1fb06). This supersedes the pending merge status below. The frontend tree was unchanged across #92 and #93. The UI scope covers the claim review and navigation fixes in #91 and the grouped Preview footer in #94. Automated worker renewal and cluster onboarding remain separate operational work.
+
+User-supplied WSL results record successful admission recovery, preparation of frontend revision 115 from revision 113, a verified manual Aurora backup and committed migrations 042 and 043 with scoped grants. Phase 3 reported an incomplete read-only inventory, PR90 API and frontend 113, writer disabled and fresh admission and preflight heartbeats at check time. Registration matching, new component access, database routing and alerts for automation remain unresolved. No current PROD state or readiness was independently verified in this session. Preserve the existing backup and deployment records. Do not repeat the database changes.
+
+Local branch `fix/migration-saved-review-flow`, code commit `559263785eb3eb090de69d8706932c53934b8f2d`, changes `frontend/src/modules/migration-management/runtime-validation-panel.tsx` and `frontend/tests/{migration-dashboard,migration-target-v2}.test.tsx`. The panel checks response identity, resumes saved mappings for the current draft and export, retains edits on Back, and compares complete mappings independently of row order. Workspace or suggested export changes return the engineer to export review. No API, permission, database, infrastructure or workload changes.
+
+Six regression cases include two assessments sharing a cluster path. Five reproduced failures on the baseline. Local checks passed for 775 tests in 81 frontend suites, type checking, formatting, the production build (29 static pages) and Git whitespace. An isolated Chromium check with synthetic responses at 390, 768 and 1600 px exercised source export through Preview and opening the existing draft with no writes. The normal browser executable was unavailable, so the harness used a temporary standalone Chromium outside the repository. Hosted CI and authenticated acceptance are pending.
+
 ## 21 December 2026 — Reconcile the stacked onboarding branch
 
 PR #93 at d5ccd96bf224cc7cacbcfa72dbae55bb3f67dbfc originally targeted 9fe04470529dd4009f87ad8f81481064582afd59. The original five checks passed, including the release planner classification for Dockerfile.onboarding. This sync preserves the reviewed onboarding delta and both histories against #92 at 520ab2a28f54a2e00fba8323a45539a2350ac930. PR #91 passed on main. Verify the combined changes before merging each remaining PR in order. Approved preparation excludes deployment, database writes, cluster access changes and service activation. Production readiness and GuardDuty acceptance remain to be verified.
