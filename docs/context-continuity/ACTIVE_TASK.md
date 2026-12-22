@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 22 December 2026 — Finish migration UI acceptance without replay
+
+Local changes on `fix/migration-saved-review-flow` follow main through #94. See CURRENT_STATE.md for the code checkpoint, release history and test evidence. Publication requires approval. Then publish the review branch, open a PR against main and check hosted CI. Obtain independent approvals for merge and deployment. After merge prepare a new frontend-only candidate with a fresh baseline and rollback checks. The existing 113 to 115 plan predates these fixes. Hold #92 and #93 activation separately.
+
+Use **Payment Migration** for read-only acceptance of assessment, saved scope, compatibility, storage, source export, image mappings, claim bindings, preview and opening an existing draft. Verify labels and evidence for both roles. Stop before writing, rechecking, submitting, approving or running jobs. Inspect **DBS_Migration_Assessment_Prod_02** through View verification for the completed result. Both refer to the same target. Keep their histories separate. Exercise state-changing paths with fixtures only. Do not remigrate, stage, deploy, move data or change either assessment.
+
 ## 21 December 2026 — Reconcile the stacked onboarding branch
 
 PR #93 at d5ccd96bf224cc7cacbcfa72dbae55bb3f67dbfc originally targeted 9fe04470529dd4009f87ad8f81481064582afd59. The original five checks passed, including the release planner classification for Dockerfile.onboarding. This sync preserves the reviewed onboarding delta and both histories against #92 at 520ab2a28f54a2e00fba8323a45539a2350ac930. PR #91 passed on main. Verify the combined changes before merging each remaining PR in order. Approved preparation excludes deployment, database writes, cluster access changes and service activation. Production readiness and GuardDuty acceptance remain to be verified.

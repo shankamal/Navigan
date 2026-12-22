@@ -619,3 +619,43 @@ it("bounds concurrent evidence reads and includes matches beyond the visible pag
   expect(table().getByText("Portfolio 6")).toBeInTheDocument();
   expect(reads).toHaveBeenCalledTimes(8);
 });
+
+it("keeps a new assessment separate from a verified migration on the same cluster path", async () => {
+  const current = { ...rows[1], name: "Payment Migration" };
+  const previous = {
+    ...current,
+    migrationId: "MIG-previous",
+    name: "Previously migrated",
+  };
+  withEvidence().mockImplementation(async (url) => {
+    const migrationId = url.split("/")[2];
+    const p = verifiedPlan(migrationId);
+    return {
+      data: url.endsWith("/validation-plans")
+        ? {
+            migrationId,
+            items: migrationId === previous.migrationId ? [p] : [],
+          }
+        : p,
+    };
+  });
+  api.list.mockResolvedValue({ items: [current, previous] });
+  api.get.mockImplementation(async (id: string) => ({
+    ...(id === previous.migrationId ? previous : current),
+    sourceConfiguration: { sourceClusterId: "SRC-1" },
+    targetConfiguration: { clusterId: "east", clusterName: "target-east" },
+  }));
+  openDashboard();
+  await screen.findByText("Runtime verified");
+  const assessment = within(table().getByText(current.name).closest("tr")!);
+  const prior = within(table().getByText(previous.name).closest("tr")!);
+  expect(assessment.getByText("assessment ready")).toBeVisible();
+  expect(assessment.getByText("View report")).toHaveAttribute(
+    "href",
+    "/migrations/MIG-1#assessment-report-title",
+  );
+  expect(assessment.queryByText("View verification")).toBeNull();
+  expect(prior.getByText("View verification")).toBeVisible();
+  expect(prior.getByText("Runtime verified")).toBeVisible();
+  expect(api.action).not.toHaveBeenCalled();
+});

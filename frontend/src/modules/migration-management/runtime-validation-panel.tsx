@@ -100,6 +100,29 @@ const draftMappings = z.object({
     )
     .default([]),
 });
+// The server identifies mappings by source, independent of display order.
+// Compare all fields without sorting the form rows or the cached API response.
+function mappingKey(selection: z.infer<typeof draftMappings>) {
+  return JSON.stringify([
+    selection.retainSourceNamespaces,
+    selection.images
+      .map(({ sourceImage, targetRepository }) =>
+        JSON.stringify([sourceImage, targetRepository]),
+      )
+      .sort(),
+    selection.claimBindings
+      .map(({ namespace, sourceClaim, statefulSet, template, ordinal }) =>
+        JSON.stringify([
+          namespace,
+          sourceClaim,
+          statefulSet,
+          template,
+          ordinal,
+        ]),
+      )
+      .sort(),
+  ]);
+}
 const sourceCoverageSchema = z.object({
   exportId: z.string(),
   status: z.literal("SOURCE_COVERAGE_SNAPSHOT"),
@@ -760,6 +783,7 @@ export function RuntimeValidationPanel({
   >([]);
   const [claimRows, setClaimRows] = useState<Binding[]>([]);
   const [standaloneReview, setStandaloneReview] = useState("");
+  const [mappingExport, setMappingExport] = useState("");
   const [editingPlan, setEditingPlan] = useState("");
   const exportValid =
     !exportId.trim() || /^EXP-[a-f0-9]{32}$/.test(exportId.trim());
@@ -786,6 +810,7 @@ export function RuntimeValidationPanel({
     setClaimRows([]);
     setStandaloneReview("");
     setEditingPlan("");
+    setMappingExport("");
   }
 
   function chooseExport(value: string) {
@@ -830,7 +855,11 @@ export function RuntimeValidationPanel({
         : false,
     queryFn: async () =>
       parseResponse(
-        plansSchema,
+        plansSchema.refine(
+          (response) =>
+            response.migrationId === migrationId &&
+            response.items.every((item) => item.migrationId === migrationId),
+        ),
         (await apiClient.get(`${base}/validation-plans`)).data,
       ),
   });
@@ -865,7 +894,10 @@ export function RuntimeValidationPanel({
     retry: false,
     queryFn: async () =>
       parseResponse(
-        planSchema,
+        planSchema.refine(
+          (item) =>
+            item.migrationId === migrationId && item.planId === resultPlanId,
+        ),
         (await apiClient.get(`${base}/validation-plans/${resultPlanId}`)).data,
       ),
   });
@@ -880,8 +912,14 @@ export function RuntimeValidationPanel({
       ),
   });
   const choices = workspaces.data?.workspaces.filter((w) => !w.stale) ?? [];
-  const workspace =
-    workspaceSelection || (choices.length === 1 ? choices[0].workspaceId : "");
+  const workspace = workspaceSelection
+    ? (choices.find((item) => item.workspaceId === workspaceSelection)
+        ?.workspaceId ?? "")
+    : choices.length === 1
+      ? choices[0].workspaceId
+      : "";
+  const unavailableWorkspace =
+    workspaces.isSuccess && !!workspaceSelection && !workspace;
   const savedChoices = useQuery({
     queryKey: [...key, "preparation-choices", workspace, exportId.trim()],
     enabled:
@@ -910,6 +948,20 @@ export function RuntimeValidationPanel({
   // A failed refresh can leave a previously successful result in the cache.
   const available = savedChoices.isSuccess ? savedChoices.data : undefined;
   const selectedExportId = exportId.trim() || available?.selectedExportId || "";
+  // The default export is the newest eligible one and can change on a refetch.
+  // Never carry mappings over to a replacement workspace or export.
+  const exportChanged =
+    !!mappingExport && !!available && mappingExport !== selectedExportId;
+  useEffect(() => {
+    if (!showPackage || (!unavailableWorkspace && !exportChanged)) return;
+    clearMappings();
+    setExportId("");
+    setStep(0);
+    if (exportChanged)
+      setError(
+        "The suggested export changed. Review the export before mapping images and claims again.",
+      );
+  }, [showPackage, unavailableWorkspace, exportChanged]);
   const choicesError = savedChoices.isError
     ? normalizeApiError(savedChoices.error)
     : null;
@@ -1012,7 +1064,10 @@ export function RuntimeValidationPanel({
   const pendingReview =
     claimReview.pending.length > 0 && standaloneReview !== standaloneKey;
   const needsClaimReview = pendingReview || claimReview.conflicts.size > 0;
+  const packageReady =
+    plans.isSuccess && workspaces.isSuccess && !!workspace && !exportChanged;
   const canCreatePreview =
+    packageReady &&
     (!savedChoices.isError || manualFallback) &&
     !!selectedExportId &&
     exportValid &&
@@ -1022,7 +1077,7 @@ export function RuntimeValidationPanel({
     !unboundMissing.length &&
     !savedChoices.isFetching &&
     storageReviewPending === 0;
-  const targetPreview = {
+  const targetPreview: z.infer<typeof draftMappings> = {
     retainSourceNamespaces: true,
     images: resolvedImages.map((r) => ({
       sourceImage: r.sourceImage.trim(),
@@ -1040,7 +1095,7 @@ export function RuntimeValidationPanel({
   const sameDraft =
     packageDraft &&
     savedInputs &&
-    JSON.stringify(savedInputs) === JSON.stringify(targetPreview);
+    mappingKey(savedInputs) === mappingKey(targetPreview);
   const revisedDraft = packageDraft && savedInputs && !sameDraft;
   const replay = guidedChoices?.replaySummary;
   const recheckExclusions =
@@ -1076,12 +1131,12 @@ export function RuntimeValidationPanel({
       !enabled ||
       !canEdit ||
       !assessmentReady ||
+      !packageReady ||
       busy ||
       staleTarget ||
       savedChoices.isFetching ||
       !exportValid ||
-      (preview && !canCreatePreview) ||
-      !choices.some((w) => w.workspaceId === workspace)
+      (preview && !canCreatePreview)
     )
       return;
     setBusy(true);
@@ -2441,6 +2496,44 @@ export function RuntimeValidationPanel({
 
   const runDetail =
     planDetail.data?.planId === currentRunPlanId ? planDetail.data : undefined;
+  function restoreMappings(
+    planId: string,
+    selection: z.infer<typeof draftMappings>,
+  ) {
+    clearMappings();
+    setImageOverrides(
+      Object.fromEntries(
+        selection.images.map((i) => [i.sourceImage, i.targetRepository]),
+      ),
+    );
+    setImageRows(selection.images);
+    setClaimRows(
+      selection.claimBindings.map((c) => ({
+        ...c,
+        ordinal: String(c.ordinal),
+      })),
+    );
+    setEditingPlan(planId);
+  }
+
+  function continueToImages() {
+    // Resume only an exact draft match on first entry. Back must keep local edits.
+    if (
+      packageDraft &&
+      savedInputs &&
+      !editingPlan &&
+      !claimRows.length &&
+      !imageRows.length &&
+      !Object.keys(imageOverrides).length
+    ) {
+      restoreMappings(packageDraft.planId, savedInputs);
+    }
+    setWorkspace(workspace);
+    setMappingExport(selectedExportId);
+    setError("");
+    setStep(1);
+  }
+
   function reviewSavedPackage(plan: PlanDetail, destination: number) {
     const selection = plan.context.targetMappingSelection;
     const source = plan.context.sourcePreparation;
@@ -2456,19 +2549,7 @@ export function RuntimeValidationPanel({
     if (editingPlan !== plan.planId || packageDraft?.planId !== plan.planId) {
       setWorkspace(plan.context.workspaceId);
       setExportId(source.exportId);
-      clearMappings();
-      setImageOverrides(
-        Object.fromEntries(
-          selection.images.map((i) => [i.sourceImage, i.targetRepository]),
-        ),
-      );
-      setClaimRows(
-        selection.claimBindings.map((c) => ({
-          ...c,
-          ordinal: String(c.ordinal),
-        })),
-      );
-      setEditingPlan(plan.planId);
+      restoreMappings(plan.planId, selection);
     }
 
     setStep(destination);
@@ -2996,6 +3077,12 @@ export function RuntimeValidationPanel({
                           images to prepare an export.
                         </p>
                       )}
+                      {unavailableWorkspace && choices.length > 0 && (
+                        <p role="alert">
+                          The saved workspace is no longer available. Select a
+                          current workspace to continue.
+                        </p>
+                      )}
                       <label className={styles.field}>
                         Artifact workspace
                         <select
@@ -3104,6 +3191,7 @@ export function RuntimeValidationPanel({
                               type="button"
                               disabled={
                                 staleTarget ||
+                                !packageReady ||
                                 !selectedExportId ||
                                 !exportValid ||
                                 savedChoices.isFetching
@@ -3543,7 +3631,7 @@ export function RuntimeValidationPanel({
                       staleTarget ||
                       savedChoices.isFetching ||
                       [
-                        !workspace ||
+                        !packageReady ||
                           !selectedExportId ||
                           !exportValid ||
                           (savedChoices.isError && !manualFallback),
@@ -3561,7 +3649,9 @@ export function RuntimeValidationPanel({
                           : openSaved
                             ? openSaved("plan")
                             : void createDraft(true)
-                        : setStep(step + 1)
+                        : step === 0
+                          ? continueToImages()
+                          : setStep(step + 1)
                     }
                   >
                     {
