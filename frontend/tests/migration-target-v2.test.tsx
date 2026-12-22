@@ -64,6 +64,8 @@ function open(
     replay = false,
     candidates = [],
     stale = false,
+    workspaceStale = false,
+    selected = () => exportId,
   }: {
     reviewer?: boolean;
     claimCount?: number;
@@ -71,6 +73,8 @@ function open(
     replay?: boolean;
     candidates?: typeof claimOptions;
     stale?: boolean;
+    workspaceStale?: boolean;
+    selected?: () => string;
   } = {},
 ) {
   let detail = initial;
@@ -89,11 +93,15 @@ function open(
       throw new ApiError("Stale", 409, "VALIDATION_TARGET_STALE");
     return {
       data: path.endsWith("/artifact-workspaces")
-        ? { workspaces: [{ workspaceId, namespaces: ["shop"], stale: false }] }
+        ? {
+            workspaces: [
+              { workspaceId, namespaces: ["shop"], stale: workspaceStale },
+            ],
+          }
         : config?.params
           ? {
-              exports: [{ exportId, createdAt: null }],
-              selectedExportId: exportId,
+              exports: [{ exportId: selected(), createdAt: null }],
+              selectedExportId: selected(),
               ...(replay
                 ? { replaySummary: { selected: 9, excluded: 2, eligible: 7 } }
                 : {}),
@@ -1150,5 +1158,95 @@ it("keeps saved validator recovery read-only for an architect", async () => {
     }),
   ).toBeNull();
   expect(reassess).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("resumes the matching saved images and bindings from source export without discarding edits on Back", async () => {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  saved.context.sourcePreparation.coverage.resourceFindings[0].name =
+    "data-cache-0";
+  const { post, onView } = open("package", saved, { guided: true });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  fireEvent.click(btn("Continue to image mappings"));
+  const web = () => screen.getByLabelText("Destination repository for web:v1");
+  expect(web()).toHaveValue("registry.test/web");
+  fireEvent.change(web(), { target: { value: "registry.test/pay" } });
+  fireEvent.click(btn("Back to export"));
+  fireEvent.click(btn("Continue to image mappings"));
+  expect(web()).toHaveValue("registry.test/pay");
+  fireEvent.click(btn("Review claim bindings"));
+  expect(screen.getByText("shop/data-cache-0")).toBeVisible();
+  fireEvent.click(btn("Review deployment package"));
+  expect(btn("Create revised validation draft")).toBeEnabled();
+  expect(onView).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("opens a saved draft when the same image destinations arrive in a different order", async () => {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  saved.context.targetMappingSelection.images.reverse();
+  const { navigate, post, onView } = open("plan", saved, { guided: true });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  await waitFor(() => expect(btn("Review deployment package")).toBeEnabled());
+  fireEvent.click(btn("Review deployment package"));
+  expect(btn("Recheck validation inputs")).toBeDisabled();
+  fireEvent.click(btn("Open existing validation draft"));
+  expect(onView).toHaveBeenLastCalledWith("plan");
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("rejects a foreign assessment plan even for the same version and cluster", async () => {
+  const saved = savedBlockedDraft("PersistentVolumeClaim", true);
+  const { post } = open("plan", { ...saved, migrationId: "MIG-other" });
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalled());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /incompatible response/i,
+  );
+  expect(screen.queryByText("VAL-test")).toBeNull();
+  expect(screen.queryByText("Review claim bindings")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("sends a stale saved workspace to Source export instead of a preview with an unusable action", async () => {
+  const { post, navigate } = open(
+    "plan",
+    savedBlockedDraft("PersistentVolumeClaim"),
+    { guided: true, workspaceStale: true },
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Review claim bindings" }),
+  );
+  navigate("package");
+  expect(
+    await screen.findByText(/No current workspace is available/),
+  ).toBeVisible();
+  expect(btn("Continue to image mappings")).toBeDisabled();
+  expect(screen.queryByText("Review deployment package")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("requires an export review if the suggested export changes while editing", async () => {
+  let selectedId = exportId;
+  const { post, refresh } = open("package", plan, {
+    guided: true,
+    selected: () => selectedId,
+  });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  fireEvent.click(btn("Continue to image mappings"));
+  fireEvent.change(screen.getByLabelText("Destination repository for web:v1"), {
+    target: { value: "registry.test/web" },
+  });
+  selectedId = "EXP-" + "d".repeat(32);
+  await refresh(plan);
+  expect(await screen.findByLabelText("Eligible source export")).toHaveValue(
+    selectedId,
+  );
+  fireEvent.click(btn("Continue to image mappings"));
+  expect(
+    screen.getByLabelText("Destination repository for web:v1"),
+  ).toHaveValue("");
   expect(post).not.toHaveBeenCalled();
 });
