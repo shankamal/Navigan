@@ -23,6 +23,74 @@ TRANSITIONS = {
 }
 
 
+def _approved_secret_reference(item, arn, name):
+    # Match the reference formats accepted by the cluster setup selector.
+    if isinstance(item, str):
+        return item == arn
+    if not isinstance(item, dict):
+        return False
+    reference = item.get("arn") or item.get("ARN") or item.get("secretArn")
+    return reference == arn and item.get("name", item.get("secretName", name)) == name
+
+
+def _validate_provisioning_access(body, function_arn, customer_id, account_id, contract, blueprint):
+    # Only the Lambda runtime identifies the platform. The target region may differ.
+    runtime = re.fullmatch(
+        r"arn:(aws|aws-us-gov|aws-cn):lambda:([a-z0-9-]+):([0-9]{12}):"
+        r"function:[A-Za-z0-9_-]+(?::[A-Za-z0-9_$-]+)?",
+        function_arn if isinstance(function_arn, str) else "",
+    )
+    if not runtime:
+        raise ApiError(503, "PROVISIONING_CONTEXT_UNAVAILABLE", "Cannot verify the provisioning account.")
+    partition, region, platform = runtime.groups()
+    role = body["provisioningRoleArn"]
+    if not re.fullmatch(r"[0-9]{12}", account_id) or not role.startswith(
+        f"arn:{partition}:iam::{account_id}:role/"
+    ):
+        raise ApiError(
+            422,
+            "PROVISIONING_ROLE_ACCOUNT_MISMATCH",
+            "The provisioning role must belong to the approved environment AWS account.",
+        )
+
+    secret = body["externalIdSecretArn"]
+    prefix = f"arn:{partition}:secretsmanager:{region}:{platform}:secret:navigan/provisioning/"
+    if not secret.startswith(prefix):
+        raise ApiError(
+            422,
+            "PROVISIONING_SECRET_ACCOUNT_MISMATCH",
+            "Select the provisioning secret registered in the Navigan platform account and region.",
+        )
+
+    # Match the full ARN (including the Secrets Manager suffix) in the pinned revision.
+    # A recreated secret with the same display name requires a new approval.
+    path = secret.removeprefix(prefix)
+    expected = f"{customer_id}/{account_id}/external-id"
+    scoped = re.fullmatch(re.escape(expected) + r"-[a-zA-Z0-9]{6}", path) is not None
+    references = contract.get("provisioningSecrets")
+    if scoped and isinstance(references, list):
+        name = f"navigan/provisioning/{expected}"
+        if any(_approved_secret_reference(item, secret, name) for item in references):
+            return
+    elif "provisioningSecrets" not in contract:
+        # Legacy blueprints pin the pair directly. Unscoped legacy names are
+        # valid only for same-account deployments and never for another tenant path.
+        pinned = (blueprint or {}).get("provisioning") or {}
+        legacy = platform == account_id and re.fullmatch(r"[A-Za-z0-9_+=.@-]+", path)
+        if (
+            (scoped or legacy)
+            and isinstance(pinned, dict)
+            and pinned.get("roleArn") == role
+            and pinned.get("externalIdSecretArn") == secret
+        ):
+            return
+    raise ApiError(
+        422,
+        "PROVISIONING_SECRET_NOT_APPROVED",
+        "Select the registered provisioning secret approved for this customer and target AWS account.",
+    )
+
+
 class Service:
     def __init__(self, repo, correlation, provisioner=None):
         self.repo, self.principal, self.correlation = repo, repo.principal, correlation
@@ -46,26 +114,15 @@ class Service:
         cluster["configuration"] = configuration
         return cluster
 
-    def create(self, body):
+    def create(self, body, *, function_arn=None):
         self.principal.require("CLOUD_ENGINEER")
         environment, snapshot = self.repo.active_environment_snapshot(
             body["environmentId"], body.get("environmentApprovedVersion")
         )
         approved = environment["approved_version"]
-        account_id = str(((snapshot or {}).get("configuration") or {}).get("account", {}).get("accountId", ""))
-        if f"::{account_id}:role/" not in body["provisioningRoleArn"]:
-            raise ApiError(
-                422,
-                "PROVISIONING_ROLE_ACCOUNT_MISMATCH",
-                "The provisioning role must belong to the approved environment AWS account.",
-            )
-        if f":{account_id}:secret:" not in body["externalIdSecretArn"]:
-            raise ApiError(
-                422,
-                "PROVISIONING_SECRET_ACCOUNT_MISMATCH",
-                "The provisioning secret must belong to the approved environment AWS account.",
-            )
         baseline = (snapshot or {}).get("configuration") or {}
+        account = baseline.get("account")
+        account_id = str(account.get("accountId", "")) if isinstance(account, dict) else ""
         approved_blueprints = [
             item
             for item in baseline.get("clusters", [])
@@ -82,6 +139,8 @@ class Service:
             if isinstance(baseline.get("extensions"), dict)
             else {}
         )
+        if not isinstance(contract, dict):
+            raise ApiError(422, "PROVISIONING_SECRET_NOT_APPROVED", "Invalid provisioning contract.")
         ebs_csi = None
         if body.get("enableEbsCsi"):
             try:
@@ -124,6 +183,9 @@ class Service:
                 "CLUSTER_BLUEPRINT_NOT_APPROVED",
                 "The approved cluster configuration changed. Reload the request and try again.",
             )
+        _validate_provisioning_access(
+            body, function_arn, environment["customer_id"], account_id, contract, blueprint
+        )
         using_environment_default = blueprint is None
         if blueprint is None:
             blueprint = {
