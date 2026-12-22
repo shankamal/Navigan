@@ -37,6 +37,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
+import { runtimeConfig } from "@/shared/config/runtime-config";
 import { ApiError, normalizeApiError } from "@/shared/api/client";
 import { useCluster } from "@/modules/cluster-management/hooks/queries";
 import { clusters } from "@/modules/cluster-management/service";
@@ -94,11 +95,13 @@ function statusLabel(value: string) {
 export function SourceMigrationWorkspace({
   migration: initial,
   enterScope = false,
+  resume = false,
   assessment,
   inventory,
 }: {
   migration: Migration;
   enterScope?: boolean;
+  resume?: boolean;
   assessment: Assessment;
   inventory: SourceInventory;
 }) {
@@ -114,6 +117,8 @@ export function SourceMigrationWorkspace({
     identity?.subject,
     identity?.authorizationRevision,
     migration.migrationId,
+    migration.version,
+    migration.targetConfiguration.clusterId,
     inventory.inventoryDigest,
   ]);
   const saved = (
@@ -207,7 +212,15 @@ export function SourceMigrationWorkspace({
   const [targetPane, setTargetPane] = useState<
     "target" | "destination" | "storage"
   >(targetId ? "target" : "destination");
-  const [view, setView] = useState<MigrationView>("target");
+  const preparationEnabled =
+    canEdit &&
+    !!identity?.subject &&
+    !!savedScope &&
+    !!targetId &&
+    runtimeConfig().migrationTargetPreparation === true;
+  const [view, setView] = useState<MigrationView>(() =>
+    resume && !enterScope && preparationEnabled ? "plan" : "target",
+  );
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const locked = busy || runtimeBusy;
   const hasTarget = Boolean(
@@ -698,6 +711,28 @@ export function SourceMigrationWorkspace({
     if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
     main.focus({ preventScroll: true });
   }, [panel]);
+  // A direct resume link skips the report screen. Require the same source ownership.
+  if (resume && preparationEnabled) {
+    if (source.isLoading)
+      return <p role="status">Checking the saved source…</p>;
+    if (
+      !source.isSuccess ||
+      source.data.customerId !== migration.customerId ||
+      source.data.sourceClusterId !==
+        migration.sourceConfiguration.sourceClusterId
+    ) {
+      return (
+        <section className={styles.panel}>
+          <p role="alert">
+            The source for this assessment could not be verified.
+          </p>
+          <Link href={`/migrations/${migration.migrationId}/discovery`}>
+            Review source discovery
+          </Link>
+        </section>
+      );
+    }
+  }
   return (
     <div
       ref={workspace}
@@ -1251,7 +1286,23 @@ export function SourceMigrationWorkspace({
                 </div>
                 <div hidden={filesStage === 1}>
                   <ArtifactWorkspacePanel
-                    key={`${inventory.inventoryDigest}/${scope.namespaces.slice().sort().join(",")}`}
+                    key={JSON.stringify([
+                      exportScope,
+                      scope.namespaces.slice().sort(),
+                    ])}
+                    onReuseWorkspace={
+                      preparationEnabled && hasTarget
+                        ? (workspaceId) => {
+                            setSessionExport({
+                              scope: exportScope,
+                              workspaceId,
+                              exportId: "",
+                            });
+                            go("target");
+                            setTargetPane("target");
+                          }
+                        : undefined
+                    }
                     migrationId={migration.migrationId}
                     version={migration.version}
                     inventoryDigest={inventory.inventoryDigest}

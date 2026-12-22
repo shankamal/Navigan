@@ -20,11 +20,14 @@ import css from "./collection-overview.module.css";
 export function CollectionHeading({
   ready,
   exported,
+  lookup,
 }: {
   ready: boolean;
   exported: boolean;
+  lookup?: "checking" | "available" | "empty" | "unknown";
 }) {
-  const Icon = ready ? CheckCircle2 : CircleDashed;
+  const pending = !ready || lookup === "checking" || lookup === "unknown";
+  const Icon = pending ? CircleDashed : CheckCircle2;
   return (
     <WorkspaceHeading>
       <header className={guide.heading}>
@@ -41,14 +44,20 @@ export function CollectionHeading({
           </Link>
           <strong
             aria-live="polite"
-            className={!ready ? css.pending : undefined}
+            className={pending ? css.pending : undefined}
           >
             <Icon size={15} aria-hidden />
-            {ready
-              ? exported
-                ? "Export saved"
-                : "Export ready"
-              : "Export pending"}
+            {lookup === "checking"
+              ? "Checking exports"
+              : lookup === "unknown"
+                ? "Export status unavailable"
+                : lookup === "available"
+                  ? "Existing export available"
+                  : ready
+                    ? exported
+                      ? "Export saved"
+                      : "Export ready"
+                    : "Export pending"}
           </strong>
         </div>
       </header>

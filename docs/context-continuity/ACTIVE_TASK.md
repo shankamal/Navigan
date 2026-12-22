@@ -1,5 +1,15 @@
 # Navigan active task
 
+## 22 December 2026 — Hold the local #96 candidate for publication approval
+
+The remaining collection and resume work is complete locally on `fix/migration-saved-package-guidance` at `ca32fac`, including the earlier right-pane guidance. See CURRENT_STATE.md for the baseline, file list, tests and limits. The next action after explicit publication approval is to recheck GitHub main and branch differences, publish the reviewed branch, open the separate PR and verify hosted CI. Merge and deployment need separate approval. Do not activate #92 or #93.
+
+For later authenticated acceptance, use Payment Migration in read-only mode. Check Resume migration, Review saved package, existing export selection and Open existing validation draft. Verify the previously completed assessment independently through View verification. Do not create an export, recheck, submit, approve, stage, deploy or rerun any workload. A recorded validator blocker is a snapshot and cannot establish live readiness.
+
+## 22 December 2026 — Review the local saved package guidance change
+
+The operator requested visible right-pane access and guidance for the validator-blocked draft. Review local branch fix/migration-saved-package-guidance before separate publication approval. The proposed collection resume change is still separate. Creating a fresh export on return via View report can leave the existing draft unmatched. Do not use a recheck to test navigation. Keep both assessments unchanged and continue read-only review with View verification on the prior completed migration. No workload replay, deployment, or readiness automation activation authorized for this change.
+
 ## 22 December 2026 — Finish migration UI acceptance without replay
 
 Local changes on `fix/migration-saved-review-flow` follow main through #94. See CURRENT_STATE.md for the code checkpoint, release history and test evidence. Publication requires approval. Then publish the review branch, open a PR against main and check hosted CI. Obtain independent approvals for merge and deployment. After merge prepare a new frontend-only candidate with a fresh baseline and rollback checks. The existing 113 to 115 plan predates these fixes. Hold #92 and #93 activation separately.

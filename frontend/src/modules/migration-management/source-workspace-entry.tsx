@@ -10,7 +10,7 @@ import { useSourceDiscoverySnapshot } from "./source-discovery-screen";
 import { sourceWorkspaceReady } from "./source-discovery-state";
 
 export function SourceWorkspaceEntry({ migrationId }: { migrationId: string }) {
-  const enterScope = useSearchParams().get("step") === "scope";
+  const step = useSearchParams().get("step");
   const { identity } = useAuth();
   const query = useSourceDiscoverySnapshot(migrationId, false);
   if (query.isPending) return <p role="status">Checking source assessment…</p>;
@@ -18,6 +18,7 @@ export function SourceWorkspaceEntry({ migrationId }: { migrationId: string }) {
   if (
     query.isError ||
     !data ||
+    data.migration.migrationId !== migrationId ||
     !sourceWorkspaceReady(data.migration, data.assessment, data.inventory)
   )
     return (
@@ -49,8 +50,14 @@ export function SourceWorkspaceEntry({ migrationId }: { migrationId: string }) {
     );
   return (
     <SourceMigrationWorkspace
-      key={JSON.stringify([migrationId, enterScope])}
-      enterScope={enterScope}
+      key={JSON.stringify([
+        identity?.subject,
+        identity?.authorizationRevision,
+        migrationId,
+        step,
+      ])}
+      enterScope={step === "scope"}
+      resume={step === "resume"}
       migration={data.migration}
       assessment={data.assessment!}
       inventory={data.inventory!}

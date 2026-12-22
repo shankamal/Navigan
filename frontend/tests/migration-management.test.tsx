@@ -92,7 +92,7 @@ vi.mock("@/modules/cluster-management/hooks/queries", () => ({
 }));
 
 vi.mock("@/modules/migration-management/dashboard-runtime", () => ({
-  useDashboardRuntime: () => new Map(),
+  useDashboardRuntime: () => ({ evidence: new Map(), resumable: new Set() }),
 }));
 vi.mock("@/modules/migration-management/hooks", () => ({
   useDeleteMigrationAssessment: () => ({

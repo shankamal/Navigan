@@ -26,6 +26,18 @@
   gap: 18px;
   align-items: start;
 }
+/* In a single column the last column is also the first, above the plan. */
+.layout > aside.savedPackage {
+  grid-column: -2;
+  grid-row: 1;
+  grid-template-columns: minmax(0, 1fr);
+}
+.layout:has(> .savedPackage) {
+  grid-template-rows: auto 1fr;
+}
+.savedPackage + .stack {
+  grid-row: span 2;
+}
 .card,
 .guidance,
 .modal {

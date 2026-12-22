@@ -126,12 +126,17 @@ function formatUpdated(value: string) {
       }).format(date);
 }
 
-export function MigrationManagementPage() {
+export function MigrationManagementPage({
+  sourceFirst = false,
+}: {
+  sourceFirst?: boolean;
+}) {
   const { identity } = useAuth();
   const engineer = identity?.roles.includes("CLOUD_ENGINEER") ?? false;
   return (
     <MigrationDashboard
       key={`${identity?.subject}-${engineer}`}
+      sourceFirst={sourceFirst}
       engineer={engineer}
       identity={identity}
     />
@@ -139,9 +144,11 @@ export function MigrationManagementPage() {
 }
 
 function MigrationDashboard({
+  sourceFirst,
   engineer,
   identity,
 }: {
+  sourceFirst: boolean;
   engineer: boolean;
   identity: ReturnType<typeof useAuth>["identity"];
 }) {
@@ -154,10 +161,11 @@ function MigrationDashboard({
     engineer && migrationsQuery.isError
       ? []
       : (migrationsQuery.data?.items ?? []);
-  const evidence = useDashboardRuntime(
+  const { evidence, resumable } = useDashboardRuntime(
     records,
     engineer ? identity : null,
     migrationsQuery.dataUpdatedAt,
+    sourceFirst,
   );
   const migrationItems = records.map((item) => ({
     ...item,
@@ -895,6 +903,13 @@ function MigrationDashboard({
                             >
                               View verification
                             </button>
+                          ) : resumable.has(migration.migrationId) ? (
+                            <Link
+                              className={dashboard.next}
+                              href={`/migrations/${migration.migrationId}/plan?step=resume`}
+                            >
+                              Resume migration
+                            </Link>
                           ) : (
                             <Link
                               className={dashboard.next}
@@ -1091,6 +1106,14 @@ function MigrationDashboard({
                               evidence.get(migration.migrationId)?.observedAt
                             }
                           />
+                          {resumable.has(migration.migrationId) && (
+                            <Link
+                              className={dashboard.next}
+                              href={`/migrations/${migration.migrationId}/plan?step=resume`}
+                            >
+                              Resume migration
+                            </Link>
+                          )}
                           <Link href={`/migrations/${migration.migrationId}`}>
                             View assessment <ArrowRight size={14} />
                           </Link>

@@ -65,6 +65,9 @@ function open(
     candidates = [],
     stale = false,
     workspaceStale = false,
+    eligible,
+    mismatch = false,
+    otherWorkspace,
     selected = () => exportId,
   }: {
     reviewer?: boolean;
@@ -74,6 +77,9 @@ function open(
     candidates?: typeof claimOptions;
     stale?: boolean;
     workspaceStale?: boolean;
+    eligible?: string[];
+    mismatch?: boolean;
+    otherWorkspace?: string;
     selected?: () => string;
   } = {},
 ) {
@@ -95,13 +101,28 @@ function open(
       data: path.endsWith("/artifact-workspaces")
         ? {
             workspaces: [
+              ...(otherWorkspace
+                ? [
+                    {
+                      workspaceId: otherWorkspace,
+                      namespaces: ["shop"],
+                      stale: false,
+                    },
+                  ]
+                : []),
               { workspaceId, namespaces: ["shop"], stale: workspaceStale },
             ],
           }
         : config?.params
           ? {
-              exports: [{ exportId: selected(), createdAt: null }],
-              selectedExportId: selected(),
+              exports: (eligible ?? [selected()]).map((id) => ({
+                exportId: id,
+                createdAt: null,
+              })),
+              selectedExportId: mismatch
+                ? selected()
+                : ((config.params as { exportId?: string }).exportId ??
+                  selected()),
               ...(replay
                 ? { replaySummary: { selected: 9, excluded: 2, eligible: 7 } }
                 : {}),
@@ -1024,6 +1045,59 @@ const liveBlock = (blocker: string) => ({
   targetEvidenceExpiresAt: null,
   blocker,
 });
+it("shows saved package guidance in the admission sidebar before expanding validator checks", async () => {
+  const { post, onView, navigate, reassess } = open("plan", validatorDraft(), {
+    guided: true,
+  });
+  await screen.findByText("Admission blocked");
+  const checks = screen
+    .getByText("Target validator checks")
+    .closest("details")!;
+  expect(checks.open).toBe(false);
+  const sidebar = screen.getByRole("complementary", {
+    name: "Saved deployment package",
+  });
+  const review = within(sidebar).getByRole("button", {
+    name: "Review saved package",
+  });
+  expect(review).toBeVisible();
+  expect(review).toHaveAccessibleDescription(/without changing this draft/i);
+  expect(
+    within(sidebar).getByText(/only after the platform operator confirms/i),
+  ).toBeVisible();
+  expect(within(sidebar).getAllByRole("heading")[0]).toHaveTextContent(
+    "Saved deployment package",
+  );
+  fireEvent.click(review);
+  expect(onView).toHaveBeenCalledWith("package");
+  navigate("package");
+  await screen.findByRole("button", { name: "Recheck validation inputs" });
+  expect(screen.getByText(/rechecking can create a new draft/i)).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
+  expect(reassess).not.toHaveBeenCalled();
+});
+
+it("hides the saved package shortcut for live blockers, missing mappings and unrelated screens", async () => {
+  const saved = validatorDraft();
+  const { refresh, navigate, post } = open("plan", {
+    ...saved,
+    admissionReadiness: liveBlock(staleValidator),
+  });
+  await screen.findByText("Admission blocked");
+  expect(screen.queryByText("Review saved package")).toBeNull();
+  await refresh({
+    ...saved,
+    context: { ...saved.context, targetMappingSelection: undefined },
+  });
+  expect(screen.getByText("Admission blocked")).toBeVisible();
+  expect(screen.queryByText("Review saved package")).toBeNull();
+  await refresh(saved);
+  expect(btn("Review saved package")).toBeVisible();
+  navigate("results");
+  expect(screen.queryByText("Review saved package")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("keeps a validator-blocked draft on admission and rechecks saved mappings only on explicit request", async () => {
   const saved = validatorDraft();
   const { post, onView, navigate, reassess } = open("plan", saved, {
@@ -1248,5 +1322,79 @@ it("requires an export review if the suggested export changes while editing", as
   expect(
     screen.getByLabelText("Destination repository for web:v1"),
   ).toHaveValue("");
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("reopens a validator-blocked draft from an older eligible export across multiple workspaces without writing", async () => {
+  const newer = "EXP-" + "a".repeat(32);
+  const { post, onView, reassess } = open("package", validatorDraft(), {
+    guided: true,
+    otherWorkspace: "AWS-" + "d".repeat(32),
+    eligible: [newer, exportId],
+    selected: () => newer,
+  });
+  await waitFor(() => expect(btn("Continue to image mappings")).toBeEnabled());
+  expect(screen.getByLabelText("Artifact workspace")).toHaveValue(workspaceId);
+  expect(screen.getByLabelText("Eligible source export")).toHaveValue(exportId);
+  expect(apiClient.get).toHaveBeenCalledWith(
+    "/migrations/MIG-test/validation-plans",
+    { params: { workspaceId, exportId } },
+  );
+  fireEvent.click(btn("Continue to image mappings"));
+  expect(
+    screen.getByLabelText("Destination repository for web:v1"),
+  ).toHaveValue("registry.test/web");
+  fireEvent.click(btn("Review claim bindings"));
+  expect(screen.getByText("shop/data-cache-0")).toBeVisible();
+  fireEvent.click(btn("Review deployment package"));
+  expect(btn("Recheck validation inputs")).toBeEnabled();
+  fireEvent.click(btn("Open existing validation draft"));
+  expect(onView).toHaveBeenCalledWith("plan");
+  expect(post).not.toHaveBeenCalled();
+  expect(reassess).not.toHaveBeenCalled();
+});
+it.each([true, false])(
+  "keeps a different export isolated and leaves the draft accessible (saved export eligible %s)",
+  async (eligible) => {
+    const newer = "EXP-" + "e".repeat(32);
+    const { post, onView } = open("package", validatorDraft(), {
+      guided: true,
+      eligible: eligible ? [newer, exportId] : [newer],
+      selected: () => newer,
+    });
+    await waitFor(() =>
+      expect(btn("Continue to image mappings")).toBeEnabled(),
+    );
+    if (eligible)
+      fireEvent.change(screen.getByLabelText("Eligible source export"), {
+        target: { value: newer },
+      });
+    await screen.findByText(/selection differs from the saved draft/i);
+    expect(screen.getByLabelText("Eligible source export")).toHaveValue(newer);
+    fireEvent.click(btn("Continue to image mappings"));
+    expect(
+      screen.getByLabelText("Destination repository for web:v1"),
+    ).toHaveValue("");
+    fireEvent.click(btn("Back to export"));
+    fireEvent.click(btn("Open existing validation draft"));
+    expect(onView).toHaveBeenCalledWith("plan");
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
+it("blocks a conflicting server selection on the exact saved export lookup", async () => {
+  const newer = "EXP-" + "4".repeat(32);
+  const { onView, post } = open("package", validatorDraft(), {
+    guided: true,
+    eligible: [newer, exportId],
+    selected: () => newer,
+    mismatch: true,
+  });
+  expect(
+    await screen.findByText(/export selection could not be verified/),
+  ).toBeVisible();
+  expect(btn("Continue to image mappings")).toBeDisabled();
+  fireEvent.click(btn("Open existing validation draft"));
+  expect(onView).toHaveBeenCalledWith("plan");
   expect(post).not.toHaveBeenCalled();
 });
