@@ -34,9 +34,17 @@ The customer administrator installs `terraform/bootstrap/aws-provisioning-role` 
 and only the approved encryption key ARNs. The module creates the fixed `NaviganProvisioningRole` with an
 ExternalId trust condition and bounded EKS permissions.
 
-Store the same external ID as a SecureString in the Navigan platform account under
-`navigan/provisioning/<customer-id>/<account-id>`. The secret value is read only by the isolated runner and is
-never returned by the API or written to cluster records, Terraform outputs, or application logs.
+Discovery registers the external ID enforced by the customer role in AWS Secrets Manager in the
+Navigan platform account and region under `navigan/provisioning/<customer-id>/<target-account-id>/external-id`.
+The target account owns the IAM role. The platform owns the secret even when provisioning across accounts.
+
+When saving a cluster draft, the API derives the platform account, partition and region from the invoked
+Lambda ARN. It checks the role against the approved target account and matches the full secret ARN,
+including its generated suffix, against the approved environment's `extensions.provisioningContract.provisioningSecrets`.
+Replacing a secret with a new ARN requires rediscovery and approval of the updated reference. Older
+blueprints without that list must pin the exact role and secret together. A legacy single-component
+secret name under `navigan/provisioning/` is accepted only for a same-account pinned pair.
+The draft API stores the ARN and does not read the secret value.
 
 ## REST API
 

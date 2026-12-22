@@ -12,6 +12,11 @@ from navigan.modules.cluster_management import handler as cluster_handler
 from navigan.modules.cluster_management.service import Service
 from navigan.modules.cluster_management.repository import Repository, serialize
 from navigan.modules.cluster_management.handler import identity_subjects
+from navigan.modules.environment_management.provisioning_options import provisioning_options
+
+
+LOCAL_FUNCTION = "arn:aws:lambda:ap-south-1:123456789012:function:cluster"
+PLATFORM_FUNCTION = "arn:aws:lambda:ap-south-1:905000000001:function:cluster:live"
 
 
 def request():
@@ -139,12 +144,219 @@ def repository(role, value=None, user="engineer", missing_cluster=False):
     return repo
 
 
+def platform_request(repo, platform="905000000001"):
+    environment, snapshot = repo.active_environment_snapshot.return_value
+    baseline = snapshot["configuration"]
+    account = baseline["account"]["accountId"]
+    name = f"navigan/provisioning/{environment['customer_id']}/{account}/external-id"
+    arn = f"arn:aws:secretsmanager:ap-south-1:{platform}:secret:{name}-Ab12Cd"
+    contract = baseline["extensions"]["provisioningContract"]
+    contract["provisioningSecrets"] = [{"name": name, "arn": arn}]
+    return {**request(), "blueprintName": "environment-default", "externalIdSecretArn": arn}
+
+
+@pytest.fixture
+def cluster_draft_api(monkeypatch):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    environment, snapshot = repo.active_environment_snapshot.return_value
+    baseline = snapshot["configuration"]
+    contract = baseline["extensions"]["provisioningContract"]
+    secret = contract.pop("provisioningSecrets")[0]
+    aws = MagicMock()
+    paginator = aws.client.return_value.get_paginator.return_value
+    paginator.paginate.return_value = [{"SecretList": [{"Name": secret["name"], "ARN": secret["arn"]}]}]
+    contract.update(provisioning_options(environment["customer_id"], baseline["account"]["accountId"], aws))
+    aws.client.return_value.get_secret_value.assert_not_called()
+    customer_repo = MagicMock()
+    customer_repo.idempotency_get.return_value = None
+    monkeypatch.setattr(cluster_handler, "transaction", lambda: nullcontext(MagicMock()))
+    monkeypatch.setattr(cluster_handler, "Repository", lambda *_: repo)
+    monkeypatch.setattr(cluster_handler, "CustomerRepository", lambda *_: customer_repo)
+    monkeypatch.setattr(cluster_handler, "AccessEvaluator", lambda _: MagicMock())
+    event = {
+        "rawPath": "/api/v1/clusters",
+        "headers": {"Content-Type": "application/json", "Idempotency-Key": "platform-secret-test"},
+        "requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {
+            "sub": "engineer", "roles": ["CLOUD_ENGINEER"], "customer_ids": ["CUS-test"],
+        }}}},
+        "body": json.dumps(body),
+    }
+    return repo, customer_repo, event, body
+
+
+def test_cluster_api_accepts_registered_platform_secret_and_replays_only_once(cluster_draft_api):
+    repo, customer_repo, event, body = cluster_draft_api
+    context = MagicMock(invoked_function_arn=PLATFORM_FUNCTION)
+    result = cluster_handler.lambda_handler(event, context)
+    assert result["statusCode"] == 201, result
+    saved = repo.save.call_args.args[0]
+    assert saved["status"] == "DRAFT"
+    assert saved["external_id_secret_arn"] == body["externalIdSecretArn"]
+    assert saved["provisioning_role_arn"] == body["provisioningRoleArn"]
+    assert saved["environment_approved_version"] == 7
+    customer_repo.idempotency_get.return_value = customer_repo.idempotency_put.call_args.args[3]
+    replay = cluster_handler.lambda_handler(event, context)
+    assert replay["headers"]["Idempotency-Replayed"] == "true"
+    repo.save.assert_called_once()
+    customer_repo.idempotency_put.assert_called_once()
+
+
+@pytest.mark.parametrize("case, status, code", [
+    ("spoofed-header", 503, "PROVISIONING_CONTEXT_UNAVAILABLE"),
+    ("target-owner", 422, "PROVISIONING_SECRET_ACCOUNT_MISMATCH"),
+    ("wrong-tenant", 422, "PROVISIONING_SECRET_NOT_APPROVED"),
+    ("malformed", 400, "VALIDATION_ERROR"),
+])
+def test_cluster_api_does_not_persist_invalid_reference(cluster_draft_api, case, status, code):
+    repo, customer_repo, event, body = cluster_draft_api
+    context = MagicMock(invoked_function_arn=PLATFORM_FUNCTION)
+    if case == "spoofed-header":
+        event["headers"]["X-Function-Arn"] = PLATFORM_FUNCTION
+        event["requestContext"]["accountId"] = "905000000001"
+        context = None
+    elif case == "target-owner":
+        body["externalIdSecretArn"] = body["externalIdSecretArn"].replace("905000000001", "123456789012")
+    elif case == "wrong-tenant":
+        body["externalIdSecretArn"] = body["externalIdSecretArn"].replace("CUS-test", "CUS-other")
+    else:
+        body["externalIdSecretArn"] = "invalid-reference"
+    event["body"] = json.dumps(body)
+    result = cluster_handler.lambda_handler(event, context)
+    assert result["statusCode"] == status
+    assert json.loads(result["body"])["error"]["code"] == code
+    assert body["externalIdSecretArn"] not in result["body"]
+    repo.save.assert_not_called()
+    repo.record.assert_not_called()
+    repo.create_system_repository.assert_not_called()
+    customer_repo.idempotency_put.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["arn", "ARN", "secretArn", "string"])
+def test_uses_platform_region_even_when_customer_region_differs(source):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    baseline = repo.active_environment_snapshot.return_value[1]["configuration"]
+    baseline["location"]["region"] = "eu-west-1"
+    arn = body["externalIdSecretArn"]
+    contract = baseline["extensions"]["provisioningContract"]
+    contract["provisioningSecrets"] = [arn if source == "string" else {source: arn}]
+    Service(repo, "correlation").create(body, function_arn=PLATFORM_FUNCTION)
+    repo.save.assert_called_once()
+
+
+def assert_draft_rejected(repo, body, code, function_arn=PLATFORM_FUNCTION, status=422):
+    with pytest.raises(ApiError) as error:
+        Service(repo, "correlation").create(body, function_arn=function_arn)
+    assert (error.value.status, error.value.code) == (status, code)
+    assert body["externalIdSecretArn"] not in json.dumps(error.value.payload("correlation"))
+    repo.active_github_connection.assert_not_called()
+    repo.save.assert_not_called()
+    repo.create_system_repository.assert_not_called()
+    repo.record.assert_not_called()
+
+
+@pytest.mark.parametrize("old, new, reason", [
+    ("905000000001", "123456789012", "ACCOUNT_MISMATCH"),
+    ("905000000001", "999999999999", "ACCOUNT_MISMATCH"),
+    ("arn:aws:", "arn:aws-cn:", "ACCOUNT_MISMATCH"),
+    ("ap-south-1", "us-east-1", "ACCOUNT_MISMATCH"),
+    ("provisioning/", "discovery/", "ACCOUNT_MISMATCH"),
+    ("CUS-test", "CUS-test-other", "NOT_APPROVED"),
+    ("CUS-test", "CUS-Test", "NOT_APPROVED"),
+    ("123456789012", "999999999999", "NOT_APPROVED"),
+    ("external-id", "nested/external-id", "NOT_APPROVED"),
+    ("external-id", "external-id-copy", "NOT_APPROVED"),
+    ("-Ab12Cd", "", "NOT_APPROVED"),
+    ("-Ab12Cd", "-Ab12Cd7", "NOT_APPROVED"),
+])
+def test_invalid_secret_rejected_even_when_in_approved_list(old, new, reason):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    arn = body["externalIdSecretArn"].replace(old, new)
+    body["externalIdSecretArn"] = arn
+    baseline = repo.active_environment_snapshot.return_value[1]["configuration"]
+    baseline["extensions"]["provisioningContract"]["provisioningSecrets"] = [arn]
+    assert_draft_rejected(repo, body, "PROVISIONING_SECRET_" + reason)
+
+
+@pytest.mark.parametrize("case", ["missing", "empty", "invalid", "recreated", "wrong-name", "null-contract"])
+def test_secret_must_match_the_approved_snapshot(case):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    extensions = repo.active_environment_snapshot.return_value[1]["configuration"]["extensions"]
+    contract = extensions["provisioningContract"]
+    if case == "missing":
+        del contract["provisioningSecrets"]
+    elif case == "empty":
+        contract["provisioningSecrets"] = []
+    elif case == "invalid":
+        contract["provisioningSecrets"] = [None, {}, 42]
+    elif case == "recreated":
+        body["externalIdSecretArn"] = body["externalIdSecretArn"].replace("Ab12Cd", "ReNew1")
+    elif case == "wrong-name":
+        contract["provisioningSecrets"][0]["name"] += "-other"
+    else:
+        extensions["provisioningContract"] = None
+    assert_draft_rejected(repo, body, "PROVISIONING_SECRET_NOT_APPROVED")
+
+
+@pytest.mark.parametrize("context_arn", [None, "", "arn:aws:lambda:ap-south-1:905000000001", 123])
+def test_missing_or_invalid_platform_identity_fails_closed(context_arn):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    assert_draft_rejected(repo, body, "PROVISIONING_CONTEXT_UNAVAILABLE", context_arn, 503)
+
+
+@pytest.mark.parametrize("old, new", [("123456789012", "905000000001"), ("arn:aws:", "arn:aws-cn:")])
+def test_platform_secret_does_not_relax_target_role_validation(old, new):
+    repo = repository("CLOUD_ENGINEER", missing_cluster=True)
+    body = platform_request(repo)
+    body["provisioningRoleArn"] = body["provisioningRoleArn"].replace(old, new)
+    assert_draft_rejected(repo, body, "PROVISIONING_ROLE_ACCOUNT_MISMATCH")
+
+
+@pytest.mark.parametrize("case", ["other-secret", "other-role", "empty-catalogue", "foreign-owner"])
+def test_legacy_blueprint_requires_exact_pair_and_cannot_override_catalogue(case):
+    repo = repository("CLOUD_ENGINEER")
+    baseline = repo.active_environment_snapshot.return_value[1]["configuration"]
+    body = request()
+    function = LOCAL_FUNCTION
+    if case == "other-secret":
+        body["externalIdSecretArn"] += "-other"
+    elif case == "other-role":
+        body["provisioningRoleArn"] = body["provisioningRoleArn"].replace("role/", "role/other/")
+    elif case == "empty-catalogue":
+        baseline["extensions"]["provisioningContract"]["provisioningSecrets"] = []
+    else:
+        function = PLATFORM_FUNCTION
+        arn = body["externalIdSecretArn"].replace("123456789012", "905000000001")
+        body["externalIdSecretArn"] = arn
+        baseline["clusters"][0]["provisioning"]["externalIdSecretArn"] = arn
+    assert_draft_rejected(repo, body, "PROVISIONING_SECRET_NOT_APPROVED", function)
+
+
+def test_cross_account_blueprint_accepts_scoped_pinned_pair():
+    repo = repository("CLOUD_ENGINEER")
+    body = platform_request(repo)
+    body["blueprintName"] = "default"
+    baseline = repo.active_environment_snapshot.return_value[1]["configuration"]
+    del baseline["extensions"]["provisioningContract"]["provisioningSecrets"]
+    baseline["clusters"][0]["provisioning"]["externalIdSecretArn"] = body["externalIdSecretArn"]
+    Service(repo, "correlation").create(body, function_arn=PLATFORM_FUNCTION)
+    repo.save.assert_called_once()
+
+
+def create_draft(repo, body):
+    return Service(repo, "correlation", MagicMock()).create(body, function_arn=LOCAL_FUNCTION)
+
+
 def test_create_pins_active_environment_approved_version(monkeypatch):
     monkeypatch.setenv("TERRAFORM_ARTIFACT_BUCKET", "state-bucket")
     monkeypatch.setenv("TERRAFORM_STATE_KMS_KEY_ARN", "arn:aws:kms:ap-south-1:123456789012:key/test")
     monkeypatch.setenv("AWS_REGION", "ap-south-1")
     repo = repository("CLOUD_ENGINEER")
-    created = Service(repo, "correlation", MagicMock()).create(request())
+    created = create_draft(repo, request())
     assert created["environmentApprovedVersion"] == 7
     assert created["terraformStateKey"].endswith("navigan-dev-01/terraform.tfstate")
     saved = repo.save.call_args.args[0]
@@ -477,7 +689,7 @@ def test_cognito_directory_uses_stable_user_subjects(monkeypatch):
 
 def test_create_owns_configuration_and_provisioning_on_cluster_request():
     repo = repository("CLOUD_ENGINEER")
-    created = Service(repo, "correlation", MagicMock()).create(request())
+    created = create_draft(repo, request())
     assert created["configuration"]["kubernetesVersion"] == "1.33"
     assert created["configuration"]["blueprintName"] == "default"
     assert created["configuration"]["nodeGroups"][0]["purpose"] == "SYSTEM"
@@ -514,10 +726,10 @@ def test_cluster_storage_requires_an_explicit_approved_environment_capability(co
     service = Service(repo, "correlation")
     if expected_error:
         with pytest.raises(ApiError) as error:
-            service.create(body)
+            service.create(body, function_arn=LOCAL_FUNCTION)
         assert error.value.code == expected_error
     else:
-        created = service.create(body)
+        created = service.create(body, function_arn=LOCAL_FUNCTION)
         assert created["terraformModuleVersion"] == "1.1.0"
         assert created["configuration"]["ebsCsi"] == (
             approved["configuration"]["extensions"]["provisioningContract"]["ebsCsi"]
@@ -526,63 +738,51 @@ def test_cluster_storage_requires_an_explicit_approved_environment_capability(co
 
 def test_create_accepts_another_version_from_the_approved_contract():
     repo = repository("CLOUD_ENGINEER")
-    created = Service(repo, "correlation", MagicMock()).create(
-        {**request(), "kubernetesVersion": "1.34"}
-    )
+    created = create_draft(repo, {**request(), "kubernetesVersion": "1.34"})
     assert created["configuration"]["kubernetesVersion"] == "1.34"
 
 
 def test_create_rejects_version_outside_the_approved_contract():
     repo = repository("CLOUD_ENGINEER")
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(
-            {**request(), "kubernetesVersion": "1.36"}
-        )
+        create_draft(repo, {**request(), "kubernetesVersion": "1.36"})
     assert error.value.code == "KUBERNETES_VERSION_NOT_APPROVED"
 
 
 def test_create_rejects_unsupported_version_from_the_approved_contract():
     repo = repository("CLOUD_ENGINEER")
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(
-            {**request(), "kubernetesVersion": "1.35"}
-        )
+        create_draft(repo, {**request(), "kubernetesVersion": "1.35"})
     assert error.value.code == "KUBERNETES_VERSION_NOT_APPROVED"
 
 
 def test_private_blueprint_rejects_public_endpoint_access():
     repo = repository("CLOUD_ENGINEER")
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(
-            {**request(), "endpointAccess": "PUBLIC_AND_PRIVATE"}
-        )
+        create_draft(repo, {**request(), "endpointAccess": "PUBLIC_AND_PRIVATE"})
     assert error.value.code == "ENDPOINT_ACCESS_NOT_APPROVED"
 
 
 def test_create_captures_optional_description():
     repo = repository("CLOUD_ENGINEER")
-    created = Service(repo, "correlation", MagicMock()).create(
-        {**request(), "description": "Blue-green migration cluster."}
-    )
+    created = create_draft(repo, {**request(), "description": "Blue-green migration cluster."})
     assert created["description"] == "Blue-green migration cluster."
 
     repo_without = repository("CLOUD_ENGINEER")
-    created_without = Service(repo_without, "correlation", MagicMock()).create(request())
+    created_without = create_draft(repo_without, request())
     assert created_without["description"] is None
 
 
 def test_create_requires_environment_cluster_blueprint():
     repo = repository("CLOUD_ENGINEER", missing_cluster=True)
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(request())
+        create_draft(repo, request())
     assert error.value.code == "CLUSTER_BLUEPRINT_NOT_APPROVED"
 
 
 def test_create_uses_approved_environment_catalogue_without_named_blueprint():
     repo = repository("CLOUD_ENGINEER", missing_cluster=True)
-    created = Service(repo, "correlation", MagicMock()).create(
-        {**request(), "blueprintName": "environment-default"}
-    )
+    created = create_draft(repo, platform_request(repo, platform="123456789012"))
     assert created["configuration"]["blueprintName"] == "environment-default"
     assert created["configuration"]["kubernetesVersion"] == "1.33"
     assert created["configuration"]["nodeGroups"][0]["instanceTypes"] == [
@@ -603,7 +803,7 @@ def test_create_rejects_undersized_system_node_group():
     )
 
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(request())
+        create_draft(repo, request())
 
     assert error.value.code == "SYSTEM_NODE_GROUP_CAPACITY_REQUIRED"
 
@@ -620,7 +820,7 @@ def test_create_rejects_micro_system_node_group():
     )
 
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(request())
+        create_draft(repo, request())
 
     assert error.value.code == "SYSTEM_NODE_GROUP_INSTANCE_TYPE_UNSUPPORTED"
 
@@ -918,8 +1118,8 @@ def test_eks_module_attaches_a_shared_managed_security_group_to_every_node_pool(
 def test_create_rejects_provisioning_role_from_another_account():
     repo = repository("CLOUD_ENGINEER")
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(
-            {
+        create_draft(
+            repo, {
                 **request(),
                 "provisioningRoleArn":
                     "arn:aws:iam::999999999999:role/NaviganProvisioningRole",
@@ -932,7 +1132,7 @@ def test_create_rejects_provisioning_role_from_another_account():
 def test_architect_cannot_author_cluster_request():
     repo = repository("PLATFORM_ARCHITECT", user="architect")
     with pytest.raises(ApiError) as error:
-        Service(repo, "correlation", MagicMock()).create(request())
+        create_draft(repo, request())
     assert error.value.status == 403
 
 

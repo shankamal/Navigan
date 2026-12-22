@@ -284,7 +284,7 @@ def execution_logs(row):
     }
 
 
-def execute(event, principal, correlation):
+def execute(event, principal, correlation, *, function_arn=None):
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = path_of(event)
     if path != BASE and not path.startswith(BASE + "/"):
@@ -678,7 +678,7 @@ def execute(event, principal, correlation):
                 access.require("cluster.apply")
             service = Service(repo, correlation)
             value = (
-                service.create(body)
+                service.create(body, function_arn=function_arn)
                 if not identifier
                 else service.change(identifier, action or "update", body)
             )
@@ -697,7 +697,10 @@ def lambda_handler(event, context):
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     correlation = headers.get("x-correlation-id") or str(uuid.uuid4())
     try:
-        return execute(event, Principal.from_event(event), correlation)
+        return execute(
+            event, Principal.from_event(event), correlation,
+            function_arn=getattr(context, "invoked_function_arn", None),
+        )
     except ApiError as error:
         return response(error.status, error.payload(correlation), correlation)
     except ValidationError as validation_error:
