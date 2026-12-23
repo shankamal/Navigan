@@ -101,6 +101,7 @@ class GitHubAuthorizationRequest(Model):
 
 
 class CompleteGitHubAuthorization(Model):
+    code: str = Field(min_length=1, max_length=512, pattern=r"^[A-Za-z0-9._-]+$", repr=False)
     version: int = Field(gt=0)
     state: str = Field(min_length=32, max_length=256)
     installationId: int = Field(gt=0)

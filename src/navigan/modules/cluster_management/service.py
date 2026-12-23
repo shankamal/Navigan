@@ -1,8 +1,8 @@
 import copy
-import re
 import hashlib
+import json
+import re
 import os
-import secrets
 import uuid
 from datetime import datetime, timezone
 from pydantic import ValidationError
@@ -12,6 +12,7 @@ from .models import EbsCsiConfiguration
 from .repository import serialize
 from .provisioning import Provisioner
 from .github_app import GitHubApp
+from .github_owner import OwnerSignIn
 from .system_repository import EBS_STORAGE_APPLICATION, EBS_STORAGE_DIRECTORY, render_ebs_storage
 
 
@@ -319,6 +320,7 @@ class Service:
                     "name": repository_name,
                     "revisionPolicy": "SIGNED_IMMUTABLE",
                     "connectionStatus": "ACTIVE" if connection else "AUTHORIZATION_REQUIRED",
+                    "ownerVerified": bool(connection),
                     **(
                         {"connectionId": connection["connection_id"]}
                         if connection
@@ -387,7 +389,7 @@ class Service:
         slug = re.sub(r"[^a-z0-9]+", "-", str(value).lower()).strip("-")
         return slug or "cluster"
 
-    def begin_github_authorization(self, identifier, body):
+    def _github_request(self, identifier, body):
         cluster = self.repo.get(identifier, lock=True)
         if cluster["version"] != body["version"]:
             raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
@@ -403,80 +405,80 @@ class Service:
                 "GITHUB_AUTHORIZATION_NOT_AVAILABLE",
                 "GitHub organization authorization is available for a submitted, approved, active, or bootstrap-failed cluster.",
             )
-        app_slug = os.environ.get("GITHUB_APP_SLUG", "").strip()
-        if not app_slug:
-            raise ApiError(
-                503,
-                "GITHUB_APP_NOT_CONFIGURED",
-                "The platform GitHub App is not configured.",
-            )
-        state = secrets.token_urlsafe(32)
-        details = self.repo.begin_github_authorization(
-            cluster, hashlib.sha256(state.encode()).hexdigest()
+
+        repository = cluster["configuration"].get("platformBaseline", {}).get("repository", {})
+        if not repository.get("organization") or not repository.get("name"):
+            raise ApiError(409, "SYSTEM_REPOSITORY_NOT_CONFIGURED", "Review the system repository settings.")
+        return cluster, repository
+
+    def _github_state(self, cluster, repository, state):
+        # Store a request-bound digest in the single-use authorization table.
+        scope = [
+            "github-owner-v1", os.getenv("GITHUB_APP_ID"), os.getenv("GITHUB_APP_CLIENT_ID"),
+            os.getenv("GITHUB_APP_CALLBACK_URL"), self.repo.principal.user_id,
+            cluster["customer_id"], cluster["cluster_id"],
+            cluster["version"], repository["organization"].lower(), repository["name"], state,
+        ]
+        return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
+    def begin_github_authorization(self, identifier, body, github_app=None):
+        cluster, repository = self._github_request(identifier, body)
+        login = OwnerSignIn.configured()
+        flow = login.begin(github_app or GitHubApp(), repository["organization"])
+        # The installation redirect is only a hint. Only the distinct OAuth
+        # state can complete the flow, including for an existing installation.
+        digest = self._github_state(cluster, repository, flow.get("ownerState", flow["state"]))
+        details = self.repo.begin_github_authorization(cluster, digest)
+        return {**details, **flow, "status": "AUTHORIZATION_REQUIRED", "expiresInSeconds": 900}
+
+    def _ensure_system_repository(self, cluster, installation_id, app):
+        identifier = cluster["cluster_id"]
+        expected = cluster["configuration"]["platformBaseline"]["repository"]
+        record = self.repo.system_repository(identifier, lock=True)
+        if (record["organization_login"].casefold() != expected["organization"].casefold()
+                or record["repository_name"] != expected.get("name")):
+            raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "Review the registered system repository.")
+        verified = app.ensure_private_repository(
+            installation_id, record["organization_login"], record["repository_name"],
+            registered=record.get("repository_id") is not None,
         )
-        return {
-            **details,
-            "status": "AUTHORIZATION_REQUIRED",
-            "authorizationUrl": (
-                f"https://github.com/apps/{app_slug}/installations/new"
-                f"?state={state}"
-            ),
-            "state": state,
-            "expiresInSeconds": 900,
-        }
+        if record.get("repository_id") is not None and record["repository_id"] != verified["id"]:
+            raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "The registered GitHub repository ID changed.")
+        self.repo.mark_system_repository_active(identifier, verified)
+        return verified
 
     def complete_github_authorization(self, identifier, body, github_app=None):
-        cluster = self.repo.get(identifier, lock=True)
-        if cluster["version"] != body["version"]:
-            raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
-        expected_organization = cluster["configuration"]["platformBaseline"][
-            "repository"
-        ]["organization"]
-        installation = (github_app or GitHubApp()).installation(
-            body["installationId"]
-        )
-        account = installation.get("account") or {}
-        if (
-            installation.get("target_type") != "Organization"
-            or str(account.get("login", "")).lower()
-            != str(expected_organization).lower()
-        ):
-            raise ApiError(
-                422,
-                "GITHUB_ORGANIZATION_MISMATCH",
-                "The GitHub App must be installed on the organization selected in this cluster request.",
-            )
-        permissions = installation.get("permissions") or {}
-        if (
-            permissions.get("administration") != "write"
-            or permissions.get("contents") != "write"
-        ):
-            raise ApiError(
-                422,
-                "GITHUB_APP_PERMISSIONS_INSUFFICIENT",
-                "The GitHub App installation must allow repository administration and contents write access.",
-            )
+        cluster, repository = self._github_request(identifier, body)
+        expected_organization = repository["organization"]
+        digest = self._github_state(cluster, repository, body["state"])
+        state = self.repo.lock_github_authorization(cluster, digest)
+        login = OwnerSignIn.configured()
+        app = github_app or GitHubApp()
+        installation = app.installation(body["installationId"])
+        login.validate_installation(installation, expected_organization, body["installationId"])
+        proof = login.verify_owner(app, installation, body["state"], body["code"])
+        # Record a scoped receipt alongside the granted permissions. Never persist
+        # OAuth codes, user tokens, refresh tokens or the PKCE verifier.
+        permissions = {**installation["permissions"], "_naviganOwner": {
+            **proof, "customerId": cluster["customer_id"], "organization": expected_organization.lower(),
+            "verifiedAt": datetime.now(timezone.utc).isoformat(),
+        }}
         value = self.repo.complete_github_authorization(
             cluster,
-            hashlib.sha256(body["state"].encode()).hexdigest(),
+            digest,
+            state,
             body["installationId"],
             permissions,
         )
         old = copy.deepcopy(cluster)
-        repository = cluster["configuration"]["platformBaseline"]["repository"]
         repository.update(
             {
                 "connectionId": value["connectionId"],
                 "connectionStatus": "ACTIVE",
+                "ownerVerified": True,
             }
         )
-        system_repository = self.repo.system_repository(identifier, lock=True)
-        github_repository = (github_app or GitHubApp()).ensure_private_repository(
-            body["installationId"],
-            value["organization"],
-            system_repository["repository_name"],
-        )
-        self.repo.mark_system_repository_active(identifier, github_repository)
+        github_repository = self._ensure_system_repository(cluster, body["installationId"], app)
         repository.update(
             {
                 "status": "ACTIVE",
@@ -566,29 +568,30 @@ class Service:
                         row["customer_id"], organization
                     )
                     if connection:
+                        app = GitHubApp()
+                        installed = app.installation(connection["installation_id"])
+                        OwnerSignIn.configured().validate_installation(
+                            installed, organization, connection["installation_id"],
+                        )
+                        if installed["account"]["id"] != connection["permissions"]["_naviganOwner"]["organizationId"]:
+                            raise ApiError(409, "GITHUB_ORGANIZATION_MISMATCH", "Reconnect the approved organization.")
                         self.repo.bind_system_repository_connection(
                             row["cluster_id"], connection["connection_id"]
                         )
-                        system_repository = self.repo.system_repository(
-                            row["cluster_id"], lock=True
-                        )
-                        github_repository = GitHubApp().ensure_private_repository(
-                            connection["installation_id"],
-                            organization,
-                            system_repository["repository_name"],
-                        )
-                        self.repo.mark_system_repository_active(
-                            row["cluster_id"], github_repository
+                        github_repository = self._ensure_system_repository(
+                            row, connection["installation_id"], app,
                         )
                         repository_configuration.update(
                             {
                                 "connectionId": connection["connection_id"],
                                 "connectionStatus": "ACTIVE",
+                                "ownerVerified": True,
                                 "status": "ACTIVE",
                                 "url": github_repository["html_url"],
                             }
                         )
                     else:
+                        repository_configuration["ownerVerified"] = False
                         repository_configuration["connectionStatus"] = (
                             "AUTHORIZATION_REQUIRED"
                         )

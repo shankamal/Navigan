@@ -1,0 +1,291 @@
+"""GitHub authorization boundaries for the cluster API. No live GitHub calls."""
+import json
+from contextlib import nullcontext
+from copy import deepcopy
+from unittest.mock import MagicMock
+
+import pytest
+
+from test_cluster import repository, row
+from navigan.modules.cluster_management import handler, github_owner
+from navigan.modules.cluster_management.github_app import GitHubApp
+from navigan.modules.cluster_management.service import Service
+from navigan.shared.access import EffectiveAccess, Scope
+from navigan.shared.errors import ApiError
+
+from navigan.modules.cluster_management.repository import Repository
+
+
+def test_retry_retires_pending_sessions_without_database_delete():
+    db = MagicMock()
+    db.execute.return_value.fetchone.side_effect = [
+        {"organization_login": "keystone", "repository_name": "demo-system"},
+        {"connection_id": "GHC-1"},
+    ]
+    cluster = {
+        "cluster_id": "CLU-1", "customer_id": "CUS-1",
+        "configuration": {"platformBaseline": {"repository": {
+            "organization": "keystone", "name": "demo-system",
+        }}},
+    }
+    result = Repository(db, MagicMock(user_id="reviewer")).begin_github_authorization(cluster, "a" * 64)
+    assert result["connectionId"] == "GHC-1"
+    writes = [(sql, args) for (sql, args), _ in db.execute.call_args_list if not sql.startswith("SELECT")]
+    assert len(writes) == 2
+    assert writes[0] == (
+        "UPDATE cluster_management.github_app_authorization_states SET consumed_at=now() "
+        "WHERE connection_id=%s AND consumed_at IS NULL",
+        ["GHC-1"],
+    )
+    assert writes[1][0].startswith("INSERT INTO cluster_management.github_app_authorization_states")
+    assert writes[1][1][:3] == ["a" * 64, "GHC-1", "reviewer"]
+
+
+def configure_owner(monkeypatch, app, organization="Keystone"):
+    for key, value in {
+        "SLUG": "test-navigation", "ID": "30", "CLIENT_ID": "sample-app",
+        "CLIENT_SECRET_ARN": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:example-client",
+        "CALLBACK_URL": "https://navigan.example/github/callback",
+    }.items():
+        monkeypatch.setenv("GITHUB_APP_" + key, value)
+    app.secrets.get_secret_value.return_value = {"SecretString": "example-secret-for-tests-only"}
+    app.organization_installation.side_effect = ApiError(404, "MISSING", "Not installed")
+    app.installation.return_value = {
+        "id": 12, "app_id": 30, "target_type": "Organization", "account": {"login": organization, "id": 9},
+        "permissions": {"contents": "write", "administration": "write", "members": "read"},
+    }
+    owner = {"state": "active", "role": "admin", "user": {"id": 7},
+             "organization": {"id": 9, "login": organization.lower()}}
+
+    def respond(url, *, token=None, form=None):
+        if url == "https://github.com/login/oauth/access_token":
+            return {"access_token": "unit-user-token", "token_type": "bearer"}
+        assert token == "unit-user-token"
+        if url.startswith("https://api.github.com/user/memberships/orgs/"):
+            return owner
+        assert url.startswith("https://api.github.com/user/installations?")
+        return {"installations": [app.installation.return_value]}
+
+    monkeypatch.setattr(github_owner, "_request", MagicMock(side_effect=respond))
+
+
+@pytest.fixture(name="flow")
+def github_flow(monkeypatch):
+    value = row("UNDER_REVIEW")
+    value["configuration"]["platformBaseline"] = {
+        "repository": {"organization": "keystone", "name": "demo-system",
+                       "connectionStatus": "AUTHORIZATION_REQUIRED"}
+    }
+    repo = repository("PLATFORM_ARCHITECT", value, "architect")
+    repo.begin_github_authorization.return_value = {"connectionId": "GHC-test"}
+    repo.complete_github_authorization.return_value = {
+        "connectionId": "GHC-test", "organization": "keystone", "installationId": 12,
+    }
+    repo.system_repository.return_value = {"organization_login": "keystone", "repository_name": "demo-system"}
+    app = MagicMock()
+    configure_owner(monkeypatch, app)
+    app.ensure_private_repository.return_value = {
+        "id": 123, "html_url": "https://github.com/keystone/demo-system",
+    }
+    planner = MagicMock()
+    planner.start.return_value = ("job-1", "scope")
+    return Service(repo, "trace", planner), app, value
+
+
+def callback():
+    return {"version": 1, "state": "a" * 43, "installationId": 12, "code": "test-code"}
+
+
+@pytest.mark.parametrize("status", ["UNDER_REVIEW", "APPROVED", "ACTIVE", "BOOTSTRAP_FAILED"])
+def test_connect_private_system_repo_and_only_resume_preapproved_plan(flow, status):
+    service, app, value = flow
+    value["status"] = status
+    start = service.begin_github_authorization("CLU-test", {"version": 1}, app)
+    assert start["authorizationUrl"] == f"https://github.com/apps/test-navigation/installations/new?state={start['state']}"
+    assert start["expiresInSeconds"] == 900
+    digest = service.repo.begin_github_authorization.call_args.args[1]
+    assert len(digest) == 64 and start["state"] not in digest
+    result = service.complete_github_authorization("CLU-test", {**callback(), "state": start["ownerState"]}, app)
+    service.repo.lock_github_authorization.assert_called_once_with(value, digest)
+    assert service.repo.complete_github_authorization.call_args.args[1] == digest
+    assert result["clusterVersion"] == 2
+    assert value["configuration"]["platformBaseline"]["repository"]["connectionStatus"] == "ACTIVE"
+    assert value["configuration"]["platformBaseline"]["repository"]["ownerVerified"] is True
+    app.ensure_private_repository.assert_called_once_with(12, "keystone", "demo-system", registered=False)
+    if status == "APPROVED":
+        assert value["status"] == "PLAN_RUNNING"
+        service.provisioner.start.assert_called_once()
+        assert service.provisioner.start.call_args.args[0] == "plan"
+    else:
+        assert value["status"] == status
+        service.provisioner.start.assert_not_called()
+
+
+def test_state_is_bound_to_the_actor_customer_cluster_version_repository_and_nonce(flow):
+    service, _, value = flow
+
+    def digest(cluster, nonce="a"):
+        return service._github_state(cluster, cluster["configuration"]["platformBaseline"]["repository"], nonce)
+
+    original = digest(value)
+    for key in ("customer_id", "cluster_id", "version"):
+        assert digest({**value, key: "other"}) != original
+    for key in ("organization", "name"):
+        other = deepcopy(value)
+        other["configuration"]["platformBaseline"]["repository"][key] = "other"
+        assert digest(other) != original
+    assert digest(value, "b") != original
+    service.repo.principal = MagicMock(user_id="other")
+    assert digest(value) != original
+
+
+@pytest.mark.parametrize("case", ["stale", "ineligible", "no-repository", "used"])
+def test_invalid_request_is_rejected_before_github(flow, case):
+    service, app, value = flow
+    if case == "stale":
+        value["version"] += 1
+    if case == "ineligible":
+        value["status"] = "REJECTED"
+    if case == "no-repository":
+        value["configuration"].clear()
+    if case == "used":
+        service.repo.lock_github_authorization.side_effect = ApiError(422, "EXPIRED", "Expired")
+    with pytest.raises(ApiError):
+        service.complete_github_authorization("CLU-test", callback(), app)
+    app.installation.assert_not_called()
+    service.repo.complete_github_authorization.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"target_type": "User"}, {"account": {"login": "other"}}, {"suspended_at": "2026-12-23"},
+    {"id": 45}, {"permissions": {"contents": "write"}}, {"permissions": {"administration": "write"}},
+])
+def test_invalid_installation_cannot_activate_connection(flow, change):
+    service, app, _ = flow
+    app.installation.return_value.update(change)
+    with pytest.raises(ApiError):
+        service.complete_github_authorization("CLU-test", callback(), app)
+    service.repo.complete_github_authorization.assert_not_called()
+    app.ensure_private_repository.assert_not_called()
+    service.provisioner.start.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"organization_login": "other"}, {"repository_name": "other"}, {"repository_id": 14}])
+def test_repository_binding_drift_stops_planning(flow, change):
+    service, app, value = flow
+    value["status"] = "APPROVED"
+    service.repo.system_repository.return_value.update(change)
+    with pytest.raises(ApiError, match="registered"):
+        service.complete_github_authorization("CLU-test", callback(), app)
+    service.repo.mark_system_repository_active.assert_not_called()
+    service.provisioner.start.assert_not_called()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("change", [{}, {"private": False}, {"visibility": "internal"},
+                                    {"full_name": "other/demo"}, {"html_url": "https://example.org/org/demo"}, {"id": None}])
+def test_created_or_existing_repository_is_private_and_exact(existing, change):
+    app = GitHubApp(MagicMock())
+    app.installation_token = MagicMock(return_value="test-only")
+    result = {"id": 2, "full_name": "Org/demo", "private": True, "html_url": "https://github.com/Org/demo", **change}
+    app._request = MagicMock(side_effect=([ApiError(422, "EXISTS", "Exists")] if existing else []) + [result])
+    if change:
+        with pytest.raises(ApiError):
+            app.ensure_private_repository(12, "org", "demo")
+    else:
+        assert app.ensure_private_repository(12, "org", "demo") == result
+    assert app._request.call_args_list[0].args[3]["private"] is True
+
+
+@pytest.mark.parametrize("route", ["authorize", "complete"])
+@pytest.mark.parametrize("grants,customer", [(set(), "CUS-test"), ({"cluster.approve"}, "CUS-other")])
+def test_revoked_access_denied_before_idempotency_replay(flow, monkeypatch, route, grants, customer):
+    service, _, _ = flow
+    evaluator = MagicMock()
+    evaluator.evaluate.return_value = EffectiveAccess(
+        "architect", "Architect", 1, frozenset(grants), (Scope("CUSTOMER", customer),),
+    )
+    cache = MagicMock()
+    monkeypatch.setattr(handler, "transaction", lambda: nullcontext(MagicMock()))
+    monkeypatch.setattr(handler, "Repository", lambda *_: service.repo)
+    monkeypatch.setattr(handler, "CustomerRepository", lambda *_: cache)
+    monkeypatch.setattr(handler, "AccessEvaluator", lambda _: evaluator)
+    result = handler.lambda_handler({
+        "rawPath": f"/api/v1/clusters/CLU-test/github/{route}",
+        "headers": {"Content-Type": "application/json", "Idempotency-Key": "replay-key", "If-Match": "1"},
+        "requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {
+            "sub": "architect", "roles": ["PLATFORM_ARCHITECT"], "customer_ids": ["CUS-test"],
+        }}}},
+        "body": json.dumps(callback() if route == "complete" else {"version": 1}),
+    }, None)
+    assert result["statusCode"] == 403
+    cache.idempotency_get.assert_not_called()
+
+
+def test_registered_repository_is_only_read_never_recreated():
+    app = GitHubApp(MagicMock())
+    app.repository_token = MagicMock(return_value={"token": "test-only"})
+    app._request = MagicMock(side_effect=ApiError(404, "MISSING", "Missing"))
+    with pytest.raises(ApiError, match="Missing"):
+        app.ensure_private_repository(12, "example", "demo", registered=True)
+    app._request.assert_called_once_with("GET", "/repos/example/demo", "test-only")
+
+
+def test_installation_conflict_does_not_bind_repository():
+    db = MagicMock()
+    db.execute.return_value.fetchone.side_effect = [{"connection_id": "GHC-1"}, None]
+    with pytest.raises(ApiError, match="cannot be linked"):
+        Repository(db, MagicMock(user_id="reviewer")).complete_github_authorization(
+            {"customer_id": "CUS-1"}, "a" * 64, {"connection_id": "GHC-1", "organization_login": "keystone"}, 12, {},
+        )
+    assert db.execute.call_count == 2
+
+
+def test_expiry_during_installation_check_blocks_activation():
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = None
+    with pytest.raises(ApiError, match="expired"):
+        Repository(db, MagicMock(user_id="reviewer")).complete_github_authorization(
+            {"customer_id": "CUS-1"}, "a" * 64, {"connection_id": "GHC-1", "organization_login": "keystone"}, 12, {},
+        )
+    db.execute.assert_called_once()
+
+
+def test_review_connect_then_approve_plans_once_against_the_registered_repository(flow, monkeypatch):
+    service, app, value = flow
+    monkeypatch.setattr("navigan.modules.cluster_management.service.GitHubApp", lambda: app)
+    value["status"] = "SUBMITTED"
+    value["workflow"] = {"submitted": {"by": "engineer"}}
+    reviewed = service.change("CLU-test", "review", {"version": 1})
+    assert reviewed["status"] == "UNDER_REVIEW"
+    authorization = service.begin_github_authorization("CLU-test", {"version": reviewed["version"]}, app)
+    result = service.complete_github_authorization(
+        "CLU-test", {"version": reviewed["version"], "installationId": 12, "state": authorization["ownerState"], "code": "test-code"}, app,
+    )
+    service.provisioner.start.assert_not_called()
+    service.repo.active_github_connection.return_value = {
+        "connection_id": "GHC-test", "installation_id": 12,
+        "permissions": service.repo.complete_github_authorization.call_args.args[4],
+    }
+    service.repo.system_repository.return_value["repository_id"] = 123
+    decision = {"version": result["clusterVersion"], "comments": "Reviewed"}
+    approved = service.change("CLU-test", "approve", decision)
+    assert approved["status"] == "PLAN_RUNNING"
+    app.ensure_private_repository.assert_called_with(12, "keystone", "demo-system", registered=True)
+    with pytest.raises(ApiError, match="Reload"):
+        service.change("CLU-test", "approve", decision)
+    service.provisioner.start.assert_called_once()
+    assert service.provisioner.start.call_args.args[0] == "plan"
+
+
+def test_mismatched_registered_organization_cannot_retire_other_sessions():
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = {
+        "organization_login": "other-org", "repository_name": "demo-system",
+    }
+    cluster = {"cluster_id": "CLU-test", "configuration": {"platformBaseline": {
+        "repository": {"organization": "keystone", "name": "demo-system"},
+    }}}
+    with pytest.raises(ApiError, match="registered"):
+        Repository(db, MagicMock()).begin_github_authorization(cluster, "a" * 64)
+    db.execute.assert_called_once()

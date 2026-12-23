@@ -356,6 +356,9 @@ export const clusters = {
       )
     ).data as {
       authorizationUrl: string;
+      ownerState?: string;
+      ownerAuthorizationUrl?: string;
+      installationId?: number;
       state: string;
       expiresInSeconds: number;
       organization: string;
@@ -366,11 +369,12 @@ export const clusters = {
     version: number,
     state: string,
     installationId: number,
+    code: string,
   ) =>
     (
       await apiClient.post(
         `${base}/${id}/github/complete`,
-        { version, state, installationId },
+        { version, state, installationId, code },
         { headers: writeHeaders({ key: crypto.randomUUID(), version }) },
       )
     ).data,
