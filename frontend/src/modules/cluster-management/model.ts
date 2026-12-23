@@ -43,10 +43,26 @@ export type ClusterLifecycleAction =
   | "start"
   | "delete";
 
+export function needsGitHubConnection(
+  status: string,
+  organization: string,
+  connectionStatus: string,
+  ownerVerified: boolean,
+) {
+  return (
+    Boolean(organization.trim()) &&
+    (connectionStatus !== "ACTIVE" ||
+      (!ownerVerified && ["UNDER_REVIEW", "APPROVED"].includes(status))) &&
+    ["UNDER_REVIEW", "APPROVED", "ACTIVE", "BOOTSTRAP_FAILED"].includes(status)
+  );
+}
+
 export function clusterLifecycleActions({
   status,
   canSubmit,
   canReview,
+  canApprove = canReview,
+  githubPending = false,
   canOperate,
   canDelete,
   certificationPassed,
@@ -54,13 +70,16 @@ export function clusterLifecycleActions({
   status: string;
   canSubmit: boolean;
   canReview: boolean;
+  canApprove?: boolean;
+  githubPending?: boolean;
   canOperate: boolean;
   canDelete: boolean;
   certificationPassed: boolean;
 }): ClusterLifecycleAction[] {
   if (canSubmit && ["DRAFT", "REJECTED"].includes(status)) return ["submit"];
   if (canReview && status === "SUBMITTED") return ["review"];
-  if (canReview && status === "UNDER_REVIEW") return ["approve", "reject"];
+  if (canReview && canApprove && status === "UNDER_REVIEW")
+    return githubPending ? ["reject"] : ["approve", "reject"];
   if (canReview && status === "FAILED") return ["plan"];
   if (canReview && status === "PLAN_READY")
     return certificationPassed ? ["apply"] : ["plan"];
