@@ -89,6 +89,9 @@ class GitHubApp:
                 "GitHub could not complete the organization repository request.",
             ) from None
 
+    def organization_installation(self, organization):
+        return self._request("GET", f"/orgs/{quote(organization, safe='')}/installation", self._jwt())
+
     def installation(self, installation_id):
         try:
             return self._request(
@@ -137,7 +140,27 @@ class GitHubApp:
             repositories=[repository_name],
         )
 
-    def ensure_private_repository(self, installation_id, organization, name):
+    def ensure_private_repository(self, installation_id, organization, name, *, registered=False):
+        if registered:
+            # A rename or transfer must never cause a second repository to be created.
+            token = self.repository_token(installation_id, name)["token"]
+            repository = self._request("GET", f"/repos/{organization}/{name}", token)
+        else:
+            repository = self._create_or_find_repository(installation_id, organization, name)
+        if repository.get("private") is not True or repository.get("visibility", "private") != "private":
+            raise ApiError(
+                409, "GITHUB_REPOSITORY_NOT_PRIVATE", "The system repository must be private.",
+            )
+        expected = f"{organization}/{name}".casefold()
+        if (str(repository.get("full_name")).casefold() != expected
+                or str(repository.get("html_url")).casefold() != f"https://github.com/{expected}"
+                or type(repository.get("id")) is not int or repository["id"] <= 0):
+            raise ApiError(
+                409, "SYSTEM_REPOSITORY_MISMATCH", "GitHub returned a different system repository.",
+            )
+        return repository
+
+    def _create_or_find_repository(self, installation_id, organization, name):
         token = self.installation_token(installation_id)
         try:
             return self._request(
@@ -157,16 +180,7 @@ class GitHubApp:
         except ApiError as error:
             if error.status != 422:
                 raise
-            repository = self._request(
-                "GET", f"/repos/{organization}/{name}", token
-            )
-            if not repository.get("private"):
-                raise ApiError(
-                    409,
-                    "GITHUB_REPOSITORY_NOT_PRIVATE",
-                    "The existing system repository must be private.",
-                )
-            return repository
+            return self._request("GET", f"/repos/{organization}/{name}", token)
 
     def read_repository_file(self, installation_id, organization, repository_name, path, *, branch="main"):
         """Read an existing file with a token restricted to the selected system repo."""

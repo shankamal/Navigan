@@ -8,6 +8,7 @@ import {
   platformComponentInventorySchema,
   clusterToolAccessSchema,
   clusterLifecycleActions,
+  needsGitHubConnection,
   shouldShowClusterExecutionPanel,
   supportedEksVersions,
   type ClusterInput,
@@ -490,4 +491,43 @@ describe("Cluster API contract", () => {
     expect(body.blueprintName).toBe("standard-private");
     expect(body.nodeGroups[0].desiredSize).toBe(1);
   });
+});
+
+describe("GitHub review steps", () => {
+  it.each([
+    ["SUBMITTED", "keystone", "AUTHORIZATION_REQUIRED", false, ["review"]],
+    ["UNDER_REVIEW", "keystone", "AUTHORIZATION_REQUIRED", true, ["reject"]],
+    ["UNDER_REVIEW", "keystone", "ACTIVE", false, ["approve", "reject"]],
+    ["UNDER_REVIEW", "", "", false, ["approve", "reject"]],
+    ["APPROVED", "keystone", "AUTHORIZATION_REQUIRED", true, []],
+    ["PLAN_RUNNING", "keystone", "AUTHORIZATION_REQUIRED", false, []],
+    ["ACTIVE", "keystone", "SUSPENDED", true, []],
+    ["BOOTSTRAP_FAILED", "keystone", "REVOKED", true, []],
+  ] as const)(
+    "resolves %s for %s (%s)",
+    (status, org, connection, connect, actions) => {
+      const githubPending = needsGitHubConnection(
+        status,
+        org,
+        connection,
+        connection === "ACTIVE",
+      );
+      expect(githubPending).toBe(connect);
+      const input = {
+        status,
+        githubPending,
+        canReview: true,
+        canApprove: true,
+        canSubmit: false,
+        canOperate: false,
+        canDelete: false,
+        certificationPassed: false,
+      };
+      expect(clusterLifecycleActions(input)).toEqual(actions);
+      if (status === "UNDER_REVIEW")
+        expect(
+          clusterLifecycleActions({ ...input, canApprove: false }),
+        ).toEqual([]);
+    },
+  );
 });

@@ -1,5 +1,17 @@
 # Navigan active task
 
+## 23 December 2026 — Hold the owner verification candidate for review
+
+The previously pending sign-in design was approved and implemented locally at 0dd55fa on fix/github-installation-cluster-review. See CURRENT_STATE.md for the test results, API compatibility change, release prerequisites and historical PROD differences.
+
+Next action is local review of the cumulative diff from acf4d7a. Obtain explicit publication approval before pushing or opening a PR. Verify hosted CI including the 13 Docker-only tests, then obtain separate merge approval. Reconcile the live Lambda package with the recorded releases and review coordinated GitHub App, API and UI settings before requesting rollout approval. Live acceptance must verify owner success and non-owner denial on the intended organization and private repository. No live sign-in, release or cluster plan is authorized by this local milestone. Keep the Keystone NAT and Elastic IP. Broader onboarding, provider work and migration remain deferred.
+
+## 23 December 2026 — Complete GitHub connection and cluster review only
+
+Local candidate on fix/github-installation-cluster-review through fa43ae2, based on acf4d7a. See CURRENT_STATE.md for verification and the production source differences. The operator has limited work to this milestone. Defer broader Cloud Connections, new provider integrations and migration.
+
+The next decision is approval for local GitHub user sign-in and read-only organization Members access to verify the installer owns the requested organization. Until approved, keep external onboarding on hold and preserve existing installations. Test denial, wrong organization, missing ownership, replay, retry and the correct owner before release. Confirm the production callback and application visibility separately with approval. Do not publish, merge, deploy, run a real plan or change the retained Keystone network without the applicable approval.
+
 ## 22 December 2026 — Hold the local #96 candidate for publication approval
 
 The remaining collection and resume work is complete locally on `fix/migration-saved-package-guidance` at `ca32fac`, including the earlier right-pane guidance. See CURRENT_STATE.md for the baseline, file list, tests and limits. The next action after explicit publication approval is to recheck GitHub main and branch differences, publish the reviewed branch, open the separate PR and verify hosted CI. Merge and deployment need separate approval. Do not activate #92 or #93.

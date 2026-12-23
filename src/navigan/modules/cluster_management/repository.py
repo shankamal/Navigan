@@ -1,4 +1,5 @@
 import math
+import os
 import hashlib
 import json
 import secrets
@@ -88,8 +89,14 @@ class Repository:
         return self.db.execute(
             "SELECT * FROM cluster_management.github_app_connections "
             "WHERE customer_id=%s AND lower(organization_login)=lower(%s) "
-            "AND status='ACTIVE' AND installation_id IS NOT NULL",
-            [customer_id, organization_login],
+            "AND status='ACTIVE' AND installation_id IS NOT NULL "
+            "AND permissions#>>'{_naviganOwner,appId}'=%s "
+            "AND permissions#>>'{_naviganOwner,installationId}'=installation_id::text "
+            "AND permissions#>>'{_naviganOwner,customerId}'=customer_id "
+            "AND permissions#>>'{_naviganOwner,organization}'=lower(organization_login) "
+            "AND permissions#>>'{_naviganOwner,organizationId}' IS NOT NULL "
+            "AND permissions#>>'{_naviganOwner,userId}' IS NOT NULL",
+            [customer_id, organization_login, os.getenv("GITHUB_APP_ID", "").strip()],
         ).fetchone()
 
     def bind_system_repository_connection(self, cluster_id, connection_id):
@@ -236,6 +243,10 @@ class Repository:
                 "SYSTEM_REPOSITORY_NOT_CONFIGURED",
                 "This cluster request has no system repository configuration.",
             )
+        expected = cluster["configuration"]["platformBaseline"]["repository"]
+        if (repository["organization_login"].casefold() != expected["organization"].casefold()
+                or repository["repository_name"] != expected["name"]):
+            raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "Review the registered system repository.")
         connection = self.db.execute(
             "SELECT * FROM cluster_management.github_app_connections "
             "WHERE customer_id=%s AND lower(organization_login)=lower(%s) FOR UPDATE",
@@ -258,7 +269,7 @@ class Repository:
         else:
             connection_id = connection["connection_id"]
         self.db.execute(
-            "DELETE FROM cluster_management.github_app_authorization_states "
+            "UPDATE cluster_management.github_app_authorization_states SET consumed_at=now() "
             "WHERE connection_id=%s AND consumed_at IS NULL",
             [connection_id],
         )
@@ -279,40 +290,62 @@ class Repository:
             "repositoryName": repository["repository_name"],
         }
 
-    def complete_github_authorization(
-        self, cluster, state_sha256, installation_id, permissions
-    ):
+    def lock_github_authorization(self, cluster, state_sha256):
+        repository = cluster["configuration"]["platformBaseline"]["repository"]
         state = self.db.execute(
             "SELECT s.connection_id,c.customer_id,c.organization_login "
             "FROM cluster_management.github_app_authorization_states s "
             "JOIN cluster_management.github_app_connections c USING(connection_id) "
+            "JOIN cluster_management.cluster_system_repositories r "
+            "ON lower(r.organization_login)=lower(c.organization_login) "
             "WHERE s.state_sha256=%s AND s.consumed_at IS NULL "
-            "AND s.expires_at>now() FOR UPDATE OF s,c",
-            [state_sha256],
+            "AND s.expires_at>clock_timestamp() AND s.requested_by=%s "
+            "AND c.customer_id=%s AND lower(c.organization_login)=lower(%s) "
+            "AND r.cluster_id=%s AND r.repository_name=%s FOR UPDATE OF c,s,r",
+            [
+                state_sha256, self.principal.user_id, cluster["customer_id"],
+                repository["organization"], cluster["cluster_id"], repository["name"],
+            ],
         ).fetchone()
-        if not state or state["customer_id"] != cluster["customer_id"]:
+        if not state:
             raise ApiError(
                 422,
                 "GITHUB_AUTHORIZATION_STATE_INVALID",
                 "The GitHub authorization request is invalid or has expired.",
             )
-        self.db.execute(
+        return state
+
+    def complete_github_authorization(
+        self, cluster, state_sha256, state, installation_id, permissions
+    ):
+        consumed = self.db.execute(
             "UPDATE cluster_management.github_app_authorization_states "
-            "SET consumed_at=now() WHERE state_sha256=%s",
-            [state_sha256],
-        )
-        self.db.execute(
+            "SET consumed_at=clock_timestamp() WHERE state_sha256=%s AND connection_id=%s "
+            "AND requested_by=%s AND consumed_at IS NULL AND expires_at>clock_timestamp() "
+            "RETURNING connection_id",
+            [state_sha256, state["connection_id"], self.principal.user_id],
+        ).fetchone()
+        if not consumed:
+            raise ApiError(
+                422, "GITHUB_AUTHORIZATION_STATE_INVALID",
+                "The GitHub authorization request is invalid or has expired.",
+            )
+        activated = self.db.execute(
             "UPDATE cluster_management.github_app_connections "
             "SET installation_id=%s,permissions=%s::jsonb,status='ACTIVE',"
             "updated_by=%s,updated_at=now() "
-            "WHERE connection_id=%s",
+            # Migration 021 permits separate customer grants for a shared organization.
+            "WHERE connection_id=%s AND customer_id=%s AND lower(organization_login)=lower(%s) "
+            "RETURNING connection_id",
             [
-                installation_id,
-                json_text(permissions),
-                self.principal.user_id,
-                state["connection_id"],
+                installation_id, json_text(permissions), self.principal.user_id,
+                state["connection_id"], cluster["customer_id"], state["organization_login"],
             ],
-        )
+        ).fetchone()
+        if not activated:
+            raise ApiError(
+                409, "GITHUB_INSTALLATION_CONFLICT", "This installation cannot be linked to this customer.",
+            )
         self.bind_system_repository_connection(
             cluster["cluster_id"], state["connection_id"]
         )

@@ -48,9 +48,11 @@ import { environments } from "@/modules/environment-management/services/environm
 import { customersService } from "@/modules/customer-management/services/customers";
 import { useClusterCount, useClusters } from "./hooks/queries";
 import { clusters } from "./service";
+import { beginGitHubReturn } from "./github-authorization";
 import setupStyles from "./cluster-setup-studio.module.css";
 import {
   clusterLifecycleActions,
+  needsGitHubConnection,
   shouldShowClusterExecutionPanel,
   supportedEksVersions,
 } from "./model";
@@ -224,8 +226,23 @@ function ClusterActionMenu({
   const popup = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<CSSProperties>();
+  const repository = objectValue(
+    objectValue(objectValue(cluster.configuration).platformBaseline).repository,
+  );
+  const pending = needsGitHubConnection(
+    cluster.status,
+    textValue(repository.organization, ""),
+    textValue(repository.connectionStatus, ""),
+    repository.ownerVerified === true,
+  );
   const menuActions = cluster.allowedActions.filter(
-    (action) => !hiddenDirectoryActions.has(action.code),
+    (action) =>
+      !hiddenDirectoryActions.has(action.code) &&
+      !(
+        cluster.status === "SUBMITTED" &&
+        ["APPROVE", "REJECT"].includes(action.code)
+      ) &&
+      !(pending && action.code === "APPROVE"),
   );
   useEffect(() => {
     if (!open) return;
@@ -1912,9 +1929,8 @@ export function NewClusterPage() {
                 </legend>
                 <p className="muted">
                   Navigan creates one private GitOps repository for this
-                  cluster’s approved platform services. Organization
-                  authorization is completed through the Navigan GitHub App
-                  after the request is approved.
+                  cluster’s approved platform services. During review, Navigan
+                  checks the GitHub connection before planning.
                 </p>
                 <div className="cluster-setup-grid">
                   <label className="field">
@@ -3079,16 +3095,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const configuration = objectValue(row.configuration);
   const platformBaseline = objectValue(configuration.platformBaseline);
   const systemRepository = objectValue(platformBaseline.repository);
-  const githubAuthorizationRequired =
-    [
-      "SUBMITTED",
-      "UNDER_REVIEW",
-      "APPROVED",
-      "ACTIVE",
-      "BOOTSTRAP_FAILED",
-    ].includes(row.status) &&
-    textValue(systemRepository.connectionStatus, "AUTHORIZATION_REQUIRED") !==
-      "ACTIVE";
+  const canApproveCluster = hasPermission(identity, "cluster.approve");
+  const organization = textValue(systemRepository.organization, "").trim();
+  const githubAuthorizationRequired = needsGitHubConnection(
+    row.status,
+    organization,
+    textValue(systemRepository.connectionStatus, ""),
+    systemRepository.ownerVerified === true,
+  );
+  const reviewNeedsGitHub =
+    githubAuthorizationRequired &&
+    ["UNDER_REVIEW", "APPROVED"].includes(row.status);
   const nodeGroups = arrayValue(configuration.nodeGroups);
   const recordedSystemGroup = nodeGroups.find(
     (group, index) =>
@@ -3487,18 +3504,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
           status: row.status,
           canSubmit: canSubmitCluster,
           canReview: canReviewCluster,
+          canApprove: canApproveCluster,
+          githubPending: githubAuthorizationRequired,
           canOperate,
           canDelete,
           certificationPassed,
         });
-  const actionPanelTab = [
-    "DRAFT",
-    "REJECTED",
-    "SUBMITTED",
-    "UNDER_REVIEW",
-  ].includes(row.status)
-    ? "overview"
-    : "operations";
+  const actionPanelTab =
+    reviewNeedsGitHub ||
+    ["DRAFT", "REJECTED", "SUBMITTED", "UNDER_REVIEW"].includes(row.status)
+      ? "overview"
+      : "operations";
   const act = async (action: (typeof actions)[number]) => {
     if (
       action === "apply" &&
@@ -3582,6 +3598,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
     }
   };
   const authorizeGitHubOrganization = async () => {
+    if (
+      reviewNeedsGitHub &&
+      actionComments.trim() &&
+      !window.confirm(
+        "Connecting to GitHub will discard your unsaved rejection reason. Continue?",
+      )
+    )
+      return;
     setBusy(true);
     setError(undefined);
     try {
@@ -3589,15 +3613,16 @@ export function ClusterRequestPage({ id }: { id: string }) {
         id,
         row.version,
       );
-      sessionStorage.setItem(
-        "navigan.github.authorization",
-        JSON.stringify({
-          clusterId: id,
-          version: row.version,
-          state: authorization.state,
-        }),
-      );
-      window.location.assign(authorization.authorizationUrl);
+      if (
+        authorization.organization.toLowerCase() !==
+          organization.toLowerCase() ||
+        authorization.repositoryName !== systemRepository.name
+      ) {
+        throw new Error(
+          "The GitHub organization or repository changed. Reload the request.",
+        );
+      }
+      window.location.assign(beginGitHubReturn(id, row.version, authorization));
     } catch (caught) {
       setError(caught);
       setBusy(false);
@@ -5816,33 +5841,42 @@ export function ClusterRequestPage({ id }: { id: string }) {
             <section className="panel panel-padding cluster-action-panel">
               <span className="eyebrow">NEXT ACTION</span>
               <h2>
-                {row.status === "DRAFT"
-                  ? "Submit for architecture review"
-                  : row.status === "SUBMITTED"
-                    ? "Begin independent review"
-                    : row.status === "UNDER_REVIEW"
-                      ? "Record review decision"
-                      : row.status === "PLAN_RUNNING"
-                        ? "Terraform checks are running"
-                        : row.status === "PLAN_READY"
-                          ? certificationPassed
-                            ? "Confirm and apply"
-                            : "Generate a certified plan"
-                          : row.status === "APPLYING"
-                            ? "Applying approved plan"
-                            : "Request status"}
+                {reviewNeedsGitHub
+                  ? canApproveCluster
+                    ? "Connect the GitHub organization"
+                    : "Waiting for GitHub connection"
+                  : row.status === "DRAFT"
+                    ? "Submit for architecture review"
+                    : row.status === "SUBMITTED"
+                      ? "Begin independent review"
+                      : row.status === "UNDER_REVIEW"
+                        ? "Record review decision"
+                        : row.status === "PLAN_RUNNING"
+                          ? "Terraform checks are running"
+                          : row.status === "PLAN_READY"
+                            ? certificationPassed
+                              ? "Confirm and apply"
+                              : "Generate a certified plan"
+                            : row.status === "APPLYING"
+                              ? "Applying approved plan"
+                              : "Request status"}
               </h2>
               <p className="muted">
-                Comments are saved in the request audit history.
+                {reviewNeedsGitHub
+                  ? !canApproveCluster
+                    ? `A platform architect must connect ${organization} before planning.`
+                    : row.status === "APPROVED"
+                      ? "Sign in to GitHub as an organization owner. Connecting verifies the private repository and starts planning. Applying the plan requires a separate decision."
+                      : `Sign in to GitHub as an owner of ${organization}. Install the app if prompted. Navigan checks membership and creates or verifies the private repository. Planning waits for approval.`
+                  : "Comments are saved in the request audit history."}
               </p>
-              {actions.length > 0 && (
+              {actions.length > 0 && !reviewNeedsGitHub && (
                 <label className="field">
-                  Action comments{" "}
-                  {actions.some((action) =>
-                    ["reject", "delete"].includes(action),
-                  )
-                    ? "*"
-                    : ""}
+                  {actions.includes("reject")
+                    ? "Review comments (required to reject)"
+                    : actions.includes("delete")
+                      ? "Action comments (required to delete)"
+                      : "Action comments"}
                   <textarea
                     rows={4}
                     maxLength={4000}
@@ -5853,57 +5887,84 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 </label>
               )}
               <div className="cluster-action-buttons">
-                {canReviewCluster && githubAuthorizationRequired && (
+                {canApproveCluster && githubAuthorizationRequired && (
                   <button
                     type="button"
                     disabled={busy}
-                    className="button button-primary"
+                    className={
+                      reviewNeedsGitHub || !actions.length
+                        ? "button button-primary"
+                        : "button button-secondary"
+                    }
                     onClick={() => void authorizeGitHubOrganization()}
                   >
-                    Connect{" "}
-                    {textValue(
-                      systemRepository.organization,
-                      "GitHub organization",
-                    )}
+                    Connect {organization}
+                    {row.status === "APPROVED" ? " and start planning" : ""}
                   </button>
                 )}
-                {actions.map((action) => (
-                  <button
-                    key={action}
-                    disabled={
-                      busy ||
-                      (["reject", "delete"].includes(action) &&
-                        !actionComments.trim()) ||
-                      (action === "apply" && !planConfirmed)
-                    }
-                    className={
-                      ["reject", "delete"].includes(action)
-                        ? "button button-danger"
-                        : "button button-primary"
-                    }
-                    onClick={() => void act(action)}
-                  >
-                    {action === "plan"
-                      ? "Generate certified plan"
-                      : action === "apply"
-                        ? "Apply certified plan"
-                        : action === "review"
-                          ? "Start review"
-                          : action === "stop"
-                            ? "Stop worker capacity"
-                            : action === "start"
-                              ? "Start worker capacity"
-                              : action === "delete"
-                                ? "Delete cluster"
-                                : action === "approve"
-                                  ? "Approve and generate plan"
-                                  : action.replace(/^./, (letter) =>
-                                      letter.toUpperCase(),
-                                    )}
-                  </button>
-                ))}
+                {reviewNeedsGitHub && actions.includes("reject") && (
+                  <details>
+                    <summary>Return for changes</summary>
+                    <label className="field">
+                      Reason for rejection *
+                      <textarea
+                        rows={3}
+                        maxLength={4000}
+                        value={actionComments}
+                        onChange={(event) =>
+                          setActionComments(event.target.value)
+                        }
+                        placeholder="Explain what needs to change."
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy || !actionComments.trim()}
+                      className="button button-danger"
+                      onClick={() => void act("reject")}
+                    >
+                      Reject
+                    </button>
+                  </details>
+                )}
+                {!reviewNeedsGitHub &&
+                  actions.map((action) => (
+                    <button
+                      key={action}
+                      disabled={
+                        busy ||
+                        (["reject", "delete"].includes(action) &&
+                          !actionComments.trim()) ||
+                        (action === "apply" && !planConfirmed)
+                      }
+                      className={
+                        ["reject", "delete"].includes(action)
+                          ? "button button-danger"
+                          : "button button-primary"
+                      }
+                      onClick={() => void act(action)}
+                    >
+                      {action === "plan"
+                        ? "Generate certified plan"
+                        : action === "apply"
+                          ? "Apply certified plan"
+                          : action === "review"
+                            ? "Start review"
+                            : action === "stop"
+                              ? "Stop worker capacity"
+                              : action === "start"
+                                ? "Start worker capacity"
+                                : action === "delete"
+                                  ? "Delete cluster"
+                                  : action === "approve"
+                                    ? "Approve and generate plan"
+                                    : action.replace(/^./, (letter) =>
+                                        letter.toUpperCase(),
+                                      )}
+                    </button>
+                  ))}
               </div>
-              {actions.length === 0 && (
+              {actions.length === 0 && !githubAuthorizationRequired && (
                 <p className="notice">
                   {[
                     "PLAN_RUNNING",

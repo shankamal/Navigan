@@ -570,6 +570,11 @@ def execute(event, principal, correlation, *, function_arn=None):
             )
             customer_repo.idempotency_put(operation, key, fingerprint, {"status": 202, "body": value})
             return response(202, value, correlation)
+        if begin_github_authorization or complete_github_authorization:
+            # A cached response must never bypass current authorization.
+            access.require("cluster.approve")
+            target = repo.get(identifier)
+            access.require_customer(target["customer_id"])
         if prepare_storage_gitops:
             access.require("cluster.apply")
             principal.require("PLATFORM_ARCHITECT")
@@ -653,11 +658,9 @@ def execute(event, principal, correlation, *, function_arn=None):
             value = Service(repo, correlation).migrate_system_node_group(identifier, body)
             status = 202
         elif begin_github_authorization:
-            access.require("cluster.approve")
             value = Service(repo, correlation).begin_github_authorization(identifier, body)
             status = 200
         elif complete_github_authorization:
-            access.require("cluster.approve")
             value = Service(repo, correlation).complete_github_authorization(identifier, body)
             status = 200
         elif prepare_storage_gitops:
