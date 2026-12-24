@@ -1,5 +1,17 @@
 # Navigan current state
 
+## 24 December 2026 — Fleet evidence and EKS creation safeguards
+
+The operator's checksum-verified WSL check returned six records, two archived and zero visible busy. All 49 requested CodeBuild records were returned, none in progress. There was no usable build ID for the archived PLAN_RUNNING record. Its history is unresolved. No archived row was edited. All three existing cluster state objects were present and system names matched. All reported groups had zero EKS health issues. These are EKS API observations, not a Kubernetes scheduling test.
+
+- dbs-sims-clus2, module 1.1.0, ACTIVE with two groups. System minimum and desired 2. Both labels and the taint matched.
+- New-dbs-demo-cluster, module 1.0.0, STOPPED with one managed group at 0/0. Both labels and the taint matched.
+- dbs-demo-cluster-creation, module 1.0.0, STOPPED with one managed group at 0/0. Platform label matched. The required purpose label and exact taint did not match. Both stopped clusters retain requested minimum and desired 2. Preserve each backend and capacity. No bulk changes.
+
+Keystone DMO v4 had an approved initial managed plan with no current state object in the prior check. The WSL Keystone profile returned NoCredentialsError. Target name, subnet checks and security-group IAM permissions remain unverified. Keep the three-addition plan on hold. The PROD image and its predecessor both bypassed managed protection for 1.0.0.
+
+Local fix/terraform-plan-certification commit 3783ecc adds a check of the requested EKS name through the existing customer role before certifying and applying create plans. Existing names, mismatched targets and access errors block creation. Includes 16 new test cases for target identity and existing pool protection. Local backend 3422 passed, 13 isolated container tests skipped. Lint passed on the two new changed files. The 27-file source and test patch Navigan_Terraform_Certification_v3.patch (11b899917610aa9120a91aaf7e6c20c5b3645d9fd477135057d5988b75dc5787) applies cleanly against GitHub main 6899dcc and matches the candidate excluding continuity notes. It supersedes v2. No publication, CI, merge, deployment, EKS mutation or apply.
+
 ## 23 December 2026 — GitHub owner sign-in verified locally
 
 The operator approved GitHub sign-in and read-only organization Members access for local implementation and regression testing. This resolves the pending design decision below. Local source commit 0dd55fad0931561dae6419b59679d17da22cc7d2 on fix/github-installation-cluster-review follows checkpoint 70ac390. GitHub main and origin/main matched acf4d7a70b9ee6228b990d04b96854d0252d4109. No publication, hosted CI, merge, live app configuration, deployment, provisioning or network change.

@@ -75,7 +75,9 @@ def test_legacy_purpose_default_is_checked_but_explicit_adopted_group_is_not_man
 
 
 @pytest.mark.parametrize("requested, packaged, enabled, accepted", [
-    ("1.0.0", "1.1.0", False, True),
+    ("1.0.0", "1.1.0", False, False),
+    ("1.0.0", "1.0.0", False, True),
+    ("1.1.0", "1.1.0", False, True),
     ("1.1.0", "1.1.0", True, True),
     ("1.1.0", "1.0.0", True, False),
     ("1.0.0", "1.1.0", True, False),

@@ -47,6 +47,10 @@ Parameters:
   TerraformRunnerImageUri:
     Type: String
     Description: Immutable ECR image URI for the Navigan Terraform runner
+  TerraformCertificationImageUri:
+    Type: String
+    Description: Approved digest-pinned runner for saved plans and their applies
+    AllowedPattern: '^.+@sha256:[a-f0-9]{64}$'
   ConnectorImageUri:
     Type: String
     Default: ''
@@ -254,6 +258,8 @@ Resources:
           Ref: IdentityUserPoolId
         TerraformRunnerImageUri:
           Ref: TerraformRunnerImageUri
+        TerraformCertificationImageUri:
+          Ref: TerraformCertificationImageUri
         ConnectorImageUri:
           Ref: ConnectorImageUri
         GitHubAppId:

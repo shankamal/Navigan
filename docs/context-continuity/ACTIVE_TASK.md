@@ -1,5 +1,13 @@
 # Navigan active task
 
+## 24 December 2026 — Keystone access and separate existing cluster review
+
+Fleet inspection finished. Do not repeat it for the missing Keystone credentials. Run Navigan_Keystone_Target_Check.sh (4a1b12c0136ea087763d4c94a570d3b71c6a2a659c712adc29d59724f6ad5009) in WSL for customer account 732343865059, ap-south-1. Uses existing CLI credentials or interactive login. Compare the DMO v4 network and the bootstrap role simulation with the recorded provisioning role. A simulation is advisory. Review IPv4 egress and installer reachability. Preserve the original plan for evidence and do not apply it.
+
+Keep the three established clusters unchanged. Review dbs-demo-cluster-creation separately before any remediation, including workload placement, system tolerations and absence of application capacity. Do not use adopted-pool migration or a blanket module switch. Require separate authorization and a Terraform plan scoped to the intended corrections, preserving stopped capacity. Review future legacy plan impact even for protected groups.
+
+Pending publication approval for the isolated certification diff based on 6899dcc, then CI and container checks. Verify release packaging against PROD, test reconciliation, preserve both runner layouts and the lifecycle digest, and review change set and rollback before release approval. No branch publication, merge, rollout, customer edits or apply authorized by the fleet result.
+
 ## 23 December 2026 — Hold the owner verification candidate for review
 
 The previously pending sign-in design was approved and implemented locally at 0dd55fa on fix/github-installation-cluster-review. See CURRENT_STATE.md for the test results, API compatibility change, release prerequisites and historical PROD differences.

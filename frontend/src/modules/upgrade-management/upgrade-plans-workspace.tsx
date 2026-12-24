@@ -1,4 +1,5 @@
 "use client";
+import { planCertified } from "../cluster-management/plan-certification";
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -536,6 +537,12 @@ export function UpgradePlansWorkspace({
     plan.execution.iacReconciliation !== null
       ? (plan.execution.iacReconciliation as Record<string, unknown>)
       : undefined;
+  const certifiedReconciliation = planCertified(
+    iacReconciliation?.certification,
+    iacReconciliation?.planSha256,
+    plan?.clusterId ?? "",
+    iacReconciliation?.planBuildId,
+  );
   const planSummary =
     iacReconciliation &&
     typeof iacReconciliation.planSummary === "object" &&
@@ -1426,7 +1433,9 @@ export function UpgradePlansWorkspace({
                 Boolean(plan.planSpec) &&
                 (!iacReconciliation ||
                   iacReconciliation.status === "FAILED" ||
-                  iacReconciliation.status === "BLOCKED") && (
+                  iacReconciliation.status === "BLOCKED" ||
+                  (iacReconciliation.status === "PLAN_READY" &&
+                    !certifiedReconciliation)) && (
                   <Button
                     disabled={action.isPending}
                     onClick={() => run("reconcile")}
@@ -1450,7 +1459,8 @@ export function UpgradePlansWorkspace({
               {plan.status === "SUCCEEDED" &&
                 canExecute &&
                 plan.kind !== "UTILITY" &&
-                String(iacReconciliation?.status ?? "") === "PLAN_READY" && (
+                String(iacReconciliation?.status ?? "") === "PLAN_READY" &&
+                certifiedReconciliation && (
                   <Button
                     disabled={action.isPending}
                     onClick={() => run("apply-reconciliation")}

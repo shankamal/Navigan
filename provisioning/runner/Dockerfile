@@ -51,7 +51,10 @@ RUN /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
         /usr/local/lib/python3.12/site-packages/pip* \
         /usr/local/bin/pip*
 COPY provisioning/runner/runner.py /app/runner.py
-COPY terraform/modules/aws-eks /app/modules/aws-eks
+COPY src/navigan/modules/cluster_management/plan_policy.py /app/plan_policy.py
+# The isolated PROD archive also contains the verified historical module.
+# Only the current module may be formatted.
+COPY terraform/modules/ /app/modules/
 RUN terraform fmt -recursive /app/modules/aws-eks
 RUN printf '%s' "$MODULE_VERSION" > /app/module-version
 USER navigan

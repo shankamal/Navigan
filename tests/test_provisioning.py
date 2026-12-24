@@ -26,7 +26,8 @@ def cluster():
 
 def configured(monkeypatch):
     monkeypatch.setenv("TERRAFORM_ARTIFACT_BUCKET", "state-bucket")
-    monkeypatch.setenv("TERRAFORM_CODEBUILD_PROJECT", "terraform-project")
+    monkeypatch.setenv("TERRAFORM_CODEBUILD_PROJECT", "project")
+    monkeypatch.setenv("TERRAFORM_RUNNER_IMAGE", "123456789012.dkr.ecr.ap-south-1.amazonaws.com/test@sha256:" + "c" * 64)
     monkeypatch.setenv("TERRAFORM_STATE_KMS_KEY_ARN", "arn:aws:kms:ap-south-1:123456789012:key/test")
     monkeypatch.setenv("AWS_REGION", "ap-south-1")
     s3 = MagicMock()
@@ -57,9 +58,10 @@ def test_state_exists_returns_false_only_for_missing_object(monkeypatch):
 
 
 def test_non_apply_payload_does_not_carry_stale_approved_plan(monkeypatch):
-    provisioner, s3, _ = configured(monkeypatch)
+    provisioner, s3, codebuild = configured(monkeypatch)
     provisioner.start("plan", cluster(), {"configuration": {}})
     body = json.loads(s3.put_object.call_args.kwargs["Body"])
+    assert codebuild.start_build.call_args.kwargs["imageOverride"].endswith("@sha256:" + "c" * 64)
     assert body["approvedPlanArtifactKey"] is None
     assert body["approvedPlanSha256"] is None
     assert body["state"] == {
@@ -71,12 +73,18 @@ def test_non_apply_payload_does_not_carry_stale_approved_plan(monkeypatch):
     }
 
 
-def test_apply_payload_keeps_exact_certified_plan(monkeypatch):
+def test_apply_payload_keeps_exact_certified_plan(monkeypatch, plan_evidence):
     provisioner, s3, _ = configured(monkeypatch)
-    provisioner.start("apply", cluster(), {"configuration": {}})
-    body = json.loads(s3.put_object.call_args.kwargs["Body"])
-    assert body["approvedPlanArtifactKey"] == "executions/old/terraform.tfplan"
-    assert body["approvedPlanSha256"] == "stale-sha"
+    for storage in (True, False):
+        row = cluster()
+        row["configuration"]["nodeGroups"] = [{"name": "general"}]
+        plan_evidence(row, storage=storage)
+        provisioner.start("storage-apply" if storage else "apply", row, {"configuration": {}})
+        body = json.loads(s3.put_object.call_args.kwargs["Body"])
+        assert body["approvedPlanArtifactKey"] == row["plan_artifact_key"]
+        assert body["approvedPlanSha256"] == row["plan_sha256"]
+        assert body["approvedPolicyVersion"] == "navigan.eks.v2"
+        assert body["approvedPlanFacts"] == row["workflow"]["certification"]["facts"]
 
 
 def test_pinned_backend_rejects_silent_bucket_change(monkeypatch):

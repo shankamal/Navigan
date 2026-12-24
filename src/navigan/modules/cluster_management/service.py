@@ -9,6 +9,8 @@ from pydantic import ValidationError
 from navigan.shared.errors import ApiError
 from .capabilities import storage_enrollment_blocks_changes
 from .models import EbsCsiConfiguration
+from .certification import certified
+from .plan_policy import PROTECTED_MODULE, scope
 from .repository import serialize
 from .provisioning import Provisioner
 from .github_app import GitHubApp
@@ -239,6 +241,8 @@ class Service:
             "purpose": "SYSTEM",
             "capacityType": "ON_DEMAND",
         }
+        if system_group.get("managementMode", "MANAGED") != "MANAGED":
+            raise ApiError(422, "SYSTEM_NODE_GROUP_REQUIRED", "New clusters require a managed system pool.")
         if using_environment_default:
             approved_instance_types = {
                 (
@@ -361,7 +365,7 @@ class Service:
             "configuration": configuration,
             "provisioning_role_arn": body["provisioningRoleArn"],
             "external_id_secret_arn": body["externalIdSecretArn"],
-            "terraform_module_version": "1.1.0" if ebs_csi is not None else "1.0.0",
+            "terraform_module_version": PROTECTED_MODULE,
             "terraform_state_key": terraform_state_key,
             "status": "DRAFT", "version": 1, "plan_artifact_key": None,
             "plan_sha256": None, "provider_execution_id": None,
@@ -489,9 +493,7 @@ class Service:
             _, snapshot = self.repo.active_environment_snapshot(
                 cluster["environment_id"], cluster["environment_approved_version"]
             )
-            build_id, prefix = (self.provisioner or Provisioner()).start(
-                "plan", cluster, snapshot
-            )
+            build_id, prefix = self._start_initial_plan(cluster, snapshot)
             cluster["provider_execution_id"] = build_id
             cluster["execution_artifact_prefix"] = prefix
             cluster["plan_artifact_key"] = prefix + "/terraform.tfplan"
@@ -509,6 +511,34 @@ class Service:
             self.correlation,
         )
         return {**value, "clusterVersion": cluster["version"]}
+
+    def _plan_target(self, row):
+        # A pre-release request can have an old plan without ever having been
+        # provisioned. Keep the DB pin until the new, create-only plan passes.
+        if (
+            row.get("terraform_module_version") != "1.0.0"
+            or row.get("platform") != "EKS"
+            or row.get("status") not in {"APPROVED", "PLAN_READY", "FAILED"}
+            or row.get("outputs") != {}
+            or row["configuration"].get("systemNodeGroupMigration")
+            or row["workflow"].get("ebsCsiEnrollment")
+            or not row["workflow"].get("approved")
+            or scope(row["configuration"])[0] != "managed"
+            or self.repo.only_initial_planning(row["cluster_id"]) is not True
+        ):
+            return row
+        return {**row, "terraform_module_version": PROTECTED_MODULE, "initial_module_upgrade": True}
+
+    def _start_initial_plan(self, row, snapshot):
+        target = self._plan_target(row)
+        build_id, prefix = (self.provisioner or Provisioner()).start("plan", target, snapshot)
+        if target.get("initial_module_upgrade"):
+            row["workflow"]["currentExecution"] = {
+                "mode": "plan", "buildId": build_id, "initialModuleUpgrade": True,
+                "startedBy": self.principal.user_id, "startedAt": datetime.now(timezone.utc).isoformat(),
+            }
+            row["workflow"]["certification"] = {"status": "PENDING"}
+        return build_id, prefix
 
     def change(self, identifier, action, body):
         row = self.repo.get(identifier, lock=True)
@@ -599,9 +629,7 @@ class Service:
                     _, snapshot = self.repo.active_environment_snapshot(
                         row["environment_id"], row["environment_approved_version"]
                     )
-                    build_id, prefix = (self.provisioner or Provisioner()).start(
-                        "plan", row, snapshot
-                    )
+                    build_id, prefix = self._start_initial_plan(row, snapshot)
                     row["provider_execution_id"] = build_id
                     row["execution_artifact_prefix"] = prefix
                     row["plan_artifact_key"] = prefix + "/terraform.tfplan"
@@ -621,8 +649,7 @@ class Service:
             if action == "delete" and not body.get("reason"):
                 raise ApiError(422, "REASON_REQUIRED", "Provide a deletion reason.")
             if action == "apply":
-                certification = row.get("workflow", {}).get("certification", {})
-                if certification.get("status") != "PASSED":
+                if not certified(row):
                     raise ApiError(
                         409,
                         "PLAN_NOT_CERTIFIED",
@@ -634,11 +661,13 @@ class Service:
                 and row["configuration"].get("systemNodeGroupMigration")
             ):
                 row = self.reconcile_active_application_node_groups(row)
-            build_id, prefix = (self.provisioner or Provisioner()).start(action, row, snapshot)
+            target = self._plan_target(row) if action == "plan" else row
+            build_id, prefix = (self.provisioner or Provisioner()).start(action, target, snapshot)
             row["provider_execution_id"] = build_id
             row["execution_artifact_prefix"] = prefix
             row["workflow"]["currentExecution"] = {
                 "mode": action,
+                **({"initialModuleUpgrade": True} if target.get("initial_module_upgrade") else {}),
                 "buildId": build_id,
                 "startedBy": self.principal.user_id,
                 "startedAt": datetime.now(timezone.utc).isoformat(),
@@ -653,6 +682,7 @@ class Service:
             if action == "plan":
                 row["plan_artifact_key"] = prefix + "/terraform.tfplan"
                 row["plan_sha256"] = None
+                row["workflow"]["certification"] = {"status": "PENDING"}
         else:
             raise ApiError(404, "ACTION_NOT_FOUND", "Cluster action not found.")
         row["version"] += 1
@@ -780,7 +810,7 @@ class Service:
                 digest = cluster.get("plan_sha256")
                 if (
                     cluster["status"] != "PLAN_READY" or old_storage.get("status") != "PLAN_READY"
-                    or certification.get("status") != "PASSED" or not digest
+                    or not certified(cluster, storage=True) or not digest
                     or certification.get("planSha256") != digest or body.get("storagePlanSha256") != digest
                     or not cluster.get("plan_artifact_key")
                 ):
@@ -971,8 +1001,12 @@ class Service:
             request["node_group"],
         ]
         value["configuration"] = configuration
+        value["application_group"] = request["node_group"]["name"]
         value["plan_artifact_key"] = request.get("plan_artifact_key")
         value["plan_sha256"] = request.get("plan_sha256")
+        value["provider_execution_id"] = request.get("provider_execution_id")
+        value["execution_artifact_prefix"] = request.get("execution_artifact_prefix")
+        value["workflow"]["certification"] = request["workflow"].get("certification")
         return value
 
     def change_node_group_request(self, cluster_id, request_id, action, body):
@@ -1063,7 +1097,7 @@ class Service:
                 raise ApiError(
                     409, "INVALID_STATUS_TRANSITION", "Request is not ready to apply."
                 )
-            if request.get("workflow", {}).get("certification", {}).get("status") != "PASSED":
+            if not certified(self.node_group_execution_cluster(cluster, request)):
                 raise ApiError(
                     409,
                     "PLAN_NOT_CERTIFIED",
@@ -1091,7 +1125,7 @@ class Service:
             workflow = request["workflow"]
             certification_failed = (
                 request["status"] == "PLAN_READY"
-                and workflow.get("certification", {}).get("status") == "FAILED"
+                and not certified(self.node_group_execution_cluster(cluster, request))
             )
             if request["status"] != "FAILED" and not certification_failed:
                 raise ApiError(

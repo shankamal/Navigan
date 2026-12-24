@@ -5,6 +5,7 @@ import os
 import secrets
 from datetime import datetime, timezone
 import boto3
+from .certification import verify_result
 from navigan.shared.database import transaction
 from navigan.shared.auth import Principal
 from navigan.modules.customer_management.repository import json_text
@@ -58,7 +59,10 @@ def handle_node_group_execution(db, request, build_id, build_status, event):
         workflow["planSummary"] = result.get("planSummary", {})
         workflow["validation"] = result.get("validation", {})
         workflow["securityScan"] = result.get("securityScan", {})
-        workflow["certification"] = result.get("certification", {})
+        workflow["certification"] = verify_result(
+            {**request, "configuration": request["cluster_configuration"],
+             "application_group": request["node_group"]["name"]}, result, s3
+        )
     plan_sha = (
         result.get("planSha256")
         if previous == "PLAN_RUNNING" and success
@@ -161,7 +165,7 @@ def lambda_handler(event, context):
         ).fetchone()
         if not row:
             request = db.execute(
-                "SELECT r.*,k.configuration AS cluster_configuration,"
+                "SELECT r.*,k.configuration AS cluster_configuration,k.terraform_module_version,"
                 "k.version AS cluster_version,k.status AS cluster_status "
                 "FROM cluster_management.cluster_node_group_requests r "
                 "JOIN cluster_management.clusters k USING(cluster_id) "
@@ -198,6 +202,18 @@ def lambda_handler(event, context):
         current_execution = dict(row["workflow"]).get("currentExecution", {})
         execution_mode = current_execution.get("mode")
         storage_mode = execution_mode in {"storage-plan", "storage-apply"}
+        upgrade_request = (
+            previous == "PLAN_RUNNING" and execution_mode == "plan"
+            and current_execution.get("initialModuleUpgrade") is True
+            and current_execution.get("buildId") == build_id
+            and row.get("terraform_module_version") == "1.0.0" and row.get("outputs") == {}
+        )
+        if previous == "PLAN_RUNNING":
+            candidate = {**row, "terraform_module_version": "1.1.0"} if upgrade_request else row
+            result["certification"] = (
+                verify_result(candidate, result, s3, storage=storage_mode)
+                if success else {"status": "FAILED", "reason": "BUILD_FAILED"}
+            )
         if storage_mode:
             success = success and result.get("mode") == execution_mode
             if execution_mode == "storage-plan":
@@ -241,13 +257,20 @@ def lambda_handler(event, context):
             "errorCode": result.get("errorCode") if not success else None,
         }
         workflow.pop("currentExecution", None)
-        if previous == "PLAN_RUNNING" and (success or storage_mode):
+        if previous == "PLAN_RUNNING":
             workflow["planSummary"] = result.get("planSummary", {})
             workflow["validation"] = result.get("validation", {})
             workflow["securityScan"] = result.get("securityScan", {})
             workflow["certification"] = result.get("certification", {})
         configuration = dict(row["configuration"])
-        module_version = row.get("terraform_module_version")
+        repin = (
+            upgrade_request and success and workflow["certification"].get("status") == "PASSED"
+            and workflow["certification"].get("scope") == "managed"
+            and result.get("initialCreationVerified") is True
+        )
+        if upgrade_request and not repin:
+            workflow["certification"] = {"status": "FAILED", "reason": "INITIAL_PLAN_UNVERIFIED"}
+        module_version = "1.1.0" if repin else row.get("terraform_module_version")
         if storage_mode:
             enrollment = dict(workflow["ebsCsiEnrollment"])
             if not success:
@@ -275,11 +298,11 @@ def lambda_handler(event, context):
             "UPDATE cluster_management.clusters SET status=%s,version=%s,plan_sha256=%s,"
             "outputs=%s::jsonb,workflow=%s::jsonb,configuration=%s::jsonb,"
             "updated_by=%s,updated_at=%s"
-            + (",terraform_module_version=%s" if storage_mode else "")
+            + (",terraform_module_version=%s" if storage_mode or repin else "")
             + " WHERE cluster_id=%s",
             [target, version, plan_sha, json_text(outputs), json_text(workflow),
              json_text(configuration),
-             "terraform-runner", now, *([module_version] if storage_mode else []), row["cluster_id"]],
+             "terraform-runner", now, *([module_version] if storage_mode or repin else []), row["cluster_id"]],
         )
         db.execute(
             "INSERT INTO cluster_management.cluster_status_history"
@@ -299,7 +322,7 @@ def lambda_handler(event, context):
             "updated_by": "terraform-runner",
             "updated_at": now,
         })
-        if storage_mode:
+        if storage_mode or repin:
             snapshot["terraform_module_version"] = module_version
         snapshot = {
             key: value.isoformat() if hasattr(value, "isoformat") else value

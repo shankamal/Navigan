@@ -41,6 +41,8 @@ def repository(tmp_path):
     ("frontend/README.md", set(), set()),
     ("design-qa.md", set(), set()),
     ("src/navigan/shared/database.py", {"backend", "image-worker"}, {"backend"}),
+    ("src/navigan/modules/cluster_management/plan_policy.py",
+     {"backend", "image-worker", "terraform-runner"}, {"backend", "terraform"}),
     ("src/requirements.txt", {"backend", "image-worker"}, {"backend"}),
     ("pyproject.toml", {"backend"}, {"backend"}),
     ("database/migrations/101_feature.sql", {"database"}, {"database"}),

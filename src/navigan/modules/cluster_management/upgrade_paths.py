@@ -17,6 +17,7 @@ from pydantic import Field, model_validator
 from navigan.shared.errors import ApiError
 from .capabilities import storage_enrollment_blocks_changes
 from .models import Model
+from .certification import certified, verify_result, visible_proof
 from .provisioning import Provisioner
 from .upgrade_plans import EksUpgradePlans, ACTIVE, UpgradePlanAction, utcnow
 from .upgrade_readiness import minor_tuple, EksUpgradeDiscovery
@@ -142,6 +143,12 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
 
     def present(self, row):
         result = super().present(row)
+        execution = result.get("execution") or {}
+        reconciliation = execution.get("iacReconciliation") or {}
+        if reconciliation.get("status") == "PLAN_READY":
+            result["execution"] = {**execution, "iacReconciliation": {
+                **reconciliation, "certification": visible_proof(reconciliation.get("certification")),
+            }}
         if not row.get("plan_spec"):
             result.pop("planSpec", None)
         if row.get("plan_spec") and not row.get("readiness_evidence"):
@@ -428,6 +435,19 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             )
         return cluster, environment
 
+    def _bound_candidate(self, plan, reconciliation):
+        _, candidate = self._reconciliation_candidate(plan)
+        prefix = reconciliation.get("planArtifactPrefix") or ""
+        candidate.update({
+            "plan_artifact_key": prefix + "/terraform.tfplan",
+            "execution_artifact_prefix": prefix,
+            "provider_execution_id": reconciliation.get("planBuildId"),
+            "plan_sha256": reconciliation.get("planSha256"),
+            "workflow": {**(candidate.get("workflow") or {}),
+                         "certification": reconciliation.get("certification")},
+        })
+        return candidate
+
     def _start_iac_reconciliation(self, plan):
         self.access.require("cluster.upgrade.execute")
         self._require_status(plan, {"SUCCEEDED"})
@@ -444,7 +464,9 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             )
         execution = deepcopy(plan.get("execution") or {})
         current = execution.get("iacReconciliation") or {}
-        if current.get("status") in {"PLAN_RUNNING", "PLAN_READY", "APPLYING", "SYNCHRONIZED"}:
+        if current.get("status") in {"PLAN_RUNNING", "APPLYING", "SYNCHRONIZED"} or (
+            current.get("status") == "PLAN_READY" and certified(self._bound_candidate(plan, current))
+        ):
             fail(
                 "IAC_RECONCILIATION_STATE_CONFLICT",
                 "Refresh the current Terraform reconciliation before starting another.",
@@ -585,7 +607,9 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
             )
         if not applying:
             unexpected = self._unexpected_plan_actions(result)
-            certification = result.get("certification") or {}
+            certification = verify_result(
+                self._bound_candidate(plan, reconciliation), result, self.provisioner.s3, build=build
+            )
             security = result.get("securityScan") or {}
             reconciliation.update(
                 {
@@ -682,7 +706,7 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
                 "A certified no-change Terraform reconciliation plan is required before apply.",
             )
         _, environment = self._verify_reconciliation_live_state(plan)
-        _, candidate = self._reconciliation_candidate(plan)
+        candidate = self._bound_candidate(plan, reconciliation)
         if (
             reconciliation.get("candidateFingerprint")
             != self._reconciliation_candidate_fingerprint(candidate)
@@ -691,10 +715,8 @@ class ScopedEksUpgradePlans(EksUpgradePlans):
                 "IAC_RECONCILIATION_CANDIDATE_CHANGED",
                 "Cluster desired state changed after the Terraform reconciliation plan was generated. Start reconciliation again.",
             )
-        candidate["plan_artifact_key"] = (
-            reconciliation["planArtifactPrefix"] + "/terraform.tfplan"
-        )
-        candidate["plan_sha256"] = reconciliation["planSha256"]
+        if not certified(candidate):
+            fail("PLAN_NOT_CERTIFIED", "Regenerate the reconciliation plan before apply.")
         build_id, prefix = self.provisioner.start("apply", candidate, environment)
         reconciliation.update(
             {

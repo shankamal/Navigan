@@ -15,6 +15,7 @@ Parameters:
   AuthorizerId: {Type: String}
   IdentityUserPoolId: {Type: String}
   TerraformRunnerImageUri: {Type: String}
+  TerraformCertificationImageUri: {Type: String, AllowedPattern: '^.+@sha256:[a-f0-9]{64}$'}
   ConnectorImageUri: {Type: String, Default: ''}
   GitHubAppId: {Type: String, Default: ''}
   GitHubAppSlug: {Type: String, Default: ''}
@@ -141,6 +142,7 @@ Resources:
       Environment:
         Variables:
           TERRAFORM_CODEBUILD_PROJECT: !Ref TerraformProject
+          TERRAFORM_RUNNER_IMAGE: !Ref TerraformCertificationImageUri
           IDENTITY_USER_POOL_ID: !Ref IdentityUserPoolId
           CONNECTOR_IMAGE_URI: !Ref ConnectorImageUri
           CONNECTOR_API_BASE_URL: !Sub 'https://${ApiId}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/api/v1'
@@ -201,6 +203,8 @@ Resources:
       Timeout: 120
       Environment:
         Variables:
+          TERRAFORM_CODEBUILD_PROJECT: !Ref TerraformProject
+          TERRAFORM_RUNNER_IMAGE: !Ref TerraformCertificationImageUri
           CONNECTOR_IMAGE_URI: !Ref ConnectorImageUri
           CONNECTOR_API_BASE_URL: !Sub 'https://${ApiId}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/api/v1'
           PLATFORM_TOOLS_BASE_URL: !Ref PlatformToolsBaseUrl
@@ -221,6 +225,9 @@ Resources:
             - Effect: Allow
               Action: kms:Decrypt
               Resource: [!Ref SecretsKmsKeyArn, !GetAtt TerraformStateKey.Arn]
+            - Effect: Allow
+              Action: codebuild:BatchGetBuilds
+              Resource: !GetAtt TerraformProject.Arn
             - Effect: Allow
               Action: s3:GetObject
               Resource: !Sub '${TerraformArtifacts.Arn}/*'

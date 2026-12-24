@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import pathlib
+import plan_policy
 import subprocess
 import time
 import boto3
@@ -138,6 +139,15 @@ def security_scan(plan, request):
             "findings": findings,
         }
     findings = system_node_findings(plan, request)
+    if request.get("terraformModuleVersion") == "1.0.0" and any(
+        item.get("type") == "aws_eks_cluster" and "create" in item["change"]["actions"]
+        for item in plan.get("resource_changes", [])
+    ):
+        findings.append({
+            "severity": "HIGH",
+            "rule": "LEGACY_MODULE_CREATE",
+            "message": "New EKS clusters require the protected module.",
+        })
     configuration = request["configuration"]
     if configuration.get("endpointAccess") != "PRIVATE":
         findings.append({
@@ -179,6 +189,42 @@ def security_scan(plan, request):
         "blockingFindings": len(findings),
         "findings": findings,
     }
+
+
+def assess_plan(shown, request, validation, digest):
+    storage = request["mode"] in {"storage-plan", "storage-apply"}
+    scan = security_scan(shown, request)
+    kind, group = plan_policy.scope(request["configuration"], storage)
+    application_group = request.get("applicationGroup")
+    facts = plan_policy.plan_facts(shown, request["configuration"], storage, application_group)
+    checks = plan_policy.evaluate(kind, group, facts, scan["status"] == "PASSED", application_group)
+    valid = validation.get("valid") is True and validation.get("error_count") == 0
+    return scan, {
+        "status": "PASSED" if valid and all(checks.values()) else "FAILED",
+        "terraformValidated": valid,
+        "securityChecksPassed": scan["status"] == "PASSED",
+        "terraformModuleVersion": request["terraformModuleVersion"],
+        "policyVersion": plan_policy.VERSION,
+        "clusterId": request["clusterId"],
+        "buildId": os.environ["CODEBUILD_BUILD_ID"],
+        "executionId": request["executionId"],
+        "planSha256": digest,
+        "scope": kind,
+        "systemGroup": group,
+        "applicationGroup": application_group,
+        "facts": facts,
+        "checks": checks,
+    }
+
+
+def require_approved_plan(shown, request, validation, digest):
+    _, proof = assess_plan(shown, request, validation, digest)
+    if (
+        request.get("approvedPolicyVersion") != plan_policy.VERSION
+        or proof["status"] != "PASSED"
+        or proof["facts"] != request.get("approvedPlanFacts")
+    ):
+        raise ValueError("Saved plan does not satisfy the approved Terraform policy.")
 
 
 def put_result(value):
@@ -368,6 +414,58 @@ def preflight(request, baseline, external_id):
             metadata = clients["kms"].describe_key(KeyId=key_arn)["KeyMetadata"]
             if not metadata.get("Enabled") or metadata.get("KeyUsage") != "ENCRYPT_DECRYPT":
                 raise ValueError("Approved KMS key is not enabled for encryption.")
+    return clients["eks"]
+
+
+def check_cluster_creation(shown, request, eks):
+    """Missing state alone cannot establish that the approved EKS name is free."""
+    creates = [
+        item for item in shown.get("resource_changes", [])
+        if item.get("type") == "aws_eks_cluster" and "create" in item["change"]["actions"]
+    ]
+    if not creates:
+        return
+    name = request.get("clusterName")
+    if (
+        not name or len(creates) != 1 or creates[0].get("address") != "aws_eks_cluster.this"
+        or creates[0].get("mode") != "managed" or creates[0]["change"]["actions"] != ["create"]
+        or (creates[0]["change"].get("after") or {}).get("name") != name
+        or creates[0]["change"].get("importing") or creates[0].get("previous_address")
+        or request["mode"] not in {"plan", "apply"} or request.get("applicationGroup")
+    ):
+        raise ValueError("Unexpected EKS creation target or operation.")
+    try:
+        eks.describe_cluster(name=name)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+            return
+        raise
+    raise ValueError("EKS cluster already exists. Review its ownership and Terraform state.")
+
+
+def require_unprovisioned_state(request, client):
+    if request["mode"] != "plan" or request["terraformModuleVersion"] != "1.1.0":
+        raise ValueError("Unexpected initial module transition.")
+    state = request["state"]
+    try:
+        client.head_object(Bucket=state["bucket"], Key=state["key"])
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return
+        raise
+    raise ValueError("Existing Terraform state prevents initial module selection.")
+
+
+def module_directory(request, app):
+    if request["terraformModuleVersion"] == "1.0.0":
+        source = app / "modules/aws-eks-1.0.0"
+        verify_module_version(request, "1.0.0")
+        expected = "291c3072fd84999537d09b5d99f14868d7667dbe90f4dfbc0ecfa191f695d160"
+        if hashlib.sha256((source / "main.tf").read_bytes()).hexdigest() != expected:
+            raise ValueError("Unverified legacy module.")
+        return source
+    verify_module_version(request, (app / "module-version").read_text().strip())
+    return app / "modules/aws-eks"
 
 
 def verify_module_version(request, packaged_version):
@@ -375,7 +473,7 @@ def verify_module_version(request, packaged_version):
     ebs_csi_enabled = request["configuration"].get("ebsCsi") is not None
     if ebs_csi_enabled and (requested_version, packaged_version) != ("1.1.0", "1.1.0"):
         raise ValueError("EBS CSI requires EKS Terraform module 1.1.0.")
-    if requested_version != packaged_version and (requested_version, packaged_version) != ("1.0.0", "1.1.0"):
+    if requested_version not in ("1.0.0", "1.1.0") or requested_version != packaged_version:
         raise ValueError("Requested Terraform module version is not packaged in this runner.")
 
 
@@ -386,9 +484,9 @@ try:
     normalize_request_identity(request)
     if request["platform"] != "EKS":
         raise ValueError("Only EKS is supported by this runner image.")
-    packaged_version = pathlib.Path("/app/module-version").read_text().strip()
-    verify_module_version(request, packaged_version)
-    source = pathlib.Path("/app/modules/aws-eks")
+    source = module_directory(request, pathlib.Path("/app"))
+    if request.get("initialModuleUpgrade"):
+        require_unprovisioned_state(request, s3)
     for item in source.iterdir():
         (work / item.name).write_bytes(item.read_bytes())
     state = request["state"]
@@ -411,7 +509,7 @@ try:
     # are degraded or superseded. Terraform state and the recorded provider
     # identity are authoritative for decommissioning.
     if mode != "delete":
-        preflight(request, baseline, external_id)
+        target_eks = preflight(request, baseline, external_id)
     variables = {
         "region": baseline["location"]["region"],
         "provisioning_role_arn": request["provisioningRoleArn"],
@@ -452,10 +550,14 @@ try:
             "ManagedBy": "Navigan", "NaviganClusterId": request["clusterId"],
         },
     }
+    if request["terraformModuleVersion"] == "1.0.0":
+        variables.pop("installer_security_group_id")
+        variables.pop("ebs_csi")
     (work / "terraform.tfvars.json").write_text(json.dumps(variables))
     if not storage_mode:
         run("terraform", "init", "-input=false", "-backend-config=backend.hcl")
-    run("terraform", "fmt", "-check", "-recursive")
+    if request["terraformModuleVersion"] == "1.1.0":
+        run("terraform", "fmt", "-check", "-recursive")
     validation = run_json("terraform", "validate", "-json")
     if not validation.get("valid"):
         put_result({
@@ -470,21 +572,14 @@ try:
         plan = (work / "terraform.tfplan").read_bytes()
         digest = hashlib.sha256(plan).hexdigest()
         shown = run_json("terraform", "show", "-json", "terraform.tfplan")
+        if request.get("initialModuleUpgrade") and not plan_policy.initial_creation(shown):
+            raise ValueError("Initial module selection requires a create-only cluster plan.")
+        check_cluster_creation(shown, request, target_eks)
         actions = {}
         for change in shown.get("resource_changes", []):
             label = "/".join(change.get("change", {}).get("actions", [])) or "no-op"
             actions[label] = actions.get(label, 0) + 1
-        scan = security_scan(shown, request)
-        certification = {
-            "status": (
-                "PASSED"
-                if validation.get("valid") and scan["status"] == "PASSED"
-                else "FAILED"
-            ),
-            "terraformValidated": bool(validation.get("valid")),
-            "securityChecksPassed": scan["status"] == "PASSED",
-            "planSha256": digest,
-        }
+        scan, certification = assess_plan(shown, request, validation, digest)
         s3.put_object(
             Bucket=bucket, Key=prefix + "/terraform.tfplan", Body=plan,
             ServerSideEncryption="aws:kms",
@@ -499,6 +594,7 @@ try:
                 "errorCount": validation.get("error_count", 0),
                 "warningCount": validation.get("warning_count", 0),
             },
+            "initialCreationVerified": request.get("initialModuleUpgrade") is True,
             "securityScan": scan,
             "certification": certification,
             **({
@@ -519,10 +615,8 @@ try:
             raise ValueError("Approved Terraform plan hash mismatch.")
         (work / "terraform.tfplan").write_bytes(plan)
         shown = run_json("terraform", "show", "-json", "terraform.tfplan")
-        if storage_mode and storage_plan_findings(shown, request):
-            raise ValueError("Approved plan contains changes outside the EKS storage scope.")
-        if not storage_mode and system_node_findings(shown, request):
-            raise ValueError("Approved plan does not provision a protected system node group.")
+        require_approved_plan(shown, request, validation, expected)
+        check_cluster_creation(shown, request, target_eks)
         run("terraform", "apply", "-input=false", "-auto-approve", "terraform.tfplan")
         if storage_mode:
             verify_storage_addons_ready(request, assumed_clients(request, baseline, external_id)["eks"])

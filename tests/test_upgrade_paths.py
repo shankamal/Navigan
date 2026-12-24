@@ -270,26 +270,22 @@ def test_iac_reconciliation_blocks_any_non_noop_terraform_plan(service):
     service.repo.save.assert_not_called()
 
 
-def test_iac_reconciliation_certifies_noop_then_persists_only_after_apply(service):
+def test_iac_reconciliation_certifies_noop_then_persists_only_after_apply(service, plan_evidence):
     p=successful_reconciliation_plan(service)
+    service.repo.get.return_value["configuration"]["nodeGroups"] = [{"name": "general"}]
     _, candidate=service._reconciliation_candidate(p)
+    result,build,s3 = plan_evidence(candidate)
     p["execution"]["iacReconciliation"]={
-        "status":"PLAN_RUNNING","planBuildId":"build-1",
+        "status":"PLAN_RUNNING","planBuildId":"project:build",
         "planArtifactPrefix":"executions/CUS-one/CLU-one/run-1",
         "targetVersion":"1.35","desiredVersionBefore":"1.34",
         "candidateFingerprint":service._reconciliation_candidate_fingerprint(candidate),
     }
-    service.provisioner.codebuild.batch_get_builds.return_value={
-        "builds":[{"buildStatus":"SUCCEEDED"}]
-    }
+    service.provisioner.codebuild.batch_get_builds.return_value={"builds":[build]}
+    result["planSummary"]={"actions":{"no-op":4}}
     plan_body=MagicMock()
-    plan_body.read.return_value=json.dumps({
-        "success":True,"planSha256":"plan-sha",
-        "planSummary":{"actions":{"no-op":4}},
-        "certification":{"status":"PASSED"},
-        "securityScan":{"status":"PASSED"},
-    }).encode()
-    service.provisioner.s3.get_object.return_value={"Body":plan_body}
+    plan_body.read.return_value=json.dumps(result).encode()
+    service.provisioner.s3.get_object.side_effect=[{"Body":plan_body}, s3.get_object.return_value]
     saved=[];service._save=lambda value,create=False:saved.append(deepcopy(value))
     service._refresh_iac_reconciliation(p);p=saved[-1]
     assert p["execution"]["iacReconciliation"]["status"]=="PLAN_READY"
@@ -301,7 +297,8 @@ def test_iac_reconciliation_certifies_noop_then_persists_only_after_apply(servic
     candidate=service.provisioner.start.call_args.args[1]
     assert service.provisioner.start.call_args.args[0]=="apply"
     assert candidate["plan_artifact_key"].endswith("/terraform.tfplan")
-    assert candidate["plan_sha256"]=="plan-sha"
+    assert candidate["plan_sha256"]==result["planSha256"]
+    service.provisioner.s3.get_object.side_effect=None
     service.repo.save.assert_not_called()
 
     apply_body=MagicMock()

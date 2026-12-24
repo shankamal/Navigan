@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from navigan.shared.errors import ApiError
 from navigan.modules.customer_management.repository import scope_clause, json_text
 from .capabilities import resolve_cluster_actions
+from .certification import visible_proof
 from .github_app import GitHubApp
 from .system_repository import render_system_repository
 
@@ -26,6 +27,9 @@ def serialize(row, access=None):
         camel(key): value.isoformat() if hasattr(value, "isoformat") else value
         for key, value in row.items()
     }
+    workflow = row.get("workflow") or {}
+    if row.get("status") == "PLAN_READY" and "certification" in workflow:
+        result["workflow"] = {**workflow, "certification": visible_proof(workflow["certification"])}
     identity_status = result.pop("identityStatus", None)
     if identity_status is not None:
         result["identityIntegration"] = {
@@ -1046,6 +1050,18 @@ class Repository:
                 "The environment revision pinned to this cluster is unavailable.",
             )
         return row, snapshot["snapshot"]
+
+    def only_initial_planning(self, cluster_id):
+        # The service holds the cluster row lock. Any lifecycle or apply
+        # history, including a failed apply, disqualifies an automatic repin.
+        allowed = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "REJECTED", "APPROVED",
+                   "PLAN_RUNNING", "PLAN_READY", "FAILED"]
+        return self.db.execute(
+            "SELECT coalesce(bool_or(new_status='DRAFT') AND "
+            "bool_and(new_status=ANY(%s) AND (previous_status IS NULL OR previous_status=ANY(%s))),false) "
+            "AS initial FROM cluster_management.cluster_status_history WHERE cluster_id=%s",
+            [allowed, allowed, cluster_id],
+        ).fetchone()["initial"]
 
     def save(self, row, create=False):
         read_only = {
