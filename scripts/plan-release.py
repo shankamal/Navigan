@@ -82,6 +82,8 @@ def classify(path):
         return {"database"}, {"database"}, "database migration executor"
     if path == "pyproject.toml":
         return {"backend"}, {"backend"}, "Python package/dependency definition"
+    if path == "src/navigan/modules/cluster_management/plan_policy.py":
+        return {"backend", "image-worker", "terraform-runner"}, {"backend", "terraform"}, "shared plan policy"
     if path.startswith("src/"):
         # The current image-worker Dockerfile copies src/navigan and src/requirements.txt.
         return {"backend", "image-worker"}, {"backend"}, "Lambda source and image-worker build context"

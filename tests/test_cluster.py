@@ -705,6 +705,7 @@ def test_create_owns_configuration_and_provisioning_on_cluster_request():
     assert created["provisioningRoleArn"].endswith("NaviganProvisioningRole")
     assert created["externalIdSecretArn"] == provisioning_configuration()["externalIdSecretArn"]
     assert "ebsCsi" not in created["configuration"]
+    assert created["terraformModuleVersion"] == "1.1.0"
 
 
 @pytest.mark.parametrize("controller_role, expected_error", [
@@ -914,10 +915,11 @@ def test_node_group_approval_plans_existing_and_proposed_groups():
     repo.pinned_environment_snapshot.assert_called_once_with("ENV-test", 7)
 
 
-def test_node_group_regenerates_plan_after_failed_certification():
+@pytest.mark.parametrize("prior", ["FAILED", "PASSED", None])
+def test_node_group_regenerates_plan_after_failed_certification(prior):
     row_to_retry = node_group_request_row("PLAN_READY")
     approval = {"by": "architect", "at": "now"}
-    row_to_retry["workflow"] = {"approved": approval, "certification": {"status": "FAILED"}}
+    row_to_retry["workflow"] = {"approved": approval, "certification": {"status": prior}}
     row_to_retry.update(plan_sha256="old-hash", provider_execution_id="old-build")
     repo = repository("PLATFORM_ARCHITECT", row("ACTIVE"), "architect")
     repo.get_node_group_request.return_value = row_to_retry
@@ -949,7 +951,6 @@ def test_node_group_regenerates_plan_after_failed_certification():
     ("status", "certification", "approver", "cluster_status", "role", "error_code"),
     [
         ("PLAN_READY", "PASSED", "architect", "ACTIVE", "PLATFORM_ARCHITECT", "INVALID_STATUS_TRANSITION"),
-        ("PLAN_READY", None, "architect", "ACTIVE", "PLATFORM_ARCHITECT", "INVALID_STATUS_TRANSITION"),
         ("PLAN_RUNNING", "FAILED", "architect", "ACTIVE", "PLATFORM_ARCHITECT", "INVALID_STATUS_TRANSITION"),
         ("PLAN_READY", "FAILED", None, "ACTIVE", "PLATFORM_ARCHITECT", "INDEPENDENT_REVIEW_REQUIRED"),
         ("PLAN_READY", "FAILED", "engineer", "ACTIVE", "PLATFORM_ARCHITECT", "INDEPENDENT_REVIEW_REQUIRED"),
@@ -958,10 +959,16 @@ def test_node_group_regenerates_plan_after_failed_certification():
     ],
 )
 def test_node_group_regenerate_rejects_ineligible_request(
-    status, certification, approver, cluster_status, role, error_code
+    status, certification, approver, cluster_status, role, error_code, plan_evidence
 ):
     row_to_retry = node_group_request_row(status)
     row_to_retry["workflow"] = {"certification": {"status": certification}}
+    if certification == "PASSED":
+        bound = {**row_to_retry, "configuration": row("ACTIVE")["configuration"],
+                 "terraform_module_version": row("ACTIVE")["terraform_module_version"],
+                 "application_group": row_to_retry["node_group"]["name"]}
+        plan_evidence(bound)
+        row_to_retry.update(bound)
     if approver:
         row_to_retry["workflow"]["approved"] = {"by": approver}
     repo = repository(role, row(cluster_status), "reviewer")
@@ -1145,11 +1152,11 @@ def test_request_author_cannot_review_own_request():
     assert error.value.code == "INDEPENDENT_REVIEW_REQUIRED"
 
 
-def test_apply_uses_only_the_saved_plan():
+def test_apply_uses_only_the_saved_plan(plan_evidence):
     value = row("PLAN_READY")
     value["plan_artifact_key"] = "executions/plan/terraform.tfplan"
     value["plan_sha256"] = "a" * 64
-    value["workflow"]["certification"] = {"status": "PASSED"}
+    plan_evidence(value)
     repo = repository("PLATFORM_ARCHITECT", value, "architect")
     provisioner = MagicMock()
     provisioner.start.return_value = ("build-id", "executions/apply")
@@ -1337,7 +1344,7 @@ def storage_enrollment_case():
     return cluster, repo, settings, provisioner, Service(repo, "test", provisioner)
 
 
-def test_storage_uses_the_existing_state_and_only_pins_new_storage_settings():
+def test_storage_uses_the_existing_state_and_only_pins_new_storage_settings(plan_evidence):
     cluster, repo, settings, provisioner, service = storage_enrollment_case()
     service.change(cluster["cluster_id"], "plan", {
         "version": 1, "storageAction": "enable", "reason": "Prepare block storage",
@@ -1355,11 +1362,10 @@ def test_storage_uses_the_existing_state_and_only_pins_new_storage_settings():
     assert snapshot["configuration"]["extensions"]["provisioningContract"]["ebsCsi"] == settings
     assert "ebsCsi" not in repo.pinned_environment_snapshot.return_value[1]["configuration"]["extensions"]["provisioningContract"]
 
-    digest = "a" * 64
+    plan_evidence(cluster, storage=True)
+    digest = cluster["plan_sha256"]
     cluster["status"] = "PLAN_READY"
-    cluster["plan_sha256"] = digest
     cluster["workflow"]["ebsCsiEnrollment"]["status"] = "PLAN_READY"
-    cluster["workflow"]["certification"] = {"status": "PASSED", "planSha256": digest}
     with pytest.raises(ApiError) as error:
         service.change(cluster["cluster_id"], "apply", {
             "version": 2, "storagePlanSha256": "b" * 64,

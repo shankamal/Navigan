@@ -5,6 +5,7 @@ import uuid
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from navigan.shared.errors import ApiError
+from .certification import approved_image, certified
 
 
 class Provisioner:
@@ -82,6 +83,15 @@ class Provisioner:
         if not self.bucket or not self.project:
             raise ApiError(503, "PROVISIONER_NOT_CONFIGURED", "Terraform runner is not configured.")
         state = self.state_binding(cluster)
+        applying = mode in {"apply", "storage-apply"}
+        overrides = {}
+        if applying or mode in {"plan", "storage-plan"}:
+            image = approved_image()
+            if not image:
+                raise ApiError(503, "RUNNER_NOT_PINNED", "An approved Terraform runner digest is required.")
+            overrides["imageOverride"] = image
+        if applying and not certified(cluster, storage=mode == "storage-apply"):
+            raise ApiError(409, "PLAN_NOT_CERTIFIED", "Regenerate and review the plan before apply.")
         execution_id = str(uuid.uuid4())
         prefix = f"executions/{cluster['customer_id']}/{cluster['cluster_id']}/{execution_id}"
         payload = {
@@ -102,12 +112,22 @@ class Provisioner:
             "state": state,
             "artifactPrefix": prefix,
             "approvedPlanArtifactKey": (
-                cluster.get("plan_artifact_key") if mode == "apply" else None
+                cluster.get("plan_artifact_key") if applying else None
             ),
             "approvedPlanSha256": (
-                cluster.get("plan_sha256") if mode == "apply" else None
+                cluster.get("plan_sha256") if applying else None
             ),
         }
+        if cluster.get("initial_module_upgrade"):
+            if mode != "plan" or cluster["terraform_module_version"] != "1.1.0":
+                raise ApiError(409, "INVALID_MODULE_TRANSITION", "Only an initial plan can change the module.")
+            payload["initialModuleUpgrade"] = True
+        if cluster.get("application_group"):
+            payload["applicationGroup"] = cluster["application_group"]
+        if applying:
+            proof = cluster["workflow"]["certification"]
+            payload["approvedPolicyVersion"] = proof["policyVersion"]
+            payload["approvedPlanFacts"] = proof["facts"]
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         kms = state["kmsKeyArn"]
         self.s3.put_object(
@@ -121,6 +141,7 @@ class Provisioner:
         )
         result = self.codebuild.start_build(
             projectName=self.project,
+            **overrides,
             environmentVariablesOverride=[
                 {"name": "NAVIGAN_MODE", "value": mode, "type": "PLAINTEXT"},
                 {"name": "NAVIGAN_INPUT_KEY", "value": prefix + "/input.json", "type": "PLAINTEXT"},

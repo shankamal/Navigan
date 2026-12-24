@@ -47,6 +47,11 @@ import {
 import { environments } from "@/modules/environment-management/services/environments";
 import { customersService } from "@/modules/customer-management/services/customers";
 import { useClusterCount, useClusters } from "./hooks/queries";
+import {
+  planCertified,
+  planChecks,
+  certificationRemedy,
+} from "./plan-certification";
 import { clusters } from "./service";
 import { beginGitHubReturn } from "./github-authorization";
 import setupStyles from "./cluster-setup-studio.module.css";
@@ -149,7 +154,7 @@ const clusterStatusDescriptions: Record<string, string> = {
   UNDER_REVIEW: "Architecture review in progress",
   APPROVED: "Approved for planning",
   PLAN_RUNNING: "Generating Terraform plan",
-  PLAN_READY: "Certified plan ready to apply",
+  PLAN_READY: "Plan ready for review",
   APPLYING: "Provisioning cloud resources",
   BOOTSTRAPPING: "Installing Navigan platform services",
   BOOTSTRAP_FAILED: "Platform service installation failed",
@@ -480,7 +485,7 @@ export function ClusterAdminPage({
               label: "Plan ready",
               value: planReady.data,
               icon: ShieldCheck,
-              note: "Certified for apply",
+              note: "Review certification",
               tone: "violet",
             },
             {
@@ -3067,7 +3072,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [launchingTool, setLaunchingTool] = useState<ClusterToolCode>();
   const [actionComments, setActionComments] = useState("");
-  const [planConfirmed, setPlanConfirmed] = useState(false);
+  const [reviewedPlan, setReviewedPlan] = useState("");
   const [showNodeGroupForm, setShowNodeGroupForm] = useState(false);
   const [resourceCategory, setResourceCategory] = useState("All resources");
   const [resourceSearch, setResourceSearch] = useState("");
@@ -3397,7 +3402,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
       title: "Plan progress",
       description:
         "Validation, security checks and Terraform planning for this request.",
-      steps: ["Request approved", "Configuration validated", "Plan certified"],
+      steps: ["Request approved", "Configuration validated", "Plan generated"],
     },
     apply: {
       eyebrow: "CLUSTER PROVISIONING",
@@ -3411,7 +3416,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
       title: "Storage planning",
       description:
         "The plan checks the approved add-ons and rejects unrelated resource changes.",
-      steps: ["Storage requested", "Add-ons checked", "Plan certified"],
+      steps: ["Storage requested", "Add-ons checked", "Plan generated"],
     },
     "storage-apply": {
       eyebrow: "EKS STORAGE",
@@ -3485,10 +3490,36 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const securityScan = objectValue(workflow.securityScan);
   const certification = objectValue(workflow.certification);
   const planSummary = objectValue(workflow.planSummary);
-  const certificationPassed = certification.status === "PASSED";
-  const planAvailable = ["PLAN_READY", "APPLYING", "ACTIVE"].includes(
-    row.status,
+  const certificationPassed = planCertified(
+    certification,
+    row.planSha256,
+    row.clusterId,
+    row.providerExecutionId,
+    storagePlanReady,
   );
+  const planIdentity = JSON.stringify([
+    row.clusterId,
+    row.version,
+    row.planSha256,
+    row.providerExecutionId,
+  ]);
+  const planConfirmed = certificationPassed && reviewedPlan === planIdentity;
+  const checkResults = objectValue(certification.checks);
+  const planAvailable = row.status !== "PLAN_RUNNING";
+  const historicalPlan =
+    Boolean(row.planSha256) &&
+    [
+      "APPLYING",
+      "ACTIVE",
+      "STOPPING",
+      "STOPPED",
+      "STARTING",
+      "DELETING",
+    ].includes(row.status) &&
+    !(
+      storageStatus === "FAILED" &&
+      storageEnrollment.failedPhase === "storage-plan"
+    );
   const actions = storagePlanReady
     ? clusterLifecycleActions({
         status: row.status,
@@ -3557,7 +3588,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
           : undefined,
       );
       setActionComments("");
-      setPlanConfirmed(false);
+      setReviewedPlan("");
       await query.refetch();
     } catch (caught) {
       setError(caught);
@@ -3577,7 +3608,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
       await clusters.action(id, "plan", row.version, reason || "", {
         storageAction,
       });
-      setPlanConfirmed(false);
+      setReviewedPlan("");
       await query.refetch();
     } catch (caught) {
       setError(caught);
@@ -4854,11 +4885,18 @@ export function ClusterRequestPage({ id }: { id: string }) {
                       const approvedBy = objectValue(
                         request.workflow.approved,
                       ).by;
+                      const requestCertified = planCertified(
+                        request.workflow.certification,
+                        request.planSha256,
+                        request.clusterId,
+                        request.providerExecutionId,
+                        false,
+                        request.nodeGroup.name,
+                      );
                       const canRegeneratePlan =
                         row.status === "ACTIVE" &&
                         request.status === "PLAN_READY" &&
-                        objectValue(request.workflow.certification).status ===
-                          "FAILED" &&
+                        !requestCertified &&
                         typeof approvedBy === "string" &&
                         Boolean(approvedBy) &&
                         approvedBy !== request.createdBy;
@@ -4944,11 +4982,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
                               request.status === "PLAN_READY" && (
                                 <Button
                                   type="button"
-                                  disabled={
-                                    busy ||
-                                    objectValue(request.workflow.certification)
-                                      .status !== "PASSED"
-                                  }
+                                  disabled={busy || !requestCertified}
                                   onClick={() =>
                                     actOnNodeGroup(
                                       request.requestId,
@@ -5573,17 +5607,43 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   )}
               </section>
             )}
-          {[
-            "PLAN_RUNNING",
-            "PLAN_READY",
-            "FAILED",
-            "APPLYING",
-            "ACTIVE",
-            "STOPPING",
-            "STOPPED",
-            "STARTING",
-            "DELETING",
-          ].includes(row.status) &&
+          {historicalPlan &&
+            (!trackedNodeGroupRequest?.providerExecutionId ||
+              showSystemNodeGroupMigration ||
+              showStorageExecution) && (
+              <section className="panel panel-padding cluster-certification cluster-tab-panel cluster-tab-operations">
+                <h2>Previous Terraform plan</h2>
+                <p className="muted">
+                  Historical record only. A new apply requires a newly verified
+                  plan.
+                </p>
+                <dl className="details-grid cluster-plan-summary">
+                  <div>
+                    <dt>Planned resources</dt>
+                    <dd>{String(planSummary.resourceCount ?? "Unknown")}</dd>
+                  </div>
+                  <div>
+                    <dt>Validation warnings</dt>
+                    <dd>{String(validation.warningCount ?? "Unknown")}</dd>
+                  </div>
+                  <div>
+                    <dt>Blocking findings</dt>
+                    <dd>
+                      {String(securityScan.blockingFindings ?? "Unknown")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Plan SHA-256</dt>
+                    <dd className="plan-hash">{row.planSha256}</dd>
+                  </div>
+                </dl>
+              </section>
+            )}
+          {(["PLAN_RUNNING", "PLAN_READY"].includes(row.status) ||
+            (row.status === "FAILED" &&
+              objectValue(workflow.lastExecution).mode === "plan") ||
+            (storageStatus === "FAILED" &&
+              storageEnrollment.failedPhase === "storage-plan")) &&
             (!trackedNodeGroupRequest?.providerExecutionId ||
               showSystemNodeGroupMigration ||
               showStorageExecution) && (
@@ -5614,39 +5674,37 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 <div className="cluster-assurance-grid">
                   <div
                     className={
-                      validation.valid === true ? "assurance-pass" : ""
+                      planAvailable && validation.valid === true
+                        ? "assurance-pass"
+                        : ""
                     }
                   >
                     <Check size={20} aria-hidden="true" />
                     <span>Terraform validation</span>
                     <strong>
-                      {validation.valid === true
+                      {planAvailable && validation.valid === true
                         ? "Passed"
                         : row.status === "PLAN_RUNNING"
                           ? "Running"
                           : "Not passed"}
                     </strong>
                   </div>
-                  <div
-                    className={
-                      securityScan.status === "PASSED" ? "assurance-pass" : ""
-                    }
-                  >
+                  <div className={certificationPassed ? "assurance-pass" : ""}>
                     <ShieldCheck size={20} aria-hidden="true" />
                     <span>Security policy checks</span>
                     <strong>
-                      {securityScan.status === "PASSED"
+                      {certificationPassed
                         ? "No blocking findings"
                         : row.status === "PLAN_RUNNING"
                           ? "Running"
-                          : `${String(securityScan.blockingFindings || 0)} blocking`}
+                          : "Review required"}
                     </strong>
                   </div>
-                  <div className={row.planSha256 ? "assurance-pass" : ""}>
+                  <div className={certificationPassed ? "assurance-pass" : ""}>
                     <Network size={20} aria-hidden="true" />
                     <span>Immutable plan artifact</span>
                     <strong>
-                      {row.planSha256 ? "Hash verified" : "Pending"}
+                      {certificationPassed ? "Hash verified" : "Unverified"}
                     </strong>
                   </div>
                 </div>
@@ -5655,28 +5713,67 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     <dl className="details-grid cluster-plan-summary">
                       <div>
                         <dt>Planned resources</dt>
-                        <dd>{String(planSummary.resourceCount || 0)}</dd>
+                        <dd>
+                          {String(planSummary.resourceCount ?? "Unknown")}
+                        </dd>
                       </div>
                       <div>
                         <dt>Validation warnings</dt>
-                        <dd>{String(validation.warningCount || 0)}</dd>
+                        <dd>{String(validation.warningCount ?? "Unknown")}</dd>
                       </div>
                       <div>
                         <dt>Blocking findings</dt>
-                        <dd>{String(securityScan.blockingFindings || 0)}</dd>
+                        <dd>
+                          {String(securityScan.blockingFindings ?? "Unknown")}
+                        </dd>
                       </div>
                       <div>
                         <dt>Plan SHA-256</dt>
                         <dd className="plan-hash">{row.planSha256}</dd>
                       </div>
                     </dl>
+                    {typeof certification.policyVersion === "string" && (
+                      <p>Policy {certification.policyVersion}</p>
+                    )}
+                    {typeof certification.runnerDigest === "string" && (
+                      <p className="plan-hash">
+                        Runner {certification.runnerDigest}
+                      </p>
+                    )}
+                    <dl className="details-grid cluster-plan-summary">
+                      {Object.entries(planChecks)
+                        .filter(([key]) => key in checkResults)
+                        .map(([key, label]) => (
+                          <div key={key}>
+                            <dt>{label}</dt>
+                            <dd>
+                              {checkResults[key] === true ? "Passed" : "Failed"}
+                            </dd>
+                          </div>
+                        ))}
+                    </dl>
+                    {!certificationPassed && (
+                      <p role="alert">
+                        {certificationRemedy(certification.reason)}
+                      </p>
+                    )}
+                    {Number(validation.warningCount) > 0 && (
+                      <p>
+                        Review the warnings in Plan progress. If Terraform
+                        ignored an undeclared variable, confirm the runner and
+                        module match the requested configuration before
+                        applying.
+                      </p>
+                    )}
                     {certificationPassed && row.status === "PLAN_READY" && (
                       <label className="plan-confirmation">
                         <input
                           type="checkbox"
                           checked={planConfirmed}
                           onChange={(event) =>
-                            setPlanConfirmed(event.target.checked)
+                            setReviewedPlan(
+                              event.target.checked ? planIdentity : "",
+                            )
                           }
                         />
                         <span>

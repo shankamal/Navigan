@@ -44,7 +44,7 @@ def request(status):
     }
 
 
-def test_node_group_plan_completion_records_certified_plan(monkeypatch):
+def test_node_group_plan_completion_rejects_legacy_passed_flag(monkeypatch):
     db = MagicMock()
     body = MagicMock()
     body.read.return_value = json.dumps(
@@ -70,6 +70,7 @@ def test_node_group_plan_completion_records_certified_plan(monkeypatch):
     update = db.execute.call_args_list[0]
     assert update.args[1][0] == "PLAN_READY"
     assert update.args[1][2] == "b" * 64
+    assert json.loads(update.args[1][3])["certification"]["status"] == "FAILED"
 
 
 def test_node_group_apply_adds_group_without_changing_cluster_status(monkeypatch):

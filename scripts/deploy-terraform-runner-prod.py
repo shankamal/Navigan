@@ -113,6 +113,54 @@ def docker_login(session, config):
     )
 
 
+# Preserve the exact immutable legacy module. The GitHub module is for 1.1.0
+# only. Never reconstruct a 1.0.0 contract from the current Terraform source.
+LEGACY_IMAGE_DIGEST = "76c2e3464305defb03d7bf57c2a3728b1af93b572020dc4b7bc6a336cf926229"
+LEGACY_MAIN = "291c3072fd84999537d09b5d99f14868d7667dbe90f4dfbc0ecfa191f695d160"
+
+
+def read_module_archive(stream):
+    modules = {}
+    with tarfile.open(fileobj=stream, mode="r|*") as tar:
+        for member in tar:
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts or path.suffix != ".tf":
+                continue
+            if "1.0.0" not in str(path.parent):
+                continue
+            require(member.isfile() and member.size <= 2_000_000, "Unexpected legacy module member.")
+            files = modules.setdefault(path.parent, {})
+            require(len(files) < 50 and path.name not in files, "Duplicate or excessive module files.")
+            files[path.name] = tar.extractfile(member).read()
+    matches = [files for files in modules.values()
+               if hashlib.sha256(files.get("main.tf", b"")).hexdigest() == LEGACY_MAIN]
+    require(len(matches) == 1 and {"main.tf", "variables.tf"} <= matches[0].keys(),
+            "Pinned 1.0.0 module was not identified uniquely.")
+    return matches[0]
+
+
+def stage_legacy_module(config, repository_uri, source):
+    pin = repository_uri + "@sha256:" + LEGACY_IMAGE_DIGEST
+    docker = ["docker", "--config", str(config)]
+    run([*docker, "pull", "--platform", "linux/amd64", pin])
+    digests = json.loads(run([*docker, "image", "inspect", "--format", "{{json .RepoDigests}}", pin]))
+    require(pin in digests, "Legacy image digest mismatch.")
+    cid = run([*docker, "create", "--network", "none", "--pull=never", pin])
+    require(re.fullmatch("[0-9a-f]{64}", cid), "Invalid container identifier.")
+    try:
+        with subprocess.Popen([*docker, "export", cid], stdout=subprocess.PIPE) as export:
+            files = read_module_archive(export.stdout)
+            while export.stdout.read(1024 * 1024):
+                pass
+            require(export.wait() == 0, "Legacy image export failed.")
+    finally:
+        run([*docker, "rm", "-v", cid])
+    target = source / "terraform/modules/aws-eks-1.0.0"
+    target.mkdir(mode=0o700)
+    for name, content in files.items():
+        (target / name).write_bytes(content)
+
+
 def build_image(session, source, revision, directory):
     ecr = session.client("ecr")
     ecr.describe_repositories(repositoryNames=[REPOSITORY])
@@ -122,6 +170,7 @@ def build_image(session, source, revision, directory):
     tagged = f"{repository_uri}:{tag}"
     with tempfile.TemporaryDirectory(prefix="navigan-runner-docker-") as config:
         docker_login(session, Path(config))
+        stage_legacy_module(config, repository_uri, source)
         subprocess.run(
             [
                 "docker", "--config", config, "build",
@@ -132,6 +181,7 @@ def build_image(session, source, revision, directory):
             ],
             check=True,
         )
+        verify_image(tagged, source, directory / "local-check")
         subprocess.run(
             ["docker", "--config", config, "push", tagged],
             check=True,
@@ -151,10 +201,14 @@ def build_image(session, source, revision, directory):
 
 
 def verify_image(image, source, directory):
-    container = run(["docker", "create", image])
     extracted = directory / "image"
-    extracted.mkdir()
+    extracted.mkdir(parents=True)
+    container = run(["docker", "create", "--network", "none", "--pull=never", image])
     try:
+        subprocess.run(
+            ["docker", "cp", f"{container}:/app/plan_policy.py", str(extracted / "plan_policy.py")],
+            check=True,
+        )
         subprocess.run(
             ["docker", "cp", f"{container}:/app/runner.py", str(extracted / "runner.py")],
             check=True,
@@ -163,13 +217,28 @@ def verify_image(image, source, directory):
             ["docker", "cp", f"{container}:/app/modules/aws-eks", str(extracted / "aws-eks")],
             check=True,
         )
+        subprocess.run(
+            ["docker", "cp", f"{container}:/app/modules/aws-eks-1.0.0", str(extracted / "legacy")],
+            check=True,
+        )
+        subprocess.run(["docker", "cp", f"{container}:/app/module-version", str(extracted / "version")], check=True)
     finally:
-        subprocess.run(["docker", "rm", container], check=False, stdout=subprocess.PIPE)
+        run(["docker", "rm", "-v", container])
+    require((extracted / "version").read_text().strip() == "1.1.0", "Unexpected current module version.")
+    legacy = source / "terraform/modules/aws-eks-1.0.0"
+    require({p.name: p.read_bytes() for p in legacy.iterdir()} ==
+            {p.name: p.read_bytes() for p in (extracted / "legacy").iterdir()},
+            "Historical module changed during build.")
 
     require(
         (extracted / "runner.py").read_bytes()
         == (source / "provisioning/runner/runner.py").read_bytes(),
         "Built runner.py differs from the selected git revision.",
+    )
+    require(
+        (extracted / "plan_policy.py").read_bytes()
+        == (source / "src/navigan/modules/cluster_management/plan_policy.py").read_bytes(),
+        "Built certification policy differs from the selected git revision.",
     )
     expected = source / "terraform/modules/aws-eks"
     actual = extracted / "aws-eks"

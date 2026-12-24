@@ -4,6 +4,7 @@ The frontend renders this contract; it must not infer authorization from roles.
 """
 
 from dataclasses import dataclass
+from .certification import certified
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,10 @@ def resolve_cluster_actions(cluster, access):
         if not access.has(definition.privilege):
             continue
         reason = TEMPORARILY_UNAVAILABLE.get(code)
+        if code == "APPLY":
+            storage = ((cluster.get("workflow") or {}).get("ebsCsiEnrollment") or {}).get("status")
+            if not certified(cluster, storage=storage == "PLAN_READY"):
+                reason = "Regenerate the plan and review the current certification before apply."
         identity_status = str(cluster.get("identity_status") or "NOT_CONFIGURED").upper()
         if code in {"DASHBOARD", "WEB_KUBECTL"} and identity_status != "READY":
             reason = (
