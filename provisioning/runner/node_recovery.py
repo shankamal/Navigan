@@ -159,17 +159,189 @@ def unknown(value):
     return value is not False
 
 
+def drift_summary(entries, name):
+    """Only log known resource labels and field names, never raw plan content."""
+    if not isinstance(entries, list):
+        return "invalid drift list"
+    known = {addr: addr.partition("[")[0] for addr in addresses(name)}
+    known[target_address(name)] = "failed system group"
+    fields = {
+        "arn",
+        "id",
+        "status",
+        "version",
+        "platform_version",
+        "release_version",
+        "ami_type",
+        "ingress",
+        "egress",
+        "tags",
+        "tags_all",
+        "resources",
+        "launch_template",
+        "scaling_config",
+        "labels",
+        "taint",
+        "vpc_config",
+        "instance_types",
+        "update_config",
+        "node_role_arn",
+        "subnet_ids",
+        "node_repair_config",
+        "disk_size",
+    }
+    parts = []
+    for entry in entries[: len(known)]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("address"), str):
+            parts.append("invalid entry")
+            continue
+        label = known.get(entry["address"], "unexpected resource")
+        change = entry.get("change")
+        if isinstance(change, dict):
+            before, after = change.get("before"), change.get("after")
+            if isinstance(before, dict) and isinstance(after, dict):
+                diff = (before.keys() ^ after.keys()) | {
+                    key for key in before.keys() & after.keys() if before[key] != after[key]
+                }
+                if diff:
+                    labels = sorted(diff & fields)
+                    if diff - fields:
+                        labels.append("other")
+                    label += " (" + ", ".join(labels) + ")"
+        parts.append(label)
+    return f"resource_drift ({len(entries)}) on " + ", ".join(parts)
+
+
+def group_refresh(entries, name):
+    """Recognize only a read of this one group. Its values still require live verification."""
+    if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
+        return False
+    item = entries[0]
+    change = item.get("change")
+    return (
+        item.get("address") == target_address(name)
+        and item.get("mode") == "managed"
+        and item.get("type") == "aws_eks_node_group"
+        and item.get("index") == name
+        and not item.get("module_address")
+        and not item.get("previous_address")
+        and not item.get("deposed")
+        and isinstance(change, dict)
+        and change.get("actions") == ["update"]
+        and not change.get("importing")
+        and not change.get("generated_config")
+        and not unknown(change.get("after_unknown", False))
+        and isinstance(change.get("before"), dict)
+        and isinstance(change.get("after"), dict)
+    )
+
+
+def check_refresh(change, saved, refreshed, pool, template):
+    """A failed create can leave computed fields empty. Never reconcile configuration here."""
+    old = change["before"]
+    require(
+        old.get("id") == saved["id"]
+        and change["after"] == refreshed
+        and old.get("arn") in (None, "")
+        and old.get("status") in (None, "")
+        and saved.get("arn") in (None, "")
+        and saved.get("status") in (None, ""),
+        "Expected an incomplete create record for this exact failed group.",
+    )
+    # Bind the refresh to the original state, not just its cluster:group ID.
+    # Terraform can reorder subnet IDs when decoding a set.
+    protected = (
+        "cluster_name",
+        "node_group_name",
+        "instance_types",
+        "node_role_arn",
+        "capacity_type",
+        "launch_template",
+        "scaling_config",
+        "taint",
+        "labels",
+        "tags",
+        "update_config",
+    )
+    require(
+        all(saved[k] == old[k] for k in protected)
+        and sorted(saved["subnet_ids"]) == sorted(old["subnet_ids"]),
+        "The failed group configuration differs from saved state.",
+    )
+    # Only fill blanks, and only from the same EKS read used to verify the failed
+    # launch and its empty Auto Scaling group. No guessed defaults for identity.
+    expected = dict(old)
+    for field, key in (
+        ("arn", "nodegroupArn"),
+        ("status", "status"),
+        ("ami_type", "amiType"),
+        ("version", "version"),
+        ("release_version", "releaseVersion"),
+    ):
+        value = pool.get(key)
+        require(
+            isinstance(value, str)
+            and value
+            and old.get(field) in (None, "", value)
+            and saved.get(field) in (None, "", value),
+            "Cannot verify refreshed group field " + field + ".",
+        )
+        expected[field] = value
+
+    (link,) = pool["resources"]["autoScalingGroups"]
+    groups = [{"name": link["name"]}]
+    require(
+        old.get("resources") in (None, [])
+        and saved.get("resources") in (None, [])
+        and not pool["resources"].get("remoteAccessSecurityGroup")
+        and refreshed.get("resources")
+        in (
+            [{"autoscaling_groups": groups}],
+            [{"autoscaling_groups": groups, "remote_access_security_group_id": ""}],
+            [{"autoscaling_groups": groups, "remote_access_security_group_id": None}],
+        ),
+        "Unexpected Auto Scaling or remote access linkage.",
+    )
+    expected["resources"] = refreshed["resources"]
+    (lt,) = old["launch_template"]
+    name = pool["launchTemplate"].get("name")
+    require(
+        name and name == template.get("name") and lt.get("name") in (None, "", name),
+        "The launch template name cannot be reconciled with its saved identity.",
+    )
+    expected["launch_template"] = [{**lt, "name": name}]
+
+    # A launch template supplies the disk, and update_config uses percentage only.
+    # The provider may return zero instead of null for these unused integer fields.
+    (update,) = old["update_config"]
+    require(
+        old.get("disk_size") == saved.get("disk_size")
+        and old.get("disk_size") in (None, 0)
+        and pool.get("diskSize") in (None, 0)
+        and update.get("max_unavailable") in (None, 0)
+        and pool.get("updateConfig", {}).get("maxUnavailable") in (None, 0),
+        "Unexpected disk or update overrides on the failed group.",
+    )
+    if old.get("disk_size") is None and refreshed.get("disk_size") == 0:
+        expected["disk_size"] = 0
+    if update.get("max_unavailable") is None and refreshed["update_config"][0].get("max_unavailable") == 0:
+        expected["update_config"] = [{**update, "max_unavailable": 0}]
+    require(expected == refreshed, "The failed group refresh includes unrelated drift.")
+
+
 def check_diff(plan, request, resources):
     intent = request["nodeGroupRecovery"]
     name = intent["group"]
     target = target_address(name)
-    require(
-        plan["complete"] is True
-        and not any(
-            plan.get(key) for key in ("errored", "deferred_changes", "action_invocations", "resource_drift")
-        ),
-        "Resolve drift or incomplete planning first.",
-    )
+    blockers = []
+    if plan.get("complete") is not True:
+        blockers.append("plan is incomplete")
+    for key in ("errored", "deferred_changes", "action_invocations"):
+        if plan.get(key):
+            blockers.append(key)
+    if plan.get("resource_drift", []) != [] and not group_refresh(plan["resource_drift"], name):
+        blockers.append(drift_summary(plan["resource_drift"], name))
+    require(not blockers, "Plan checks failed for " + ", ".join(blockers) + ".")
     seen = set()
     for item in plan["resource_changes"]:
         addr, change = item["address"], item["change"]
@@ -434,7 +606,7 @@ def check_live(request, clients, resources):
         and all(p["ProcessName"] != "Launch" for p in asg["SuspendedProcesses"]),
         "The original Auto Scaling group must still be empty and unchanged.",
     )
-    return arn, asg["AutoScalingGroupARN"]
+    return pool, asg["AutoScalingGroupARN"]
 
 
 def verify(plan, request, clients, s3, bucket):
@@ -443,9 +615,18 @@ def verify(plan, request, clients, s3, bucket):
     resources, state_hash = read_state(request, s3, bucket)
     check_diff(plan, request, resources)
     check_capacity(request, clients)
-    arn, asg = check_live(request, clients, resources)
-    target = target_address(request["nodeGroupRecovery"]["group"])
+    pool, asg = check_live(request, clients, resources)
+    arn = pool["nodegroupArn"]
+    name = request["nodeGroupRecovery"]["group"]
+    target = target_address(name)
     before = next(r["change"]["before"] for r in plan["resource_changes"] if r["address"] == target)
+    if plan.get("resource_drift"):
+        template = resources["aws_launch_template.node[" + json.dumps(name) + "]"]
+        try:
+            check_refresh(plan["resource_drift"][0]["change"], resources[target], before, pool, template)
+        except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
+            detail = drift_summary(plan["resource_drift"], name)
+            raise ValueError("System node group recovery blocked. Unverified " + detail + ".") from exc
     require(not before.get("arn") or before["arn"] == arn, "The refreshed group identity changed.")
     return hashlib.sha256(json.dumps([state_hash, arn, asg]).encode()).hexdigest()
 
