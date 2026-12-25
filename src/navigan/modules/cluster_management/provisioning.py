@@ -118,6 +118,9 @@ class Provisioner:
                 cluster.get("plan_sha256") if applying else None
             ),
         }
+        recovery = (cluster.get("workflow") or {}).get("nodeGroupRecovery")
+        if recovery and mode in {"plan", "apply"}:
+            payload["nodeGroupRecovery"] = recovery
         if cluster.get("initial_module_upgrade"):
             if mode != "plan" or cluster["terraform_module_version"] != "1.1.0":
                 raise ApiError(409, "INVALID_MODULE_TRANSITION", "Only an initial plan can change the module.")

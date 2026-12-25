@@ -210,6 +210,10 @@ def verify_image(image, source, directory):
             check=True,
         )
         subprocess.run(
+            ["docker", "cp", f"{container}:/app/node_recovery.py", str(extracted / "node_recovery.py")],
+            check=True,
+        )
+        subprocess.run(
             ["docker", "cp", f"{container}:/app/runner.py", str(extracted / "runner.py")],
             check=True,
         )
@@ -230,6 +234,11 @@ def verify_image(image, source, directory):
             {p.name: p.read_bytes() for p in (extracted / "legacy").iterdir()},
             "Historical module changed during build.")
 
+    require(
+        (extracted / "node_recovery.py").read_bytes()
+        == (source / "provisioning/runner/node_recovery.py").read_bytes(),
+        "Built recovery verifier differs from the selected git revision.",
+    )
     require(
         (extracted / "runner.py").read_bytes()
         == (source / "provisioning/runner/runner.py").read_bytes(),

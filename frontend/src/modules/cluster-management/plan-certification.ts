@@ -10,6 +10,8 @@ export const planChecks: Record<string, string> = {
   desired: "Desired capacity of at least two system nodes",
   existingAdoptedPool: "Existing adopted pool outside managed scope",
   storageOnly: "Only approved storage add-ons",
+  failedSystemGroupOnly:
+    "Only the empty failed group is replaced. Eight resources are unchanged.",
   applicationOnly: "Only requested application capacity",
 };
 
@@ -20,6 +22,7 @@ export function planCertified(
   buildId: unknown,
   storage = false,
   applicationGroup?: string,
+  recovery?: Record<string, unknown>,
 ) {
   if (!value || typeof value !== "object") return false;
   const cert = value as Record<string, unknown>;
@@ -48,6 +51,24 @@ export function planCertified(
   const required = ["completePlan", "securityPolicy"];
   if ((cert.applicationGroup ?? undefined) !== applicationGroup) return false;
   if (applicationGroup) required.push("applicationOnly");
+  if (recovery) {
+    const facts = cert.facts as Record<string, unknown> | undefined;
+    if (
+      storage ||
+      applicationGroup ||
+      cert.scope !== "managed" ||
+      cert.systemGroup !== recovery.group ||
+      !recovery.toType ||
+      !recovery.fromType ||
+      recovery.toType === recovery.fromType ||
+      cert.recoveryType !== recovery.toType ||
+      cert.failedType !== recovery.fromType ||
+      !/^[a-f0-9]{64}$/.test(String(facts?.recoveryEvidence)) ||
+      !/^[a-f0-9]{64}$/.test(String(facts?.recoveryIntent))
+    )
+      return false;
+    required.push("failedSystemGroupOnly");
+  } else if ("recoveryType" in cert) return false;
   if (storage) required.push("storageOnly");
   else if (cert.scope === "managed" && cert.systemGroup)
     required.push(

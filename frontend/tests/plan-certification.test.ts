@@ -67,3 +67,26 @@ it("requires a node-group request to match the approved application group", () =
     false,
   );
 });
+
+it("does not interchange recovery and ordinary certificates", () => {
+  const recovery = {
+    group: "system",
+    fromType: "t3.medium",
+    toType: "c7i-flex.large",
+  };
+  const special = {
+    ...proof,
+    recoveryType: recovery.toType,
+    failedType: recovery.fromType,
+    checks: { ...checks, failedSystemGroupOnly: true },
+    facts: { recoveryIntent: hash, recoveryEvidence: hash },
+  };
+  const check = (cert: unknown) =>
+    planCertified(cert, hash, "cluster", "build", false, undefined, recovery);
+  expect(check(special)).toBe(true);
+  expect(accepts(special)).toBe(false);
+  expect(check(proof)).toBe(false);
+  expect(check({ ...special, recoveryType: "m7i-flex.large" })).toBe(false);
+  expect(check({ ...special, facts: {} })).toBe(false);
+  expect(check({ ...special, checks })).toBe(false);
+});

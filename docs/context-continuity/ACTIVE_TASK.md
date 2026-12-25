@@ -1,5 +1,63 @@
 # Navigan active task
 
+## 25 December 2026 — Local Keystone recovery candidate ready for review
+
+Local implementation `c855594dd1f422f63939e3cc8e415dfa05bf4a09` on `fix/eks-node-launch-eligibility` is tested. The operator selected `c7i-flex.large` for the two On-Demand SYSTEM nodes. No new DMO revision is needed. Keep Keystone on hold. The live group has not been recovered.
+
+1. Next decision is approval to publish this branch for GitHub CI. Include the earlier prevention commit and review the cumulative diff against main. Run the isolated Docker backend checks including the 13 locally skipped tests. Check the runner image contents, non-root access, historical module and current certification digest. Merge and deployment each need separate authorization.
+2. Before rollout, review effective customer role reads for `eks:ListNodegroups`, `autoscaling:DescribeAutoScalingGroups`, `ec2:DescribeCapacityReservations` and `servicequotas:GetServiceQuota`. These are absent from the checked-in provisioning role. Assess any missing grants separately. The earlier prevention path also requires account-plan access for non-eligible launches. Coordinate the API, status callback, certification image override and frontend using the existing release and rollback process. Keep the default lifecycle image unchanged.
+3. Only after authorized release and separate plan approval, use the existing Keystone DMO v4 request in Operations. Select `c7i-flex.large`, record the launch failure and generate a recovery plan. Require exactly one same-name failed group replacement and eight unchanged base resources. Stop on drift, missing reads, insufficient headroom, changed launch evidence or any instances. Review the fresh hash before a separate apply decision. Do not manually delete the group, edit state or retry the old artifact.
+4. Following any future approved recovery, verify the eight IDs, healthy managed node group, two Ready nodes, labels, NoSchedule taint, installer connectivity and platform bootstrap. Resume onboarding, then reassess Payment Migration / RetailFlow using separate application capacity and target authorization. Deferred environment tagging and worker egress hardening remain separate.
+
+## 25 December 2026 — Decide failed system-group recovery
+
+The launch check below is complete. Hold retry and apply for `keystone-dmo-eks`. Do not delete the group manually, change billing or edit Terraform state. The protected Kubernetes NoSchedule taint must remain. The separate Terraform taint concerns the failed EKS group resource.
+
+Proposed for design approval only. Add an explicit recovery action to the existing authenticated cluster workflow for an initial failed managed system group. Require a fresh customer-bound check of the original failed identity, cause and empty Auto Scaling group before certification and again before apply. Require an approved, eligible and offered type, capacity headroom and independent plan review. Stop on missing evidence or drift. Allow only an exact same-name failed group replacement, with all eight base resources unchanged for Keystone. Preserve launch template, IAM, networking, system labels and protected capacity. Keep ordinary certification unchanged. Review read permissions and release compatibility separately.
+
+Recommend two On-Demand `m7i-flex.large` system workers for memory headroom subject to quota and cost review. Keep RetailFlow on separately sized application capacity and verify tenant authorization before migration. No selection, provisioning change, security-policy exception, publication, merge or release is authorized by the diagnostic output.
+
+## 25 December 2026 — Hold Keystone retries and preserve RetailFlow as a candidate
+
+This supersedes the earlier decision to consider applying the one-create plan. The apply failed at EC2 launch. Keep Keystone 732343865059 in ap-south-1 and Navigan 905418045935 separate. Await the operator's read-only BEGIN_KEYSTONE_LAUNCH through END_KEYSTONE_LAUNCH output for `CLU-c7cd53ce9b0945018153458c3c74ee2c`. The full helper `Navigan_Keystone_Launch_Check.txt` has SHA-256 `5b47c6455cdf432bd35e2b5029aee8c366ea1745fca19e543376a3ab4bec9a63`. A ZIP of the same script and an inline WSL alternative were prepared after a download failure. The inline alternative checks the node group state only, without the full helper's eight base-resource comparisons.
+
+1. Reconcile EKS, the original Auto Scaling group and Terraform's node-group entry. Determine whether the failed group is tracked, tainted or absent. Preserve the control plane, network, installer and existing state. Do not infer that a failed launch left nothing, change billing, edit state, delete resources or replay a plan. Investigate a paid-plan discrepancy with AWS before remediation.
+2. Compare eligible x86 On-Demand options across both node AZs with the pinned catalog, minimum system sizing, cost and quotas. No silent substitutions. Review any configuration change, recovery or replacement separately under existing Navigan approvals. Require a fresh certified plan and review its exact scope. Preserve the protected system labels, two Ready nodes and NoSchedule taint, then verify private installer connectivity and platform bootstrap.
+3. Treat Keystone as a proposed Payment Migration / RetailFlow target only. Verify tenant and source-to-target authorization before using source data. Size a separate APPLICATION group from current workload requests, replicas, init containers and headroom. A synthetic scheduling test shows zero candidates on two protected nodes for an ordinary pod and only partial evidence once a suitable application worker exists. Do not add tolerations to bypass isolation. Recheck target inventory, connector readiness, images, EBS CSI, storage class, PVCs and admission dry run before staged approvals. Keep data migration separate.
+4. Resume seamless AWS onboarding with the account eligibility dependency and service-linked role checks, then Payment Migration and deferred tag and egress hardening. Review and approve the candidate's IAM and compatibility approach before any rollout. Publish, merge and deploy remain separate decisions.
+
+## 25 December 2026 — Keystone recovery plan reviewed, apply decision pending
+
+The recovery plan met the one-create criteria. Preserve the eight existing resources. On the existing DMO v4 request `CLU-c7cd53ce9b0945018153458c3c74ee2c`, the Platform Architect can review the exact SHA-256 recorded in CURRENT_STATE and decide whether to approve Apply in Navigan. Stop if the hash or scope changes. Do not replay the earlier plan or run Terraform manually.
+
+After an approved apply, verify the execution result, managed node group status, two Ready system nodes and platform bootstrap. If it fails, retain the first error and request ID for investigation before any retry. Onboarding, Payment Migration and deferred hardening remain queued.
+
+## 25 December 2026 — Keystone IAM prerequisite verified, recovery plan pending
+
+The role-only task is complete. Sign out of any remaining root session. Keep the verified eight resources and existing installer. No further role creation, access grants, state edits or replay of the nine-create plan.
+
+Next, when authorized for planning only, open the existing `keystone-dmo-eks` request `CLU-c7cd53ce9b0945018153458c3c74ee2c` on DMO v4 as Platform Architect. In Operations choose **Generate certified plan** once. Check the new plan hash, certification and Terraform action summary. Expect only `aws_eks_node_group.this["keystone-dmo-eks-system-ng"]` to be created with zero changes, deletions or replacements. The displayed total can include unchanged resources. Stop for review on any discrepancy or failure. Apply remains a separate decision. Retain the onboarding, Payment Migration and deferred hardening sequence below.
+
+## 25 December 2026 — Keystone operator needed for the approved service-linked role
+
+The temporary login resolved to user/keystone. AWS denied CreateServiceLinkedRole. Do not repeat that sign-in for creation. Use an existing authorized non-root identity in Keystone 732343865059 for the already approved role only. Reuse the checksum-verified slr.py from the prior WSL run. A separate administrator can also create the AWS service-linked role for eks-nodegroup.amazonaws.com and the operator can then use verify-only. Preserve the 8/8 state result. Await KEYSTONE_SLR_VERIFIED. No new permissions, Terraform plan or apply.
+
+## 25 December 2026 — Approved Keystone service-linked role only, awaiting WSL result
+
+Use Navigan_Keystone_EKS_SLR.txt with an existing authorized non-root operator in Keystone 732343865059. User approved creating and verifying only AWSServiceRoleForAmazonEKSNodegroup. If the role exists the helper verifies it without creation. After an ambiguous write use verify-only first. On access denial retain the narrow scope, report the failing action and use an existing authorized operator. Do not expand permissions.
+
+Await KEYSTONE_SLR_VERIFIED, including the expected trust and managed policy. Preserve the 8/8 inventory result. No Terraform plan or apply is authorized. Review planning separately after the role is verified.
+
+## 25 December 2026 — Keystone recovery awaiting one IAM decision
+
+Keep the existing keystone-dmo-eks request in ap-south-1. All eight completed resources match the failed execution's Terraform state. No repeat inventory, installer bootstrap, state edits, manual node group, cluster deletion or replay of the previous plan.
+
+1. Obtain approval for an existing authorized Keystone administrator to create only the missing AWS service-linked role AWSServiceRoleForAmazonEKSNodegroup for eks-nodegroup.amazonaws.com in account 732343865059. Verify the returned role ARN and service trust. Leave existing policies and Kubernetes access untouched.
+2. After role verification and plan authorization, use Operations → Generate certified plan on the same request as Platform Architect. Check that the only managed change is creation of keystone-dmo-eks-system-ng, with no changes, deletions or replacements. Review the new hash, policy, node labels, taint and capacity. Stop on any discrepancy. Apply requires a separate decision.
+3. Verify the managed node group, Ready nodes, private installer, connector and platform services after any approved apply. If validation fails again, correlate the new request and inspect effective session restrictions before proposing any authorization change.
+
+Resume the requested sequence after recovery. Prioritize guided AWS account onboarding including the service-linked role prerequisite. Then assess the authorized RetailFlow workload for Payment Migration on Keystone, verifying tenant scope, workload capacity and fresh target approvals. Keep environment tag governance and worker egress hardening tracked separately. The deferred items are the DMO mapping to DEV and all-protocol IPv4 worker egress. No migration or security changes are authorized by this checkpoint.
+
 ## 24 December 2026 — Keystone access and separate existing cluster review
 
 Fleet inspection finished. Do not repeat it for the missing Keystone credentials. Run Navigan_Keystone_Target_Check.sh (4a1b12c0136ea087763d4c94a570d3b71c6a2a659c712adc29d59724f6ad5009) in WSL for customer account 732343865059, ap-south-1. Uses existing CLI credentials or interactive login. Compare the DMO v4 network and the bootstrap role simulation with the recorded provisioning role. A simulation is advisory. Review IPv4 egress and installer reachability. Preserve the original plan for evidence and do not apply it.

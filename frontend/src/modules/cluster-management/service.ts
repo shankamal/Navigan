@@ -409,8 +409,11 @@ export const clusters = {
       | "delete",
     version: number,
     comments = "",
-    storage?:
-      { storageAction: "enable" | "cancel" } | { storagePlanSha256: string },
+    options?:
+      | { storageAction: "enable" | "cancel" }
+      | { storagePlanSha256: string }
+      | { recoveryInstanceType: string }
+      | { recoveryPlanSha256: string },
   ) =>
     parseResponse(
       clusterSchema,
@@ -421,10 +424,10 @@ export const clusters = {
             version,
             comments,
             ...(["reject", "delete"].includes(action) ||
-            (storage && "storageAction" in storage)
+            (options && "storageAction" in options)
               ? { reason: comments }
               : {}),
-            ...storage,
+            ...options,
           },
           { headers: writeHeaders({ key: crypto.randomUUID(), version }) },
         )

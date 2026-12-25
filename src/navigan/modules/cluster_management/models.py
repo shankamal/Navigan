@@ -121,6 +121,8 @@ class Action(Model):
     reason: str | None = Field(default=None, max_length=2000)
     comments: str | None = Field(default=None, max_length=4000)
     storageAction: Literal["enable", "cancel"] | None = None
+    recoveryInstanceType: str | None = Field(default=None, max_length=64, pattern=r"^[a-z0-9-]+[.][a-z0-9]+$")
+    recoveryPlanSha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     storagePlanSha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 

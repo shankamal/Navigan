@@ -49,16 +49,20 @@ def _binding(row, storage):
         "scope": kind,
         "systemGroup": name,
         "applicationGroup": row.get("application_group"),
+        **({"recoveryType": row["workflow"]["nodeGroupRecovery"]["toType"],
+            "failedType": row["workflow"]["nodeGroupRecovery"]["fromType"]}
+           if (row.get("workflow") or {}).get("nodeGroupRecovery") else {}),
     }
 
 
 def _matches(cert, binding):
-    return all(key in cert and cert[key] == value for key, value in binding.items())
+    return (("recoveryType" in cert) == ("recoveryType" in binding)
+            and all(key in cert and cert[key] == value for key, value in binding.items()))
 
 
-def _checks(binding, facts, passed):
+def _checks(binding, facts, passed, recovery=None):
     return plan_policy.evaluate(
-        binding["scope"], binding["systemGroup"], facts, passed, binding["applicationGroup"]
+        binding["scope"], binding["systemGroup"], facts, passed, binding["applicationGroup"], recovery
     )
 
 
@@ -97,7 +101,7 @@ def certified(row, storage=False):
             and _matches(cert, binding)
             and cert.get("runnerDigest") == image.split("@")[1]
             and cert.get("artifactVerified") is True
-            and _passed(cert, _checks(binding, cert["facts"], True))
+            and _passed(cert, _checks(binding, cert["facts"], True, (row.get("workflow") or {}).get("nodeGroupRecovery")))
         )
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
@@ -136,9 +140,12 @@ def verify_result(row, result, s3, *, storage=False, build=None):
             keys.add("existingOnly")
         if binding["applicationGroup"]:
             keys.add("applicationOnly")
+        recovery = (row.get("workflow") or {}).get("nodeGroupRecovery")
+        if recovery:
+            keys.update(("recoveryEvidence", "recoveryIntent"))
         if not isinstance(facts, dict) or not set(facts).issubset(keys):
             return failed
-        checks = _checks(binding, facts, scan_ok)
+        checks = _checks(binding, facts, scan_ok, recovery)
         if not _passed(cert, checks):
             return {"status": "FAILED", "reason": "POLICY_FAILED", "checks": checks}
         image = approved_image()

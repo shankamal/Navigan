@@ -2,8 +2,9 @@
 
 This module consumes an immutable, approved Environment Management baseline. It does not let callers
 replace network, security, IAM, or encryption references in a cluster request. Every request pins both
-`environmentId` and `environmentApprovedVersion`; plan and apply re-check that the customer and environment
-are still `ACTIVE` and that the pinned version remains approved.
+`environmentId` and `environmentApprovedVersion`. Ordinary lifecycle operations read the pinned snapshot.
+Recovery additionally requires an active customer and environment. A newer revision does not retarget an
+existing cluster.
 
 ## Trust boundary and workflow
 
@@ -26,6 +27,47 @@ Navigan control plane. Terraform is the only customer-resource provisioner.
 The author cannot review their own request. A failed execution must be planned again; a possibly stale plan
 is never reused. S3 versioning, customer-managed KMS encryption, state locking, immutable request versions,
 status history, and audit records are enabled.
+
+## Recover a failed first EKS system node group
+
+This feature requires a coordinated release of the API, callback, pinned certification runner and UI.
+The recovery path is limited to the protected module 1.1.0, private EKS, the environment-default
+blueprint, one managed On-Demand system group and no prior successful provisioning. A failed
+install with application groups, storage enrollment, adoption or migration is outside this scope.
+
+1. In Operations, a Platform Architect independent of the original request author and submitter selects
+   a different instance type from the pinned catalog and records a reason. The existing POST plan
+   action accepts `version`, `comments` and `recoveryInstanceType`. Access checks precede idempotent replay.
+   The API records the proposal in workflow metadata. The original configuration remains in effect.
+2. The runner compares the failed apply input and pinned backend with the request. It requires a single
+   tainted Terraform node group, the eight known base addresses, no drift or deferred actions, and a
+   delete-then-create of that same group only. The control plane, launch template, node security group
+   and five rules must each be unchanged. Retain private networking, node role, subnets, launch template
+   version, system tags, labels, Kubernetes NoSchedule taint and scaling. Ordinary plans retain their
+   destructive-change checks.
+3. Require an active control plane, the original CREATE_FAILED group with a Free Tier launch failure
+   and one empty associated Auto Scaling group. The proposed type must be a catalog-approved eligible
+   x86 C or M On-Demand type with at least two vCPUs and 4096 MiB, offered in all approved node zones.
+   Check available subnet IPs and regional Standard On-Demand vCPU quota. The estimate counts all
+   running and pending non-Spot instances and unused active reservations conservatively. It can block
+   a request when other quota classes are in use. Checks cannot reserve capacity or guarantee launch.
+4. Review the exact replacement, eight unchanged resources, runner identity and saved hash. A separate
+   POST apply action must include `version` and `recoveryPlanSha256`. The runner repeats checks immediately
+   before using the saved artifact and compares the original state fingerprint, group ARN, Auto Scaling
+   group ARN and intent with the certified proof. Missing or changed evidence blocks execution.
+   The AWS observations and Terraform state lock do not form one atomic transaction.
+5. After a successful apply, verify the eight IDs, recovered group and outputs in state. The authenticated
+   callback must match the execution, approved hash and proof before updating the cluster instance type
+   and proceeding to normal platform bootstrap. A failed attempt retains the original configuration.
+   If a group disappeared, changed identity or gained instances, pause for reconciliation. Never force
+   replacement, alter state by hand or replay an old plan.
+
+For rollout, verify effective customer provisioning-role reads. The repository bootstrap policy lacks
+`eks:ListNodegroups`, `autoscaling:DescribeAutoScalingGroups`, `ec2:DescribeCapacityReservations` and
+`servicequotas:GetServiceQuota`. Review any necessary read grants separately. Existing EKS and EC2
+describe calls, KMS-backed access to the recorded execution and authoritative state are also required.
+The earlier launch eligibility check needs `freetier:GetAccountPlanState` when a new group includes
+a non-eligible type. Recovery only accepts an eligible replacement.
 
 ## Customer prerequisite
 

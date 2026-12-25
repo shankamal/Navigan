@@ -1,6 +1,7 @@
 import { fireEvent, render, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
+import { clusters } from "@/modules/cluster-management/service";
 import { ClusterRequestPage } from "@/modules/cluster-management";
 import { administrator, architect, engineer } from "./fixtures";
 
@@ -16,6 +17,7 @@ function panel(
   connectionStatus: string,
   identity = architect,
   ownerVerified = connectionStatus === "ACTIVE",
+  options: Record<string, unknown> = {},
 ) {
   auth.useAuth.mockReturnValue({ identity });
   const client = new QueryClient({
@@ -47,6 +49,23 @@ function panel(
     allowedActions: [],
     workflow: {},
     outputs: {},
+    ...options,
+  });
+  client.setQueryData(["cluster-node-group-baseline", "ENV-test", 4], {
+    configuration: {
+      extensions: {
+        provisioningContract: {
+          instanceTypes: ["t3.medium", { instanceType: "c7i-flex.large" }],
+        },
+      },
+    },
+  });
+  client.setQueryData(["cluster-node-group-current-environment", "ENV-test"], {
+    configuration: {
+      extensions: {
+        provisioningContract: { instanceTypes: ["different.large"] },
+      },
+    },
   });
   client.setQueryData(["cluster-node-group-requests", id], { items: [] });
   const { container } = render(
@@ -57,7 +76,7 @@ function panel(
   const element = container.querySelector<HTMLElement>(
     ".cluster-action-panel",
   )!;
-  return { element, view: within(element) };
+  return { element, view: within(element), page: within(container) };
 }
 
 describe("Architect next action", () => {
@@ -115,4 +134,134 @@ describe("Architect next action", () => {
       ).toBeInTheDocument();
     },
   );
+});
+
+const failedSystem = {
+  environmentId: "ENV-test",
+  terraformModuleVersion: "1.1.0",
+  providerExecutionId: "project:failed",
+  planSha256: "e".repeat(64),
+  configuration: {
+    blueprintName: "environment-default",
+    endpointAccess: "PRIVATE",
+    nodeGroups: [
+      {
+        name: "keystone-dmo-eks-system-ng",
+        purpose: "SYSTEM",
+        instanceTypes: ["t3.medium"],
+        capacityType: "ON_DEMAND",
+        managementMode: "MANAGED",
+      },
+    ],
+  },
+  workflow: {
+    approved: { by: "architect" },
+    lastExecution: {
+      buildId: "project:failed",
+      status: "FAILED",
+      mode: "apply",
+    },
+  },
+};
+it("requires an explicit pinned type and reason, and only requests a plan", () => {
+  const action = vi
+    .spyOn(clusters, "action")
+    .mockImplementation(() => new Promise(() => {}));
+  const { view } = panel("FAILED", "ACTIVE", architect, true, failedSystem);
+  const select = view.getByRole("combobox", {
+    name: "Recover failed system group",
+  });
+  expect(view.queryByRole("option", { name: "different.large" })).toBeNull();
+  expect(select).toHaveValue("");
+  fireEvent.change(select, { target: { value: "c7i-flex.large" } });
+  const button = view.getByRole("button", { name: "Generate recovery plan" });
+  expect(button).toBeDisabled();
+  fireEvent.change(view.getByRole("textbox"), {
+    target: { value: "Free Tier launch failure" },
+  });
+  fireEvent.click(button);
+  expect(action).toHaveBeenCalledWith(
+    "CLU-test",
+    "plan",
+    1,
+    "Free Tier launch failure",
+    { recoveryInstanceType: "c7i-flex.large" },
+  );
+  action.mockRestore();
+});
+it("keeps recovery out of ordinary review and unauthorized views", () => {
+  expect(
+    panel("FAILED", "ACTIVE", engineer, true, failedSystem).view.queryByRole(
+      "combobox",
+    ),
+  ).toBeNull();
+  expect(
+    panel("FAILED", "ACTIVE", architect, true, {
+      ...failedSystem,
+      outputs: { cluster_name: "live" },
+    }).view.queryByRole("combobox"),
+  ).toBeNull();
+});
+it("discloses replacement and sends the current hash only after review", () => {
+  const sha = "1".repeat(64);
+  const intent = {
+    group: "keystone-dmo-eks-system-ng",
+    fromType: "t3.medium",
+    toType: "c7i-flex.large",
+  };
+  const certification = {
+    status: "PASSED",
+    policyVersion: "navigan.eks.v2",
+    artifactVerified: true,
+    terraformValidated: true,
+    securityChecksPassed: true,
+    scope: "managed",
+    systemGroup: intent.group,
+    clusterId: "CLU-test",
+    buildId: "project:plan",
+    executionId: "plan",
+    planSha256: sha,
+    runnerDigest: "sha256:" + sha,
+    recoveryType: intent.toType,
+    failedType: intent.fromType,
+    facts: { recoveryEvidence: sha, recoveryIntent: sha },
+    checks: {
+      completePlan: true,
+      securityPolicy: true,
+      systemGroup: true,
+      platformServices: true,
+      systemPurpose: true,
+      systemOnly: true,
+      onDemand: true,
+      minimum: true,
+      desired: true,
+      failedSystemGroupOnly: true,
+    },
+  };
+  const action = vi
+    .spyOn(clusters, "action")
+    .mockImplementation(() => new Promise(() => {}));
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const { page, view } = panel("PLAN_READY", "ACTIVE", architect, true, {
+    ...failedSystem,
+    planSha256: sha,
+    providerExecutionId: "project:plan",
+    workflow: {
+      ...failedSystem.workflow,
+      nodeGroupRecovery: intent,
+      certification,
+    },
+  });
+  expect(page.getByText("1 replacement · 8 unchanged")).toBeInTheDocument();
+  const apply = view.getByRole("button", { name: "Apply certified plan" });
+  expect(apply).toBeDisabled();
+  fireEvent.click(
+    page.getByRole("checkbox", { name: /I reviewed this exact plan hash/ }),
+  );
+  fireEvent.click(apply);
+  expect(action).toHaveBeenCalledWith("CLU-test", "apply", 1, "", {
+    recoveryPlanSha256: sha,
+  });
+  action.mockRestore();
+  confirm.mockRestore();
 });

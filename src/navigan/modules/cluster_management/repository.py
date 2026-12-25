@@ -1051,6 +1051,22 @@ class Repository:
             )
         return row, snapshot["snapshot"]
 
+    def failed_initial_apply_start(self, cluster_id, build_id):
+        """Called under the scoped row lock. Never recover a previously operational cluster."""
+        allowed = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "REJECTED", "APPROVED",
+                   "PLAN_RUNNING", "PLAN_READY", "APPLYING", "FAILED"]
+        row = self.db.execute(
+            "SELECT snapshot#>>'{workflow,currentExecution,startedAt}' AS started "
+            "FROM cluster_management.cluster_versions WHERE cluster_id=%s "
+            "AND snapshot->>'status'='APPLYING' AND snapshot#>>'{workflow,currentExecution,mode}'='apply' "
+            "AND snapshot#>>'{workflow,currentExecution,buildId}'=%s AND ("
+            "SELECT bool_or(new_status='DRAFT') AND bool_or(previous_status='APPLYING' AND new_status='FAILED') "
+            "AND bool_and(new_status=ANY(%s) AND (previous_status IS NULL OR previous_status=ANY(%s))) "
+            "FROM cluster_management.cluster_status_history WHERE cluster_id=%s)",
+            [cluster_id, build_id, allowed, allowed, cluster_id],
+        ).fetchone()
+        return row and row["started"]
+
     def only_initial_planning(self, cluster_id):
         # The service holds the cluster row lock. Any lifecycle or apply
         # history, including a failed apply, disqualifies an automatic repin.

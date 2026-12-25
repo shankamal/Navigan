@@ -3072,6 +3072,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [launchingTool, setLaunchingTool] = useState<ClusterToolCode>();
   const [actionComments, setActionComments] = useState("");
+  const [replacement, setReplacement] = useState({ key: "", type: "" });
   const [reviewedPlan, setReviewedPlan] = useState("");
   const [showNodeGroupForm, setShowNodeGroupForm] = useState(false);
   const [resourceCategory, setResourceCategory] = useState("All resources");
@@ -3490,12 +3491,74 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const securityScan = objectValue(workflow.securityScan);
   const certification = objectValue(workflow.certification);
   const planSummary = objectValue(workflow.planSummary);
+  const recovery = workflow.nodeGroupRecovery
+    ? objectValue(workflow.nodeGroupRecovery)
+    : undefined;
+  const previousRun = objectValue(workflow.lastExecution);
+  const failedType =
+    Array.isArray(recordedSystemGroup?.instanceTypes) &&
+    recordedSystemGroup.instanceTypes.length === 1
+      ? String(recordedSystemGroup.instanceTypes[0])
+      : "";
+  const canPlanRecovery =
+    canOperate &&
+    hasPermission(identity, "cluster.plan") &&
+    row.platform === "EKS" &&
+    row.terraformModuleVersion === "1.1.0" &&
+    configuration.blueprintName === "environment-default" &&
+    configuration.endpointAccess === "PRIVATE" &&
+    nodeGroups.length === 1 &&
+    recordedSystemGroup?.purpose === "SYSTEM" &&
+    (recordedSystemGroup.managementMode ?? "MANAGED") === "MANAGED" &&
+    recordedSystemGroup.capacityType === "ON_DEMAND" &&
+    !!failedType &&
+    !configuration.systemNodeGroupMigration &&
+    !configuration.ebsCsi &&
+    !workflow.ebsCsiEnrollment &&
+    !workflow.lastNodeGroupRecovery &&
+    !!workflow.approved &&
+    Object.keys(row.outputs ?? {}).length === 0 &&
+    (!!recovery ||
+      (row.status === "FAILED" &&
+        previousRun.mode === "apply" &&
+        previousRun.status === "FAILED" &&
+        !!row.planSha256 &&
+        previousRun.buildId === row.providerExecutionId));
+  const replacementOptions = [
+    ...new Set(
+      (Array.isArray(pinnedContract.instanceTypes)
+        ? pinnedContract.instanceTypes
+        : []
+      )
+        .map((t) => (typeof t === "string" ? t : objectValue(t).instanceType))
+        .filter(
+          (t): t is string =>
+            typeof t === "string" &&
+            t !== failedType &&
+            !/\.(nano|micro)$/.test(t),
+        ),
+    ),
+  ].sort();
+  const replacementKey = JSON.stringify([
+    row.clusterId,
+    row.version,
+    row.providerExecutionId,
+  ]);
+  const replacementType =
+    replacement.key === replacementKey ? replacement.type : "";
+  const recoveryRequested = Boolean(recovery || replacementType);
+  const recoveryReady =
+    canPlanRecovery &&
+    replacementOptions.includes(replacementType) &&
+    Boolean(actionComments.trim());
   const certificationPassed = planCertified(
     certification,
     row.planSha256,
     row.clusterId,
     row.providerExecutionId,
     storagePlanReady,
+    undefined,
+    recovery,
   );
   const planIdentity = JSON.stringify([
     row.clusterId,
@@ -3547,10 +3610,15 @@ export function ClusterRequestPage({ id }: { id: string }) {
       ? "overview"
       : "operations";
   const act = async (action: (typeof actions)[number]) => {
+    if (action === "plan" && recoveryRequested && !recoveryReady) return;
+    if (action === "apply" && (!planConfirmed || (recovery && !canOperate)))
+      return;
     if (
       action === "apply" &&
       !window.confirm(
-        "Apply the exact approved Terraform plan to the customer AWS account?",
+        recovery
+          ? `Replace only the failed ${recovery.group} group using ${recovery.toType}? The other eight resources must stay unchanged.`
+          : "Apply the exact approved Terraform plan to the customer AWS account?",
       )
     )
       return;
@@ -3583,9 +3651,13 @@ export function ClusterRequestPage({ id }: { id: string }) {
         action,
         row.version,
         comments,
-        action === "apply" && storagePlanReady && row.planSha256
-          ? { storagePlanSha256: row.planSha256 }
-          : undefined,
+        action === "plan" && recoveryReady
+          ? { recoveryInstanceType: replacementType }
+          : action === "apply" && recovery && row.planSha256
+            ? { recoveryPlanSha256: row.planSha256 }
+            : action === "apply" && storagePlanReady && row.planSha256
+              ? { storagePlanSha256: row.planSha256 }
+              : undefined,
       );
       setActionComments("");
       setReviewedPlan("");
@@ -5732,6 +5804,16 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         <dd className="plan-hash">{row.planSha256}</dd>
                       </div>
                     </dl>
+                    {recovery && certificationPassed && (
+                      <p>
+                        <strong>1 replacement · 8 unchanged</strong>
+                        <br />
+                        Delete and recreate {String(recovery.group)} with the
+                        same name. {String(recovery.fromType)} →{" "}
+                        {String(recovery.toType)}. The system labels, taint and
+                        capacity are retained.
+                      </p>
+                    )}
                     {typeof certification.policyVersion === "string" && (
                       <p>Policy {certification.policyVersion}</p>
                     )}
@@ -5967,6 +6049,48 @@ export function ClusterRequestPage({ id }: { id: string }) {
                       : `Sign in to GitHub as an owner of ${organization}. Install the app if prompted. Navigan checks membership and creates or verifies the private repository. Planning waits for approval.`
                   : "Comments are saved in the request audit history."}
               </p>
+              {actions.includes("plan") && canPlanRecovery && (
+                <>
+                  <label className="field">
+                    Recover failed system group
+                    <select
+                      value={replacementType}
+                      disabled={busy || !replacementOptions.length}
+                      onChange={(event) =>
+                        setReplacement({
+                          key: replacementKey,
+                          type: event.target.value,
+                        })
+                      }
+                    >
+                      <option value="">
+                        {recovery
+                          ? "Choose replacement type"
+                          : `Keep ${failedType} (ordinary plan)`}
+                      </option>
+                      {replacementOptions.map((type) => (
+                        <option key={type} value={type}>
+                          {type}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="muted">
+                    Choose a different type from environment v
+                    {row.environmentApprovedVersion} and enter a reason to plan
+                    recovery. Navigan checks that{" "}
+                    {String(recordedSystemGroup?.name)} failed to launch and is
+                    empty. Only that group may be replaced. Applying requires a
+                    separate review.
+                  </p>
+                  {!replacementOptions.length && (
+                    <p role="alert">
+                      No replacement types available from the pinned
+                      environment.
+                    </p>
+                  )}
+                </>
+              )}
               {actions.length > 0 && !reviewNeedsGitHub && (
                 <label className="field">
                   {actions.includes("reject")
@@ -6032,7 +6156,11 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         busy ||
                         (["reject", "delete"].includes(action) &&
                           !actionComments.trim()) ||
-                        (action === "apply" && !planConfirmed)
+                        (action === "plan" &&
+                          recoveryRequested &&
+                          !recoveryReady) ||
+                        (action === "apply" &&
+                          (!planConfirmed || (!!recovery && !canOperate)))
                       }
                       className={
                         ["reject", "delete"].includes(action)
@@ -6042,7 +6170,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                       onClick={() => void act(action)}
                     >
                       {action === "plan"
-                        ? "Generate certified plan"
+                        ? recoveryRequested
+                          ? "Generate recovery plan"
+                          : "Generate certified plan"
                         : action === "apply"
                           ? "Apply certified plan"
                           : action === "review"
