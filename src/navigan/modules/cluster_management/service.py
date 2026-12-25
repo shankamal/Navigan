@@ -540,10 +540,89 @@ class Service:
             row["workflow"]["certification"] = {"status": "PENDING"}
         return build_id, prefix
 
+    @staticmethod
+    def after_ordinary_replan(row):
+        workflow = row.get("workflow") or {}
+        last = workflow.get("lastExecution") or {}
+        return (
+            row.get("platform") == "EKS" and row.get("terraform_module_version") == PROTECTED_MODULE
+            and row.get("outputs") == {} and not workflow.get("currentExecution")
+            and not workflow.get("nodeGroupRecovery") and not workflow.get("lastNodeGroupRecovery")
+            and last.get("mode") == "plan" and bool(last.get("buildId"))
+            and last["buildId"] == row.get("provider_execution_id")
+            and (row["status"] == "FAILED" or (row["status"] == "PLAN_READY" and not certified(row)))
+        )
+
+    def _recovery(self, row, snapshot, action, body):
+        """Only the selected catalogue type may change, and only after verified apply."""
+        workflow = row["workflow"]
+        intent = workflow.get("nodeGroupRecovery")
+        selected = body.get("recoveryInstanceType")
+        digest = body.get("recoveryPlanSha256")
+        if action == "plan":
+            if not selected or digest or not (body.get("comments") or "").strip():
+                raise ApiError(422, "RECOVERY_REVIEW_REQUIRED", "Choose a replacement type and explain the recovery.")
+        elif not intent or selected or not digest or digest != row.get("plan_sha256"):
+            raise ApiError(409, "RECOVERY_PLAN_CHANGED", "Confirm the exact current recovery plan hash.")
+        if self.principal.user_id in {row["created_by"], workflow.get("submitted", {}).get("by")}:
+            raise ApiError(403, "INDEPENDENT_REVIEW_REQUIRED", "The request author cannot approve recovery.")
+        config = row["configuration"]
+        baseline = snapshot["configuration"]
+        groups = config.get("nodeGroups") or []
+        group = groups[0] if len(groups) == 1 else {}
+        types = group.get("instanceTypes") or []
+        denied = ApiError(409, "RECOVERY_UNAVAILABLE", "Recovery requires a failed initial managed system group.")
+        if (
+            row.get("platform") != "EKS" or row.get("terraform_module_version") != PROTECTED_MODULE
+            or row.get("outputs") != {} or workflow.get("currentExecution") or not workflow.get("approved")
+            or workflow.get("ebsCsiEnrollment") or workflow.get("lastNodeGroupRecovery")
+            or config.get("systemNodeGroupMigration") or config.get("ebsCsi") or baseline.get("clusters")
+            or config.get("blueprintName") != "environment-default" or config.get("endpointAccess") != "PRIVATE"
+            or scope(config)[0] != "managed" or len(types) != 1 or group.get("purpose") != "SYSTEM"
+            or group.get("capacityType") != "ON_DEMAND" or group.get("minSize", 0) < 2
+            or not group["minSize"] <= group.get("desiredSize", 0) <= group.get("maxSize", 0)
+        ):
+            raise denied
+        # Plan attempts overwrite the current execution fields. Resolve the original
+        # failure under lock on every request. Never trust a client retry hint.
+        failed = self.repo.failed_initial_apply(row["cluster_id"])
+        if not failed or not re.fullmatch("[0-9a-f]{64}", failed["failedPlanSha256"]):
+            raise denied
+        binding = {**failed, "group": group["name"], "fromType": types[0]}
+        if intent is not None:
+            if any(intent.get(key) != value for key, value in binding.items()):
+                raise denied
+        elif not self.after_ordinary_replan(row):
+            last = workflow.get("lastExecution") or {}
+            if (
+                row["status"] != "FAILED" or last.get("mode") != "apply" or last.get("status") != "FAILED"
+                or last.get("buildId") != failed["failedBuildId"]
+                or row.get("provider_execution_id") != failed["failedBuildId"]
+                or row.get("execution_artifact_prefix") != failed["failedPrefix"]
+                or row.get("plan_sha256") != failed["failedPlanSha256"]
+                or last.get("completedAt") != failed["failedAt"]
+            ):
+                raise denied
+        contract = (baseline.get("extensions") or {}).get("provisioningContract") or {}
+        approved = {item if isinstance(item, str) else item.get("instanceType")
+                    for item in contract.get("instanceTypes", []) if isinstance(item, (str, dict))}
+        target = selected or intent["toType"]
+        if target == types[0] or target not in approved or target.endswith((".nano", ".micro")):
+            raise ApiError(422, "INSTANCE_TYPE_NOT_APPROVED", "Choose a different type from the pinned catalogue.")
+        if action == "plan":
+            workflow["nodeGroupRecovery"] = {
+                **binding, "toType": target, "requestedBy": self.principal.user_id,
+                "requestedAt": datetime.now(timezone.utc).isoformat(),
+            }
+
     def change(self, identifier, action, body):
         row = self.repo.get(identifier, lock=True)
         if row["version"] != body["version"]:
             raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
+        recovery = bool(body.get("recoveryInstanceType") or body.get("recoveryPlanSha256")
+                        or (action in {"plan", "apply"} and row["workflow"].get("nodeGroupRecovery")))
+        if recovery and (action not in {"plan", "apply"} or body.get("storageAction") or body.get("storagePlanSha256")):
+            raise ApiError(422, "INVALID_RECOVERY_ACTION", "Recovery must be a separate plan or apply action.")
         storage = row.get("workflow", {}).get("ebsCsiEnrollment", {})
         if body.get("storageAction"):
             if action != "plan":
@@ -655,7 +734,16 @@ class Service:
                         "PLAN_NOT_CERTIFIED",
                         "Terraform validation and security checks must pass before apply.",
                     )
-            snapshot = self.provisioning_environment(row)
+            if recovery:
+                environment, snapshot = self.repo.pinned_environment_snapshot(
+                    row["environment_id"], row["environment_approved_version"]
+                )
+                if (environment.get("customer_id") != row["customer_id"]
+                        or environment.get("status") != "ACTIVE" or environment.get("customer_status") != "ACTIVE"):
+                    raise ApiError(409, "ENVIRONMENT_NOT_ACTIVE", "Recovery requires an active customer and environment.")
+                self._recovery(row, snapshot, action, body)
+            else:
+                snapshot = self.provisioning_environment(row)
             if (
                 action == "plan"
                 and row["configuration"].get("systemNodeGroupMigration")
@@ -667,6 +755,7 @@ class Service:
             row["execution_artifact_prefix"] = prefix
             row["workflow"]["currentExecution"] = {
                 "mode": action,
+                **({"kind": "SYSTEM_NODE_GROUP_RECOVERY"} if recovery else {}),
                 **({"initialModuleUpgrade": True} if target.get("initial_module_upgrade") else {}),
                 "buildId": build_id,
                 "startedBy": self.principal.user_id,

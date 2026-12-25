@@ -529,6 +529,9 @@ def execute(event, principal, correlation, *, function_arn=None):
                     value = repo.audit_log(identifier)
                 else:
                     value = serialize(row, access)
+                    if (Service.after_ordinary_replan(row) and access.has("cluster.plan")
+                            and repo.failed_initial_apply(identifier)):
+                        value["workflow"] = {**value["workflow"], "hasFailedInitialApply": True}
             return response(200, value, correlation)
         if upgrade_connector:
             access.require("cluster.access.manage")
@@ -570,6 +573,12 @@ def execute(event, principal, correlation, *, function_arn=None):
             )
             customer_repo.idempotency_put(operation, key, fingerprint, {"status": 202, "body": value})
             return response(202, value, correlation)
+        if body.get("recoveryInstanceType") or body.get("recoveryPlanSha256"):
+            if action not in {"plan", "apply"}:
+                raise ApiError(422, "INVALID_RECOVERY_ACTION", "Use the recovery plan or apply action.")
+            principal.require("PLATFORM_ARCHITECT")
+            access.require("cluster." + action)
+            access.require_customer(repo.get(identifier)["customer_id"])
         if begin_github_authorization or complete_github_authorization:
             # A cached response must never bypass current authorization.
             access.require("cluster.approve")

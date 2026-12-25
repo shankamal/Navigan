@@ -145,3 +145,16 @@ def test_incomplete_target_taints_remain_pending():
     result = assess(workload(), [target])
     assert result["status"] == "PENDING_EVIDENCE"
     assert result["unverifiedNodes"] == 1
+
+
+def test_retailflow_without_system_toleration_needs_application_capacity():
+    protected = [node(taints=[{
+        "key": "navigan.io/system-only", "value": "true", "effect": "NoSchedule",
+    }]) for _ in range(2)]
+    system_only = assess(workload(), protected)
+    assert system_only["candidateNodes"] == 0
+    assert system_only["status"] == "PENDING_EVIDENCE"
+
+    with_application_node = assess(workload(), [*protected, node()])
+    assert with_application_node["candidateNodes"] == 1
+    assert with_application_node["status"] == "PARTIAL"

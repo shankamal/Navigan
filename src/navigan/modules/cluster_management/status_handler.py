@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime, timezone
 import boto3
 from .certification import verify_result
+from .plan_policy import recovery_digest
 from navigan.shared.database import transaction
 from navigan.shared.auth import Principal
 from navigan.modules.customer_management.repository import json_text
@@ -149,6 +150,28 @@ def handle_node_group_execution(db, request, build_id, build_status, event):
     }
 
 
+def recovery_completed(row, result, intent, build_id):
+    proof = row["workflow"].get("certification") or {}
+    facts = proof.get("facts") or {}
+    outputs = result.get("outputs") or {}
+    if not isinstance(outputs, dict) or not all(
+        isinstance(outputs.get(key), dict) for key in ("node_groups", "cluster_name")
+    ):
+        return False
+    groups = outputs["node_groups"].get("value")
+    return bool(
+        result.get("mode") == "apply" and result.get("buildId") == build_id
+        and proof.get("status") == "PASSED" and proof.get("checks", {}).get("failedSystemGroupOnly") is True
+        and row["plan_sha256"] and result.get("planSha256") == row["plan_sha256"] == proof.get("planSha256")
+        and result.get("recoveryIntent") == facts.get("recoveryIntent") == recovery_digest(intent)
+        and result.get("recoveryEvidence") and result["recoveryEvidence"] == facts.get("recoveryEvidence")
+        and (outputs.get("cluster_name") or {}).get("value") == row["cluster_name"]
+        and isinstance(groups, dict) and list(groups) == [intent["group"]]
+        and isinstance(groups[intent["group"]], str)
+        and f':nodegroup/{row["cluster_name"]}/{intent["group"]}/' in groups[intent["group"]]
+    )
+
+
 def lambda_handler(event, context):
     detail = event.get("detail") or {}
     raw_build_id = detail.get("build-id")
@@ -226,6 +249,18 @@ def lambda_handler(event, context):
                     and certification.get("planSha256") == result.get("planSha256")
                     and selected in [approved, {**approved, "podIdentityAgentVersion": None}]
                 )
+        recovery = row["workflow"].get("nodeGroupRecovery")
+        recovery_kind = current_execution.get("kind") == "SYSTEM_NODE_GROUP_RECOVERY"
+        if previous in {"PLAN_RUNNING", "APPLYING"} and (recovery or recovery_kind):
+            success = bool(
+                success and recovery and recovery_kind and current_execution.get("buildId") == build_id
+                and ((previous == "PLAN_RUNNING" and execution_mode == "plan"
+                      and result["certification"].get("status") == "PASSED")
+                     or (previous == "APPLYING" and execution_mode == "apply"
+                         and recovery_completed(row, result, recovery, build_id)))
+            )
+            if not success and build_status == "SUCCEEDED":
+                build_status = "RECOVERY_UNVERIFIED"
         migration_apply = (
             previous == "APPLYING"
             and current_execution.get("kind") == "SYSTEM_NODE_GROUP_MIGRATION"
@@ -285,6 +320,13 @@ def lambda_handler(event, context):
                 configuration["ebsCsi"] = enrollment["configuration"]
                 module_version = "1.1.0"
             workflow["ebsCsiEnrollment"] = enrollment
+        if recovery and previous == "APPLYING" and success:
+            system, = configuration["nodeGroups"]
+            configuration["nodeGroups"] = [{**system, "instanceTypes": [recovery["toType"]]}]
+            workflow["lastNodeGroupRecovery"] = {
+                **workflow.pop("nodeGroupRecovery"), "planSha256": plan_sha,
+                "appliedBy": current_execution["startedBy"], "completedAt": now.isoformat(),
+            }
         if migration_apply and success:
             migration = dict(configuration.get("systemNodeGroupMigration") or {})
             migration.update(

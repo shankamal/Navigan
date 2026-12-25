@@ -3,11 +3,12 @@ import json
 import os
 import pathlib
 import plan_policy
+import node_recovery
 import subprocess
 import time
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 bucket = os.environ["TERRAFORM_ARTIFACT_BUCKET"]
 input_key = os.environ["NAVIGAN_INPUT_KEY"]
@@ -27,14 +28,15 @@ def run_json(*args):
     return json.loads(subprocess.check_output(args, cwd=work))
 
 
-def system_node_findings(plan, request):
+def system_node_findings(plan, request, recovery_address=None):
     """Verify the planned protected pool, including pre-existing no-op groups."""
     resources = {
         change.get("address"): change
         for change in plan.get("resource_changes", [])
         if change.get("type") == "aws_eks_node_group"
         and isinstance(change.get("change", {}).get("after"), dict)
-        and "delete" not in change.get("change", {}).get("actions", [])
+        and ("delete" not in change.get("change", {}).get("actions", [])
+             or change.get("address") == recovery_address)
     }
     findings = []
     for index, group in enumerate(request["configuration"].get("nodeGroups", [])):
@@ -129,7 +131,7 @@ def storage_plan_findings(plan, request):
     }] if problems else []
 
 
-def security_scan(plan, request):
+def security_scan(plan, request, recovery_address=None):
     if request.get("mode") in {"storage-plan", "storage-apply"}:
         findings = storage_plan_findings(plan, request)
         return {
@@ -138,7 +140,7 @@ def security_scan(plan, request):
             "blockingFindings": len(findings),
             "findings": findings,
         }
-    findings = system_node_findings(plan, request)
+    findings = system_node_findings(plan, request, recovery_address)
     if request.get("terraformModuleVersion") == "1.0.0" and any(
         item.get("type") == "aws_eks_cluster" and "create" in item["change"]["actions"]
         for item in plan.get("resource_changes", [])
@@ -166,6 +168,8 @@ def security_scan(plan, request):
         f'aws_eks_node_group.this["{legacy_name}"]',
         f'aws_launch_template.node["{legacy_name}"]',
     } if legacy_name else set()
+    if recovery_address:
+        allowed_destructive = {recovery_address}
     unexpected_destructive = [
         address for address in destructive if address not in allowed_destructive
     ]
@@ -191,13 +195,20 @@ def security_scan(plan, request):
     }
 
 
-def assess_plan(shown, request, validation, digest):
+def assess_plan(shown, request, validation, digest, clients=None):
     storage = request["mode"] in {"storage-plan", "storage-apply"}
-    scan = security_scan(shown, request)
+    recovery = request.get("nodeGroupRecovery")
+    verified = None
+    if recovery:
+        verified = node_recovery.verify(shown, request, clients, s3, bucket)
+    address = node_recovery.target_address(recovery["group"]) if verified else None
+    scan = security_scan(shown, request, address)
     kind, group = plan_policy.scope(request["configuration"], storage)
     application_group = request.get("applicationGroup")
-    facts = plan_policy.plan_facts(shown, request["configuration"], storage, application_group)
-    checks = plan_policy.evaluate(kind, group, facts, scan["status"] == "PASSED", application_group)
+    facts = plan_policy.plan_facts(shown, request["configuration"], storage, application_group, verified)
+    if verified:
+        facts["recoveryIntent"] = plan_policy.recovery_digest(recovery)
+    checks = plan_policy.evaluate(kind, group, facts, scan["status"] == "PASSED", application_group, recovery)
     valid = validation.get("valid") is True and validation.get("error_count") == 0
     return scan, {
         "status": "PASSED" if valid and all(checks.values()) else "FAILED",
@@ -212,13 +223,14 @@ def assess_plan(shown, request, validation, digest):
         "scope": kind,
         "systemGroup": group,
         "applicationGroup": application_group,
+        **({"recoveryType": recovery["toType"], "failedType": recovery["fromType"]} if verified else {}),
         "facts": facts,
         "checks": checks,
     }
 
 
-def require_approved_plan(shown, request, validation, digest):
-    _, proof = assess_plan(shown, request, validation, digest)
+def require_approved_plan(shown, request, validation, digest, clients=None):
+    _, proof = assess_plan(shown, request, validation, digest, clients)
     if (
         request.get("approvedPolicyVersion") != plan_policy.VERSION
         or proof["status"] != "PASSED"
@@ -269,10 +281,21 @@ def assumed_clients(request, baseline, external_id):
         "aws_session_token": credentials["SessionToken"],
         "config": Config(retries={"mode": "standard", "max_attempts": 8}),
     }
-    return {
+    clients = {
         name: boto3.client(name, **options)
         for name in ("sts", "ec2", "iam", "kms", "eks")
     }
+
+    def get_account_plan():
+        # Use the same customer session, never the CodeBuild role or the payer.
+        billing = boto3.client("freetier", **{**options, "region_name": "us-east-1"})
+        return billing.get_account_plan_state()
+
+    if request.get("nodeGroupRecovery"):
+        for service in ("autoscaling", "service-quotas"):
+            clients[service] = boto3.client(service, **options)
+    clients["get_account_plan"] = get_account_plan
+    return clients
 
 
 def addon_configuration_properties(schema, node):
@@ -381,7 +404,7 @@ def preflight(request, baseline, external_id):
             raise ValueError("The existing cluster is missing from its Terraform state.")
         resolve_storage_agent(request, eks, addresses)
         preflight_ebs_csi(request, baseline, clients, account_id)
-        return
+        return clients
     network = baseline["network"]
     subnet_refs = network["clusterSubnets"] + network["nodeSubnets"]
     subnet_ids = sorted({item["subnetId"] for item in subnet_refs})
@@ -414,7 +437,76 @@ def preflight(request, baseline, external_id):
             metadata = clients["kms"].describe_key(KeyId=key_arn)["KeyMetadata"]
             if not metadata.get("Enabled") or metadata.get("KeyUsage") != "ENCRYPT_DECRYPT":
                 raise ValueError("Approved KMS key is not enabled for encryption.")
-    return clients["eks"]
+    return clients
+
+
+def new_node_instance_types(shown):
+    """Inspect the actual launch choices, including additional application groups."""
+    types = set()
+    for item in shown.get("resource_changes", []):
+        if item.get("type") != "aws_eks_node_group" or item.get("mode") != "managed":
+            continue
+        change = item["change"]
+        if "create" not in change["actions"]:
+            continue
+        planned = (change.get("after") or {}).get("instance_types")
+        unknown = (change.get("after_unknown") or {}).get("instance_types", False)
+        if isinstance(unknown, list):
+            unknown = any(flag is not False for flag in unknown)
+        if (
+            unknown is not False or not isinstance(planned, list) or not planned
+            or any(not isinstance(t, str) or not t.strip() for t in planned)
+        ):
+            raise ValueError("New managed node groups require known EC2 instance types.")
+        types.update(planned)
+    return sorted(types)
+
+
+def types_requiring_paid_plan(ec2, types):
+    """Check every choice against the regional EC2 catalog, including mixed pools."""
+    restricted = []
+    for start in range(0, len(types), 100):
+        batch = types[start:start + 100]
+        try:
+            response = ec2.describe_instance_types(InstanceTypes=batch)
+        except (BotoCoreError, ClientError):
+            raise ValueError(
+                "Cannot verify EC2 instance type eligibility. Check ec2:DescribeInstanceTypes."
+            ) from None
+        records = response.get("InstanceTypes", [])
+        if (
+            len(records) != len(batch)
+            or {record.get("InstanceType") for record in records} != set(batch)
+            or any(not isinstance(record.get("FreeTierEligible"), bool) for record in records)
+        ):
+            raise ValueError("EC2 returned incomplete instance type eligibility. Review the planned types.")
+        restricted.extend(record["InstanceType"] for record in records if not record["FreeTierEligible"])
+    return sorted(restricted)
+
+
+def check_plan_targets(shown, request, clients):
+    """Repeat live checks for the saved plan, even if initial certification passed."""
+    check_cluster_creation(shown, request, clients["eks"])
+    if request["mode"] not in {"plan", "apply"}:
+        return
+    restricted = types_requiring_paid_plan(clients["ec2"], new_node_instance_types(shown))
+    if not restricted:
+        return
+    try:
+        plan = clients["get_account_plan"]()
+    except (BotoCoreError, ClientError):
+        raise ValueError("Cannot verify the AWS account plan. Check freetier:GetAccountPlanState.") from None
+    account_id = request["environment"]["configuration"]["account"]["accountId"]
+    if (
+        plan.get("accountId") != account_id or plan.get("accountPlanStatus") != "ACTIVE"
+        or plan.get("accountPlanType") not in ("FREE", "PAID")
+    ):
+        raise ValueError("Cannot confirm an active AWS account plan for this environment.")
+    if plan["accountPlanType"] == "FREE":
+        raise ValueError(
+            "AWS Free Tier does not allow these EC2 instance types: " + ", ".join(restricted)
+            + ". Select eligible types from the approved environment and generate a new plan."
+        )
 
 
 def check_cluster_creation(shown, request, eks):
@@ -509,7 +601,7 @@ try:
     # are degraded or superseded. Terraform state and the recorded provider
     # identity are authoritative for decommissioning.
     if mode != "delete":
-        target_eks = preflight(request, baseline, external_id)
+        target_clients = preflight(request, baseline, external_id)
     variables = {
         "region": baseline["location"]["region"],
         "provisioning_role_arn": request["provisioningRoleArn"],
@@ -550,6 +642,8 @@ try:
             "ManagedBy": "Navigan", "NaviganClusterId": request["clusterId"],
         },
     }
+    if request.get("nodeGroupRecovery"):
+        variables["node_groups"][0]["instanceTypes"] = [node_recovery.recovery_type(request)]
     if request["terraformModuleVersion"] == "1.0.0":
         variables.pop("installer_security_group_id")
         variables.pop("ebs_csi")
@@ -574,12 +668,12 @@ try:
         shown = run_json("terraform", "show", "-json", "terraform.tfplan")
         if request.get("initialModuleUpgrade") and not plan_policy.initial_creation(shown):
             raise ValueError("Initial module selection requires a create-only cluster plan.")
-        check_cluster_creation(shown, request, target_eks)
+        check_plan_targets(shown, request, target_clients)
         actions = {}
         for change in shown.get("resource_changes", []):
             label = "/".join(change.get("change", {}).get("actions", [])) or "no-op"
             actions[label] = actions.get(label, 0) + 1
-        scan, certification = assess_plan(shown, request, validation, digest)
+        scan, certification = assess_plan(shown, request, validation, digest, target_clients)
         s3.put_object(
             Bucket=bucket, Key=prefix + "/terraform.tfplan", Body=plan,
             ServerSideEncryption="aws:kms",
@@ -615,15 +709,21 @@ try:
             raise ValueError("Approved Terraform plan hash mismatch.")
         (work / "terraform.tfplan").write_bytes(plan)
         shown = run_json("terraform", "show", "-json", "terraform.tfplan")
-        require_approved_plan(shown, request, validation, expected)
-        check_cluster_creation(shown, request, target_eks)
+        check_plan_targets(shown, request, target_clients)
+        require_approved_plan(shown, request, validation, expected, target_clients)
         run("terraform", "apply", "-input=false", "-auto-approve", "terraform.tfplan")
         if storage_mode:
             verify_storage_addons_ready(request, assumed_clients(request, baseline, external_id)["eks"])
             put_result({"success": True, "mode": mode})
         else:
             raw = subprocess.check_output(["terraform", "output", "-json"], cwd=work)
-            put_result({"success": True, "mode": mode, "outputs": json.loads(raw)})
+            result = {"success": True, "mode": mode, "outputs": json.loads(raw)}
+            if request.get("nodeGroupRecovery"):
+                node_recovery.verify_completion(shown, request, result["outputs"], s3, bucket)
+                result.update(planSha256=expected, recoveryIntent=plan_policy.recovery_digest(request["nodeGroupRecovery"]),
+                              recoveryEvidence=request["approvedPlanFacts"]["recoveryEvidence"],
+                              buildId=os.environ["CODEBUILD_BUILD_ID"])
+            put_result(result)
     elif mode in {"stop", "start"}:
         clients = assumed_clients(request, baseline, external_id)
         updates = []

@@ -51,6 +51,7 @@ RUN /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
         /usr/local/lib/python3.12/site-packages/pip* \
         /usr/local/bin/pip*
 COPY provisioning/runner/runner.py /app/runner.py
+COPY provisioning/runner/node_recovery.py /app/node_recovery.py
 COPY src/navigan/modules/cluster_management/plan_policy.py /app/plan_policy.py
 # The isolated PROD archive also contains the verified historical module.
 # Only the current module may be formatted.

@@ -4,7 +4,9 @@ Only the allowlisted facts below leave the runner. Never serialize the full
 Terraform JSON, which can include credentials and sensitive outputs.
 """
 
+import hashlib
 import json
+import re
 
 VERSION = "navigan.eks.v2"
 PROTECTED_MODULE = "1.1.0"
@@ -66,7 +68,11 @@ def _application_only(changes, name):
     return seen == allowed
 
 
-def plan_facts(plan, configuration, storage=False, application_group=None):
+def recovery_digest(intent):
+    return hashlib.sha256(json.dumps(intent, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def plan_facts(plan, configuration, storage=False, application_group=None, recovery_evidence=None):
     kind, name = scope(configuration, storage)
     changes = plan.get("resource_changes") or []
     facts = {
@@ -102,10 +108,14 @@ def plan_facts(plan, configuration, storage=False, application_group=None):
     resource = matches[0]
     change = resource["change"]
     after = change.get("after") or {}
+    allowed = (["create"], ["update"], ["no-op"])
+    if recovery_evidence:
+        allowed = (["delete", "create"],)
+        facts["recoveryEvidence"] = recovery_evidence
     if (
         resource.get("type") != "aws_eks_node_group"
         or resource.get("mode") != "managed"
-        or change.get("actions") not in (["create"], ["update"], ["no-op"])
+        or change.get("actions") not in allowed
         or after.get("node_group_name") != name
     ):
         return facts
@@ -134,7 +144,7 @@ def plan_facts(plan, configuration, storage=False, application_group=None):
     return facts
 
 
-def evaluate(kind, name, facts, scan_ok, application_group=None):
+def evaluate(kind, name, facts, scan_ok, application_group=None, recovery=None):
     checks = {"completePlan": facts.get("complete") is True, "securityPolicy": scan_ok is True}
     if kind == "storage":
         checks["storageOnly"] = scan_ok is True
@@ -150,4 +160,12 @@ def evaluate(kind, name, facts, scan_ok, application_group=None):
         checks["systemGroup"] = False
     if application_group:
         checks["applicationOnly"] = facts.get("applicationOnly") is True
+    if recovery:
+        checks["failedSystemGroupOnly"] = bool(
+            kind == "managed" and not application_group and recovery["group"] == name
+            and facts.get("recoveryIntent") == recovery_digest(recovery)
+            and re.fullmatch("[a-f0-9]{64}", facts.get("recoveryEvidence", ""))
+        )
+    elif "recoveryEvidence" in facts or "recoveryIntent" in facts:
+        checks["failedSystemGroupOnly"] = False
     return checks

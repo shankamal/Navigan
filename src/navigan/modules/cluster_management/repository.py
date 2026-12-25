@@ -1051,6 +1051,55 @@ class Repository:
             )
         return row, snapshot["snapshot"]
 
+    def failed_initial_apply(self, cluster_id):
+        """Read the last apply and its own failure, never a later plan's artifact.
+
+        The caller scopes the cluster first and repeats this lookup under the
+        cluster row lock for recovery writes. The API records camelCase versions.
+        The completion callback records the database column names.
+        """
+        allowed = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "REJECTED", "APPROVED",
+                   "PLAN_RUNNING", "PLAN_READY", "APPLYING", "FAILED"]
+        row = self.db.execute(
+            """
+            WITH latest_apply AS (
+                SELECT cluster_id, version, snapshot, snapshot#>'{workflow,currentExecution}' AS run
+                FROM cluster_management.cluster_versions
+                WHERE cluster_id = %s AND snapshot->>'status' = 'APPLYING'
+                ORDER BY version DESC LIMIT 1
+            )
+            SELECT a.run->>'buildId' AS "failedBuildId", a.run->>'startedAt' AS "startedAt",
+                   a.snapshot->>'executionArtifactPrefix' AS "failedPrefix",
+                   a.snapshot->>'planSha256' AS "failedPlanSha256",
+                   f.snapshot#>>'{workflow,lastExecution,completedAt}' AS "failedAt"
+            FROM latest_apply a
+            JOIN cluster_management.cluster_versions f
+              ON f.cluster_id = a.cluster_id AND f.version = a.version + 1
+            WHERE a.run->>'mode' = 'apply' AND a.run->>'kind' IS NULL
+              AND a.snapshot#>'{workflow,nodeGroupRecovery}' IS NULL
+              AND a.run->>'buildId' = a.snapshot->>'providerExecutionId'
+              AND f.snapshot->>'status' = 'FAILED'
+              AND f.snapshot#>>'{workflow,lastExecution,mode}' = 'apply'
+              AND f.snapshot#>>'{workflow,lastExecution,status}' = 'FAILED'
+              AND f.snapshot#>>'{workflow,lastExecution,buildId}' = a.run->>'buildId'
+              AND f.snapshot->>'provider_execution_id' = a.run->>'buildId'
+              AND f.snapshot->>'execution_artifact_prefix' = a.snapshot->>'executionArtifactPrefix'
+              AND f.snapshot->>'plan_sha256' = a.snapshot->>'planSha256'
+              AND NOT EXISTS (
+                  SELECT 1 FROM cluster_management.cluster_versions v
+                  WHERE v.cluster_id = a.cluster_id AND v.version > f.version
+                    AND coalesce(v.snapshot->>'status','') NOT IN ('PLAN_RUNNING','PLAN_READY','FAILED')
+              )
+              AND (
+                  SELECT bool_or(new_status='DRAFT') AND bool_or(previous_status='APPLYING' AND new_status='FAILED')
+                         AND bool_and(new_status=ANY(%s) AND (previous_status IS NULL OR previous_status=ANY(%s)))
+                  FROM cluster_management.cluster_status_history WHERE cluster_id=a.cluster_id
+              )
+            """,
+            [cluster_id, allowed, allowed],
+        ).fetchone()
+        return dict(row) if row and all(row.values()) else None
+
     def only_initial_planning(self, cluster_id):
         # The service holds the cluster row lock. Any lifecycle or apply
         # history, including a failed apply, disqualifies an automatic repin.
