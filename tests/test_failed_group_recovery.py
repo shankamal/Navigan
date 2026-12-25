@@ -300,6 +300,241 @@ def assess(job):
     return job["runner"]["assess_plan"](job["plan"], job["req"], VALID, SHA, job["clients"])
 
 
+@pytest.mark.parametrize(
+    "key,value,reason",
+    [
+        ("complete", False, "incomplete"),
+        ("errored", True, "errored"),
+        ("deferred_changes", [{}], "deferred_changes"),
+        ("action_invocations", [{}], "action_invocations"),
+        ("resource_drift", [{"address": NODE}], "failed system group"),
+        ("resource_drift", [None], "invalid entry"),
+        ("resource_drift", True, "invalid drift list"),
+    ],
+)
+def test_explain_recovery_block_without_bypassing_it(job, key, value, reason):
+    job["plan"][key] = value
+    with pytest.raises(ValueError, match=reason):
+        assess(job)
+
+
+def failed_create_refresh(job):
+    """Model incomplete Create state and a provider read, without relying on live AWS."""
+    raw = job["states"]["resources"][-1]["instances"][0]["attributes"]
+    template = job["states"]["resources"][1]["instances"][0]["attributes"]
+    template["name"] = "generated-system-template"
+    pool = job["group"]
+    pool["launchTemplate"]["name"] = template["name"]
+    pool.update(amiType="AL2023_x86_64_STANDARD", releaseVersion="1.37.4-20261220", version="1.37")
+    raw.update(arn=None, version=None, status=None, ami_type=None, release_version=None, resources=[])
+    raw["launch_template"][0]["name"] = ""
+    refreshed = deepcopy(raw)
+    refreshed.update(
+        arn=ARN,
+        status="CREATE_FAILED",
+        ami_type=pool["amiType"],
+        version=pool["version"],
+        release_version=pool["releaseVersion"],
+        resources=[{"autoscaling_groups": [{"name": ASG}], "remote_access_security_group_id": ""}],
+        disk_size=0,
+    )
+    refreshed["launch_template"][0]["name"] = template["name"]
+    refreshed["update_config"][0]["max_unavailable"] = 0
+    plan = job["plan"]
+    plan["resource_drift"] = [
+        {
+            "address": NODE,
+            "type": "aws_eks_node_group",
+            "mode": "managed",
+            "index": NAME,
+            "change": {"actions": ["update"], "before": deepcopy(raw), "after": refreshed},
+        }
+    ]
+    plan["resource_changes"][-1]["change"]["before"] = deepcopy(refreshed)
+    return plan["resource_drift"][0]
+
+
+def test_refresh_preserves_absent_optional_values(job):
+    entry = failed_create_refresh(job)
+    after = entry["change"]["after"]
+    after.pop("disk_size")
+    after["update_config"][0].pop("max_unavailable")
+    after["resources"][0].pop("remote_access_security_group_id")
+    job["plan"]["resource_changes"][-1]["change"]["before"] = deepcopy(after)
+    assert assess(job)[1]["status"] == "PASSED"
+
+
+def test_refresh_recovery_revalidates_on_apply(job, monkeypatch):
+    failed_create_refresh(job)
+    value = certified_plan(job, monkeypatch)
+    assert value["status"] == "PLAN_READY" and certification.certified(value)
+    api = job["api"]
+    api.provisioner.codebuild.start_build.return_value = {"build": {"id": "project:apply"}}
+    api.change(CID, "apply", {"version": 3, "recoveryPlanSha256": SHA})
+    req = payload(api)
+    verify = job["runner"]["require_approved_plan"]
+    verify(job["plan"], req, VALID, SHA, job["clients"])
+    job["group"]["releaseVersion"] = "changed"
+    with pytest.raises(ValueError):
+        verify(job["plan"], req, VALID, SHA, job["clients"])
+    job["group"]["releaseVersion"] = "1.37.4-20261220"
+    job["asg"]["Instances"] = [{"LifecycleState": "Pending"}]
+    with pytest.raises(ValueError):
+        verify(job["plan"], req, VALID, SHA, job["clients"])
+
+
+@pytest.mark.parametrize("address", BASE)
+def test_no_refresh_allowed_on_base_resources(job, address):
+    entry = failed_create_refresh(job)
+    entry.update(address=address, type=address.partition(".")[0])
+    with pytest.raises(ValueError, match="resource_drift"):
+        assess(job)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "duplicate",
+        "extra",
+        "unknown",
+        "unrelated",
+        "partial",
+        "deferred",
+        "action",
+        "moved",
+        "deposed",
+        "import",
+        "index",
+        "stale-before",
+        "stale-config",
+        "stale-template",
+        "live-override",
+        "missing-evidence",
+        "malformed",
+        "live-template",
+        "live-remote",
+        "wrong-after",
+        "status",
+        "ami",
+        "release",
+        "version",
+        "arn",
+        "asg",
+        "remote",
+        "disk",
+        "old-arn",
+        "template-name",
+        "template-id",
+        "template-version",
+        "old-name",
+        "update",
+        "launch-extra",
+        "tags",
+        "no-asg",
+        "role",
+    ],
+)
+def test_reject_unproven_refresh(job, fault):
+    plan = job["plan"]
+    entry = failed_create_refresh(job)
+    delta = entry["change"]
+    before, after = delta["before"], delta["after"]
+    raw = job["states"]["resources"][-1]["instances"][0]["attributes"]
+    if fault == "duplicate":
+        plan["resource_drift"].append(deepcopy(entry))
+    if fault == "extra":
+        plan["resource_drift"].append(plan["resource_changes"][0])
+    if fault == "unknown":
+        delta["after_unknown"] = {"arn": True}
+    if fault == "unrelated":
+        after["unrecognized"] = "unexpected"
+    if fault == "partial":
+        plan["complete"] = False
+    if fault == "deferred":
+        plan["deferred_changes"] = [{}]
+    if fault == "action":
+        delta["actions"] = ["delete"]
+    if fault == "moved":
+        entry["previous_address"] = NODE
+    if fault == "deposed":
+        entry["deposed"] = "deposed"
+    if fault == "import":
+        delta["importing"] = {"id": "old"}
+    if fault == "index":
+        entry["index"] = "other"
+    if fault == "stale-before":
+        raw["arn"] = ARN + "-other"
+    if fault == "stale-config":
+        raw["scaling_config"][0]["min_size"] = 1
+    if fault == "stale-template":
+        job["states"]["resources"][1]["instances"][0]["attributes"]["name"] = "other"
+    if fault == "live-override":
+        job["group"]["diskSize"] = 100
+    if fault == "live-template":
+        job["group"]["launchTemplate"]["name"] = "other"
+    if fault == "live-remote":
+        job["group"]["resources"]["remoteAccessSecurityGroup"] = "sg-unsafe"
+    if fault == "missing-evidence":
+        job["group"].pop("releaseVersion")
+    if fault == "malformed":
+        before["launch_template"] = []
+    if fault == "wrong-after":
+        delta["after"] = dict(after, release_version="other")
+    if fault in {"status", "version", "arn"}:
+        after[fault] = "other"
+    if fault == "ami":
+        after["ami_type"] = "CUSTOM"
+    if fault == "release":
+        after["release_version"] = "other"
+    if fault == "asg":
+        after["resources"][0]["autoscaling_groups"][0]["name"] = "other"
+    if fault == "remote":
+        after["resources"][0]["remote_access_security_group_id"] = "sg-other"
+    if fault == "disk":
+        after["disk_size"] = 100
+    if fault == "old-arn":
+        raw["arn"] = before["arn"] = ARN + "-other"
+    if fault.startswith("template-"):
+        after["launch_template"][0][fault.split("-")[1]] = "other"
+    if fault == "old-name":
+        raw["launch_template"][0]["name"] = before["launch_template"][0]["name"] = "other"
+    if fault == "update":
+        after["update_config"][0]["max_unavailable"] = 1
+    if fault == "launch-extra":
+        after["launch_template"][0]["unexpected"] = True
+    if fault == "tags":
+        before["tags"] = raw["tags"] = {}
+    if fault == "no-asg":
+        after["resources"] = []
+    if fault == "role":
+        before["node_role_arn"] = raw["node_role_arn"] = "other"
+    plan["resource_changes"][-1]["change"]["before"] = deepcopy(after)
+    with pytest.raises(ValueError):
+        assess(job)
+
+
+def test_multiple_recovery_failures_hide_values_and_untrusted_keys(job):
+    job["plan"].pop("complete")
+    job["plan"]["resource_drift"] = [
+        {
+            "address": "aws_security_group.managed_nodes",
+            "change": {
+                "before": {"ingress": [], "private-key": None},
+                "after": {"ingress": ["private-value"]},
+            },
+        },
+        {"address": NODE, "change": {"before": {"arn": None}, "after": {"arn": "private-arn"}}},
+        {"address": "private-address"},
+    ]
+    with pytest.raises(ValueError) as exc:
+        assess(job)
+    message = str(exc.value)
+    assert "incomplete" in message and "resource_drift (3)" in message
+    assert "aws_security_group.managed_nodes (ingress, other)" in message
+    assert "failed system group (arn)" in message and "unexpected resource" in message
+    assert "private" not in message and NAME not in message
+
+
 def callback(api, monkeypatch, result, build_status="SUCCEEDED"):
     value = api.repo.get.return_value
     db = MagicMock()
