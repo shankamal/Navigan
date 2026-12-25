@@ -540,6 +540,19 @@ class Service:
             row["workflow"]["certification"] = {"status": "PENDING"}
         return build_id, prefix
 
+    @staticmethod
+    def after_ordinary_replan(row):
+        workflow = row.get("workflow") or {}
+        last = workflow.get("lastExecution") or {}
+        return (
+            row.get("platform") == "EKS" and row.get("terraform_module_version") == PROTECTED_MODULE
+            and row.get("outputs") == {} and not workflow.get("currentExecution")
+            and not workflow.get("nodeGroupRecovery") and not workflow.get("lastNodeGroupRecovery")
+            and last.get("mode") == "plan" and bool(last.get("buildId"))
+            and last["buildId"] == row.get("provider_execution_id")
+            and (row["status"] == "FAILED" or (row["status"] == "PLAN_READY" and not certified(row)))
+        )
+
     def _recovery(self, row, snapshot, action, body):
         """Only the selected catalogue type may change, and only after verified apply."""
         workflow = row["workflow"]
@@ -570,23 +583,26 @@ class Service:
             or not group["minSize"] <= group.get("desiredSize", 0) <= group.get("maxSize", 0)
         ):
             raise denied
-        if intent is None:
+        # Plan attempts overwrite the current execution fields. Resolve the original
+        # failure under lock on every request. Never trust a client retry hint.
+        failed = self.repo.failed_initial_apply(row["cluster_id"])
+        if not failed or not re.fullmatch("[0-9a-f]{64}", failed["failedPlanSha256"]):
+            raise denied
+        binding = {**failed, "group": group["name"], "fromType": types[0]}
+        if intent is not None:
+            if any(intent.get(key) != value for key, value in binding.items()):
+                raise denied
+        elif not self.after_ordinary_replan(row):
             last = workflow.get("lastExecution") or {}
             if (
                 row["status"] != "FAILED" or last.get("mode") != "apply" or last.get("status") != "FAILED"
-                or not last.get("buildId") or last["buildId"] != row.get("provider_execution_id")
-                or not last.get("completedAt") or not re.fullmatch("[0-9a-f]{64}", row.get("plan_sha256") or "")
+                or last.get("buildId") != failed["failedBuildId"]
+                or row.get("provider_execution_id") != failed["failedBuildId"]
+                or row.get("execution_artifact_prefix") != failed["failedPrefix"]
+                or row.get("plan_sha256") != failed["failedPlanSha256"]
+                or last.get("completedAt") != failed["failedAt"]
             ):
                 raise denied
-            intent = {
-                "group": group["name"], "fromType": types[0], "failedBuildId": last["buildId"],
-                "failedPrefix": row["execution_artifact_prefix"], "failedPlanSha256": row["plan_sha256"],
-                "failedAt": last["completedAt"],
-            }
-        started = self.repo.failed_initial_apply_start(row["cluster_id"], intent["failedBuildId"])
-        if (not started or intent.get("startedAt", started) != started
-                or intent["group"] != group["name"] or intent["fromType"] != types[0]):
-            raise denied
         contract = (baseline.get("extensions") or {}).get("provisioningContract") or {}
         approved = {item if isinstance(item, str) else item.get("instanceType")
                     for item in contract.get("instanceTypes", []) if isinstance(item, (str, dict))}
@@ -595,7 +611,7 @@ class Service:
             raise ApiError(422, "INSTANCE_TYPE_NOT_APPROVED", "Choose a different type from the pinned catalogue.")
         if action == "plan":
             workflow["nodeGroupRecovery"] = {
-                **intent, "startedAt": started, "toType": target, "requestedBy": self.principal.user_id,
+                **binding, "toType": target, "requestedBy": self.principal.user_id,
                 "requestedAt": datetime.now(timezone.utc).isoformat(),
             }
 

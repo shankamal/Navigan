@@ -39,6 +39,10 @@ install with application groups, storage enrollment, adoption or migration is ou
    a different instance type from the pinned catalog and records a reason. The existing POST plan
    action accepts `version`, `comments` and `recoveryInstanceType`. Access checks precede idempotent replay.
    The API records the proposal in workflow metadata. The original configuration remains in effect.
+   If an ordinary retry fails or produces an uncertified plan, cluster details can return
+   `workflow.hasFailedInitialApply` to restore the recovery choice. This read-only hint grants no
+   permission. Both recovery actions look up the latest apply and its matching failure under the
+   cluster lock. A later apply or lifecycle operation invalidates the earlier evidence.
 2. The runner compares the failed apply input and pinned backend with the request. It requires a single
    tainted Terraform node group, the eight known base addresses, no drift or deferred actions, and a
    delete-then-create of that same group only. The control plane, launch template, node security group
@@ -48,7 +52,10 @@ install with application groups, storage enrollment, adoption or migration is ou
 3. Require an active control plane, the original CREATE_FAILED group with a Free Tier launch failure
    and one empty associated Auto Scaling group. The proposed type must be a catalog-approved eligible
    x86 C or M On-Demand type with at least two vCPUs and 4096 MiB, offered in all approved node zones.
-   Check available subnet IPs and regional Standard On-Demand vCPU quota. The estimate counts all
+   Require at least one free address per approved subnet and enough across distinct subnets for
+   the desired worker count. Compare all approved node group tags, including ownership and
+   environment tags, with the live group at certification and again before applying the plan.
+   Check regional Standard On-Demand vCPU quota. The estimate counts all
    running and pending non-Spot instances and unused active reservations conservatively. It can block
    a request when other quota classes are in use. Checks cannot reserve capacity or guarantee launch.
 4. Review the exact replacement, eight unchanged resources, runner identity and saved hash. A separate

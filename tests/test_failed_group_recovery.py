@@ -92,7 +92,13 @@ def api(monkeypatch):
         },
     )
     repo = repository("PLATFORM_ARCHITECT", value, "architect")
-    repo.failed_initial_apply_start.return_value = "2026-12-25T04:10:00+00:00"
+    repo.failed_initial_apply.return_value = {
+        "failedBuildId": "project:failed",
+        "failedPrefix": value["execution_artifact_prefix"],
+        "failedPlanSha256": value["plan_sha256"],
+        "startedAt": "2026-12-25T04:10:00+00:00",
+        "failedAt": value["workflow"]["lastExecution"]["completedAt"],
+    }
     repo.pinned_environment_snapshot.return_value = (
         {"customer_id": "CUS-test", "status": "ACTIVE", "customer_status": "ACTIVE"},
         {
@@ -211,7 +217,7 @@ def job(api, monkeypatch):
         createdAt=CREATED,
         instanceTypes=[OLD],
         nodeRole=ROLE,
-        tags=TAGS,
+        tags=dict(TAGS),
         labels=deepcopy(attrs["labels"]),
         taints=deepcopy(attrs["taint"]),
         capacityType="ON_DEMAND",
@@ -294,7 +300,7 @@ def assess(job):
     return job["runner"]["assess_plan"](job["plan"], job["req"], VALID, SHA, job["clients"])
 
 
-def callback(api, monkeypatch, result):
+def callback(api, monkeypatch, result, build_status="SUCCEEDED"):
     value = api.repo.get.return_value
     db = MagicMock()
     db.execute.return_value.fetchone.return_value = value
@@ -322,7 +328,7 @@ def callback(api, monkeypatch, result):
         "executionId": "job",
     }
     monkeypatch.setattr(status_handler, "ConnectorInstaller", MagicMock())
-    status_handler.lambda_handler({"detail": {"build-id": build_id, "build-status": "SUCCEEDED"}}, None)
+    status_handler.lambda_handler({"detail": {"build-id": build_id, "build-status": build_status}}, None)
     args = db.execute.call_args_list[1].args[1]
     value.update(
         status=args[0],
@@ -581,6 +587,78 @@ def test_no_exception_for_ordinary_plan(job):
     }
 
 
+@pytest.mark.parametrize("phase", ["plan", "apply"])
+@pytest.mark.parametrize("key", [*TAGS, "Owner"])
+@pytest.mark.parametrize("replacement", [None, "changed"])
+def test_live_group_tag_drift_blocks_replacement(job, phase, key, replacement):
+    req = job["req"]
+    req["environment"]["configuration"]["tags"]["Owner"] = "environment"
+    req["configuration"]["tags"]["Owner"] = "cluster"
+    for side in ("before", "after"):
+        job["plan"]["resource_changes"][-1]["change"][side]["tags"]["Owner"] = "cluster"
+    live = job["group"]["tags"]
+    live.update(Owner="cluster", Extra="unrelated")
+    if phase == "apply":
+        _, proof = assess(job)
+        assert proof["status"] == "PASSED"
+        req.update(mode="apply", approvedPlanFacts=proof["facts"], approvedPolicyVersion=plan_policy.VERSION)
+    if replacement is None:
+        live.pop(key)
+    else:
+        live[key] = replacement
+    with pytest.raises(ValueError, match="tags"):
+        if phase == "plan":
+            assess(job)
+        else:
+            job["runner"]["require_approved_plan"](job["plan"], req, VALID, SHA, job["clients"])
+
+
+def three_worker_group(job):
+    # Keep all simulated sources consistent so only IP availability can block.
+    job["req"]["configuration"]["nodeGroups"][0].update(desiredSize=3, maxSize=3)
+    job["group"]["scalingConfig"].update(desiredSize=3, maxSize=3)
+    job["asg"].update(DesiredCapacity=3, MaxSize=3)
+    job["quota"]["Value"] = 6
+    job["states"]["resources"][-1]["instances"][0]["attributes"]["scaling_config"][0].update(
+        desired_size=3, max_size=3
+    )
+    for side in ("before", "after"):
+        job["plan"]["resource_changes"][-1]["change"][side]["scaling_config"][0].update(
+            desired_size=3, max_size=3
+        )
+    return job["ec2"].describe_subnets.return_value["Subnets"]
+
+
+@pytest.mark.parametrize("counts", [(1, 1), (0, 3), (3, 0), (True, 2), (None, 3)])
+def test_insufficient_or_unverified_distinct_subnet_capacity(job, counts):
+    first, second = three_worker_group(job)
+    first["AvailableIpAddressCount"], second["AvailableIpAddressCount"] = counts
+    with pytest.raises(ValueError, match="subnet"):
+        assess(job)
+
+
+def test_duplicate_subnet_cannot_supply_extra_capacity(job):
+    subnets = three_worker_group(job)
+    for subnet in subnets:
+        subnet["AvailableIpAddressCount"] = 1
+    subnets.append(dict(subnets[0]))
+    with pytest.raises(ValueError, match="subnet"):
+        assess(job)
+
+
+def test_exact_subnet_capacity_and_recheck_before_apply(job):
+    first, second = three_worker_group(job)
+    first["AvailableIpAddressCount"], second["AvailableIpAddressCount"] = 1, 2
+    _, proof = assess(job)
+    assert proof["status"] == "PASSED"
+    req = job["req"]
+    req.update(mode="apply", approvedPlanFacts=proof["facts"], approvedPolicyVersion=plan_policy.VERSION)
+    job["runner"]["require_approved_plan"](job["plan"], req, VALID, SHA, job["clients"])
+    second["AvailableIpAddressCount"] = 1
+    with pytest.raises(ValueError, match="subnet"):
+        job["runner"]["require_approved_plan"](job["plan"], req, VALID, SHA, job["clients"])
+
+
 @pytest.mark.parametrize("fault", ["no-intent", "new-type", "missing-evidence", "wrong-type", "wrong-build"])
 def test_no_stale_or_stripped_evidence(job, monkeypatch, fault):
     value = certified_plan(job, monkeypatch)
@@ -630,7 +708,7 @@ def test_denied_api_never_starts_build(api, fault):
     if fault == "author":
         value["created_by"] = "architect"
     if fault == "history":
-        api.repo.failed_initial_apply_start.return_value = None
+        api.repo.failed_initial_apply.return_value = None
     if fault == "adopted":
         config["nodeGroups"][0]["managementMode"] = "ADOPTED"
     if fault == "applications":
@@ -664,9 +742,82 @@ def test_no_client_supplied_evidence():
         Action.model_validate({**BODY, "nodeGroupRecovery": {"verified": True}})
 
 
+def retry_detail(api, monkeypatch, *, can_plan=True):
+    from navigan.modules.cluster_management import handler
+
+    access = MagicMock()
+    access.has.side_effect = lambda privilege: privilege != "cluster.plan" or can_plan
+    monkeypatch.setattr(handler, "transaction", lambda: nullcontext(MagicMock()))
+    monkeypatch.setattr(handler, "AccessEvaluator", lambda repo: MagicMock(evaluate=lambda _: access))
+    monkeypatch.setattr(handler, "Repository", lambda *_: api.repo)
+    monkeypatch.setattr(handler, "refresh_installer_status", lambda repo, row, correlation: row)
+    event = {"rawPath": f"{handler.BASE}/{CID}", "requestContext": {"http": {"method": "GET"}}}
+    response = handler.execute(event, api.principal, "correlation")
+    assert response["statusCode"] == 200
+    return json.loads(response["body"])["workflow"]
+
+
+def test_failed_ordinary_retries_keep_original_apply_available(api, monkeypatch):
+    original = deepcopy(api.repo.failed_initial_apply.return_value)
+    value = api.repo.get.return_value
+    for retry in (1, 2):
+        api.provisioner.codebuild.start_build.return_value = {"build": {"id": f"project:retry-{retry}"}}
+        api.change(CID, "plan", {"version": value["version"]})
+        assert "nodeGroupRecovery" not in payload(api)
+        callback(api, monkeypatch, {}, build_status="FAILED")
+        assert value["status"] == "FAILED" and value["plan_sha256"] is None
+        assert value["workflow"]["lastExecution"]["mode"] == "plan"
+        assert retry_detail(api, monkeypatch)["hasFailedInitialApply"] is True
+        assert "hasFailedInitialApply" not in value["workflow"]
+    api.change(CID, "plan", {**BODY, "version": value["version"]})
+    req = payload(api)
+    intent = req["nodeGroupRecovery"]
+    assert {key: intent[key] for key in original} == original
+    assert intent["toType"] == TYPE and req["configuration"]["nodeGroups"][0]["instanceTypes"] == [OLD]
+    assert req["approvedPlanSha256"] is None and req["approvedPlanArtifactKey"] is None
+
+
+def test_stale_retry_hint_cannot_authorize_recovery(api, monkeypatch):
+    api.change(CID, "plan", {"version": 1})
+    value = callback(api, monkeypatch, {}, build_status="FAILED")
+    assert not retry_detail(api, monkeypatch, can_plan=False).get("hasFailedInitialApply")
+    api.repo.failed_initial_apply.assert_not_called()
+    assert retry_detail(api, monkeypatch)["hasFailedInitialApply"] is True
+    api.repo.failed_initial_apply.return_value = None
+    assert not retry_detail(api, monkeypatch).get("hasFailedInitialApply")
+    api.provisioner.codebuild.start_build.reset_mock()
+    with pytest.raises(ApiError) as err:
+        api.change(CID, "plan", {**BODY, "version": value["version"]})
+    assert err.value.code == "RECOVERY_UNAVAILABLE"
+    api.provisioner.codebuild.start_build.assert_not_called()
+
+
+def test_uncertified_retry_can_recover_without_reusing_ordinary_plan(api, monkeypatch):
+    api.change(CID, "plan", {"version": 1})
+    value = callback(api, monkeypatch, {"success": True, "mode": "plan", "planSha256": SHA})
+    assert value["status"] == "PLAN_READY" and not certification.certified(value)
+    assert retry_detail(api, monkeypatch)["hasFailedInitialApply"] is True
+    api.change(CID, "plan", {**BODY, "version": value["version"]})
+    assert payload(api)["nodeGroupRecovery"]["failedPlanSha256"] == "e" * 64
+    assert payload(api)["approvedPlanSha256"] is None
+
+
+@pytest.mark.parametrize("key", ["failedBuildId", "failedPrefix", "failedPlanSha256", "failedAt", "startedAt"])
+def test_recovery_rechecks_history_on_apply(job, monkeypatch, key):
+    api = job["api"]
+    value = certified_plan(job, monkeypatch)
+    api.repo.failed_initial_apply.return_value[key] = "superseded"
+    api.provisioner.codebuild.start_build.reset_mock()
+    with pytest.raises(ApiError) as err:
+        api.change(CID, "apply", {"version": value["version"], "recoveryPlanSha256": SHA})
+    assert err.value.code == "RECOVERY_UNAVAILABLE"
+    api.provisioner.codebuild.start_build.assert_not_called()
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Requires migrated disposable PostgreSQL")
-def test_recovery_history_under_restricted_api_role(api):
+@pytest.mark.parametrize("subsequent", ["APPLYING", "ACTIVE", "DELETING"])
+def test_recovery_history_under_restricted_api_role(api, monkeypatch, subsequent):
     from pathlib import Path
     import psycopg
     from psycopg.rows import dict_row
@@ -698,14 +849,13 @@ def test_recovery_history_under_restricted_api_role(api):
         db.execute("SET LOCAL ROLE navigan_api")
         repo = Repository(db, api.principal)
         value = api.repo.get.return_value
-        value.update(version=3)
-        repo.save(value, create=True)
         draft = {**value, "status": "DRAFT", "version": 1}
         applying = {
             **value,
             "status": "APPLYING",
             "version": 2,
             "workflow": {
+                "approved": value["workflow"]["approved"],
                 "currentExecution": {
                     "mode": "apply",
                     "startedAt": "2026-12-25T04:10:00+00:00",
@@ -713,17 +863,35 @@ def test_recovery_history_under_restricted_api_role(api):
                 }
             },
         }
+        repo.save(applying, create=True)
         repo.record(None, draft, "ClusterCreated", {}, "test")
         repo.record(draft, applying, "ClusterApply", {}, "test")
-        repo.record(applying, value, "TerraformExecutionCompleted", {}, "test")
-        assert not repo.failed_initial_apply_start(CID, "project:other")
-        response = Service(repo, "test", api.provisioner).change(CID, "plan", {**BODY, "version": 3})
+        monkeypatch.setattr(status_handler, "transaction", lambda: nullcontext(db))
+
+        def fail_build(build_id):
+            event = {"detail": {"build-id": build_id, "build-status": "FAILED"}}
+            assert status_handler.lambda_handler(event, None)["status"] == "FAILED"
+
+        fail_build("project:failed")
+        original = repo.failed_initial_apply(CID)
+        assert original == {
+            **api.repo.failed_initial_apply.return_value,
+            "failedAt": repo.get(CID)["workflow"]["lastExecution"]["completedAt"],
+        }
+        service = Service(repo, "test", api.provisioner)
+        service.change(CID, "plan", {"version": 3})
+        fail_build("project:build")
+        assert repo.failed_initial_apply(CID) == original
+        api.provisioner.codebuild.start_build.return_value = {"build": {"id": "project:recovery"}}
+        response = service.change(CID, "plan", {**BODY, "version": 5})
         assert response["status"] == "PLAN_RUNNING"
         assert repo.get(CID)["configuration"] == value["configuration"]
         assert payload(api)["environmentApprovedVersion"] == 4
-        assert repo.failed_initial_apply_start(CID, "project:failed")
-        repo.record({**value, "status": "ACTIVE"}, {**value, "version": 5}, "test", {}, "test")
-        assert not repo.failed_initial_apply_start(CID, "project:failed")
+        assert repo.failed_initial_apply(CID) == original
+        assert all(payload(api)["nodeGroupRecovery"][key] == val for key, val in original.items())
+        fail_build("project:recovery")
+        repo.record(repo.get(CID), {**applying, "version": 8, "status": subsequent}, "test", {}, "test")
+        assert not repo.failed_initial_apply(CID)
 
 
 @pytest.mark.parametrize(

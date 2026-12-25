@@ -189,6 +189,60 @@ it("requires an explicit pinned type and reason, and only requests a plan", () =
   );
   action.mockRestore();
 });
+it("allows recovery after the default ordinary plan fails and preserves the new version", () => {
+  const action = vi
+    .spyOn(clusters, "action")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    const initial = panel("FAILED", "ACTIVE", architect, true, failedSystem);
+    expect(initial.view.getByRole("combobox")).toHaveValue("");
+    fireEvent.click(
+      initial.view.getByRole("button", { name: "Generate certified plan" }),
+    );
+    expect(action).toHaveBeenCalledWith("CLU-test", "plan", 1, "", undefined);
+    const retry = {
+      ...failedSystem,
+      version: 3,
+      planSha256: null,
+      providerExecutionId: "project:retry",
+      workflow: {
+        approved: failedSystem.workflow.approved,
+        lastExecution: {
+          mode: "plan",
+          status: "FAILED",
+          buildId: "project:retry",
+        },
+      },
+    };
+    expect(
+      panel("FAILED", "ACTIVE", architect, true, retry).view.queryByRole(
+        "combobox",
+      ),
+    ).toBeNull();
+    const { view } = panel("FAILED", "ACTIVE", architect, true, {
+      ...retry,
+      workflow: { ...retry.workflow, hasFailedInitialApply: true },
+    });
+    fireEvent.change(view.getByRole("combobox"), {
+      target: { value: "c7i-flex.large" },
+    });
+    fireEvent.change(view.getByRole("textbox"), {
+      target: { value: "Recover original failed launch" },
+    });
+    fireEvent.click(
+      view.getByRole("button", { name: "Generate recovery plan" }),
+    );
+    expect(action).toHaveBeenLastCalledWith(
+      "CLU-test",
+      "plan",
+      3,
+      "Recover original failed launch",
+      { recoveryInstanceType: "c7i-flex.large" },
+    );
+  } finally {
+    action.mockRestore();
+  }
+});
 it("keeps recovery out of ordinary review and unauthorized views", () => {
   expect(
     panel("FAILED", "ACTIVE", engineer, true, failedSystem).view.queryByRole(

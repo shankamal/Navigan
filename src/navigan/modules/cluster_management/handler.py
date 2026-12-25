@@ -529,6 +529,9 @@ def execute(event, principal, correlation, *, function_arn=None):
                     value = repo.audit_log(identifier)
                 else:
                     value = serialize(row, access)
+                    if (Service.after_ordinary_replan(row) and access.has("cluster.plan")
+                            and repo.failed_initial_apply(identifier)):
+                        value["workflow"] = {**value["workflow"], "hasFailedInitialApply": True}
             return response(200, value, correlation)
         if upgrade_connector:
             access.require("cluster.access.manage")

@@ -201,6 +201,16 @@ def check_diff(plan, request, resources):
     require(seen == resources.keys(), "The plan does not cover all nine managed resources.")
 
 
+def approved_group_tags(request):
+    return {
+        **request["environment"]["configuration"]["tags"],
+        **request["configuration"].get("tags", {}),
+        "ManagedBy": "Navigan",
+        "NaviganClusterId": request["clusterId"],
+        "NaviganNodePurpose": "SYSTEM",
+    }
+
+
 def check_group_change(request, change, resources):
     intent = request["nodeGroupRecovery"]
     group = request["configuration"]["nodeGroups"][0]
@@ -221,13 +231,7 @@ def check_group_change(request, change, resources):
         "scaling_config": [
             {"min_size": group["minSize"], "max_size": group["maxSize"], "desired_size": group["desiredSize"]}
         ],
-        "tags": {
-            **baseline["tags"],
-            **request["configuration"].get("tags", {}),
-            "ManagedBy": "Navigan",
-            "NaviganClusterId": request["clusterId"],
-            "NaviganNodePurpose": "SYSTEM",
-        },
+        "tags": approved_group_tags(request),
     }
     for side, instance in (("before", intent["fromType"]), ("after", intent["toType"])):
         attrs = change[side]
@@ -290,6 +294,20 @@ def check_capacity(request, clients):
     ids = {s["subnetId"] for s in baseline["network"]["nodeSubnets"]}
     subnets = ec2.describe_subnets(SubnetIds=sorted(ids))["Subnets"]
     zones = {s["AvailabilityZone"] for s in subnets}
+    desired = request["configuration"]["nodeGroups"][0]["desiredSize"]
+    available = {s["SubnetId"]: s.get("AvailableIpAddressCount") for s in subnets}
+    require(
+        available.keys() == ids
+        and len(subnets) == len(ids)
+        and len(zones) >= 2
+        and all(
+            s["State"] == "available" and s["VpcId"] == baseline["network"]["vpc"]["vpcId"]
+            for s in subnets
+        )
+        and all(type(count) is int and count > 0 for count in available.values())
+        and sum(available.values()) >= desired,
+        "Verify the approved subnets and enough free IP addresses for the desired workers.",
+    )
     offers = ec2.describe_instance_type_offerings(
         LocationType="availability-zone",
         Filters=[
@@ -298,16 +316,8 @@ def check_capacity(request, clients):
         ],
     )
     require(
-        {s["SubnetId"] for s in subnets} == ids
-        and len(zones) >= 2
-        and all(
-            s["State"] == "available"
-            and s["AvailableIpAddressCount"] > 0
-            and s["VpcId"] == baseline["network"]["vpc"]["vpcId"]
-            for s in subnets
-        )
-        and {x["Location"] for x in offers["InstanceTypeOfferings"] if x["InstanceType"] == target} == zones,
-        "Check subnet capacity and instance type availability in every node zone.",
+        {x["Location"] for x in offers["InstanceTypeOfferings"] if x["InstanceType"] == target} == zones,
+        "Check instance type availability in every node zone.",
     )
     quota = clients["service-quotas"].get_service_quota(ServiceCode="ec2", QuotaCode="L-1216C47A")["Quota"][
         "Value"
@@ -333,7 +343,6 @@ def check_capacity(request, clients):
         batch = ec2.describe_instance_types(InstanceTypes=missing[start : start + 100])["InstanceTypes"]
         records.update({v["InstanceType"]: v for v in batch})
     used = sum(n * records[t]["VCpuInfo"]["DefaultVCpus"] for t, n in counts.items())
-    desired = request["configuration"]["nodeGroups"][0]["desiredSize"]
     require(
         math.isfinite(quota) and quota >= used + desired * cpu,
         "Insufficient verified regional On-Demand vCPU headroom.",
@@ -364,6 +373,13 @@ def check_live(request, clients, resources):
         "Expected the original private cluster and a single failed group.",
     )
     pool = eks.describe_nodegroup(clusterName=cluster, nodegroupName=name)["nodegroup"]
+    # A saved plan cannot reveal ownership changes made since certification.
+    live_tags = pool.get("tags")
+    require(
+        isinstance(live_tags, dict)
+        and all(k in live_tags and live_tags[k] == v for k, v in approved_group_tags(request).items()),
+        "The live node group tags no longer match the approved configuration.",
+    )
     saved = resources[target_address(name)]
     arn = pool["nodegroupArn"]
     started, failed = (datetime.fromisoformat(intent[k]) for k in ("startedAt", "failedAt"))
@@ -383,8 +399,6 @@ def check_live(request, clients, resources):
         and pool["instanceTypes"] == [intent["fromType"]]
         and pool["nodeRole"] == baseline["iam"]["nodeRole"]["roleArn"]
         and pool["capacityType"] == "ON_DEMAND"
-        and pool["tags"]["NaviganClusterId"] == request["clusterId"]
-        and pool["tags"]["NaviganNodePurpose"] == "SYSTEM"
         and pool["labels"]
         == {
             "navigan.io/platform-services": "true",

@@ -3519,11 +3519,13 @@ export function ClusterRequestPage({ id }: { id: string }) {
     !!workflow.approved &&
     Object.keys(row.outputs ?? {}).length === 0 &&
     (!!recovery ||
-      (row.status === "FAILED" &&
-        previousRun.mode === "apply" &&
-        previousRun.status === "FAILED" &&
-        !!row.planSha256 &&
-        previousRun.buildId === row.providerExecutionId));
+      (previousRun.buildId === row.providerExecutionId &&
+        ((row.status === "FAILED" &&
+          previousRun.mode === "apply" &&
+          previousRun.status === "FAILED" &&
+          !!row.planSha256) ||
+          (previousRun.mode === "plan" &&
+            workflow.hasFailedInitialApply === true))));
   const replacementOptions = [
     ...new Set(
       (Array.isArray(pinnedContract.instanceTypes)

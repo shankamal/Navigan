@@ -1,5 +1,33 @@
 # Navigan current state
 
+## 25 December 2026 — PR #100 corrections tested locally
+
+Approval covers the three review findings, regression tests and updating the existing PR for GitHub CI. The local branch `fix/pr100-recovery-review` starts at the published `65af393`. Historical local checkpoints are preserved. No merge, deployment, live cloud operation, Terraform execution or state edit.
+
+The cluster repository reads the latest apply and its matching failure from version history. The detail handler adds a read-only `workflow.hasFailedInitialApply` hint for authorized planners following failed or uncertified ordinary retries. The service rechecks the history under lock on both recovery actions. The Operations view uses the hint to offer explicit recovery. The runner checks every approved group tag against live values, rejects missing or duplicate subnet evidence and counts free IPs across distinct approved subnets before certification and apply. The same eight base resources must remain unchanged. See `docs/cluster-management.md`. No new route, database schema, Terraform module, IAM policy or pipeline change.
+
+The local Python suite with disposable PostgreSQL passed 3,608 tests and skipped 13 Docker-only identity checks. This includes the actual failed callback under the restricted API role, retry and stale-history tests, protected tag drift, exact and insufficient IP capacity, and attempts to mutate all eight protected resources. The two targeted UI suites passed 16 tests including the default retry followed by explicit recovery. TypeScript, Prettier, fatal Python lint and a simulated runner entry point passed. Tests used simulated customer resources and Terraform data. No runner image was built.
+
+## 25 December 2026 — Recovery PR #100 reviewed, three findings open
+
+The operator approved PR creation and review. [PR #100](https://github.com/shankamal/Navigan/pull/100) is open from `fix/eks-node-launch-eligibility` at `65af393d82abd56dc723901506a8737cd7f28bdc` into `main` at `8dbb1f5f1ffd66af52e58d7b2f342f001812a7c0`. The 23 paths match the published candidate. All five jobs passed on the temporary GitHub test merge `44ea19ef19c11785e0d846d85a88befc3015064e`. The [backend and SAM workflow](https://github.com/shankamal/Navigan/actions/runs/51804673283) passed 3,584 tests. The [frontend workflow](https://github.com/shankamal/Navigan/actions/runs/51804673391) passed 844 tests and browser checks. [Container verification](https://github.com/shankamal/Navigan/actions/runs/51804673376) and [release impact planning](https://github.com/shankamal/Navigan/actions/runs/51804673338) passed. The latter repeated 180 planner tests. It did not deploy.
+
+The GitHub review is COMMENTED. All three inline findings were verified open at the PR head. Additional offline checks used the PR fixtures with mocked services and Terraform data. An ordinary plan failure after the failed apply prevented subsequent explicit recovery. A changed live ManagedBy or Environment tag passed saved-plan verification. A three-worker case passed with only two free addresses. A new Pending instance correctly stopped verification. An unavailable account-plan read correctly blocked an ordinary non-eligible application group at plan and apply. These probes are separate from CI.
+
+The earlier four missing reads concern `terraform/bootstrap/aws-provisioning-role/main.tf`. The separate `infrastructure/bootstrap/aws-customer-v1.2.0/main.tf` includes `eks:ListNodegroups`. Effective Keystone permissions remain unverified. There is no new live evidence. This local checkpoint on `docs/eks-node-recovery-ci` changes only continuity documentation. No fixes published, PR approval, merge, deployment, IAM change, Terraform execution or migration.
+
+## 25 December 2026 — Keystone recovery branch published and verified in CI
+
+The operator approved branch publication and CI only. GitHub [`fix/eks-node-launch-eligibility`](https://github.com/shankamal/Navigan/tree/fix/eks-node-launch-eligibility) is at [`65af393d82abd56dc723901506a8737cd7f28bdc`](https://github.com/shankamal/Navigan/commit/65af393d82abd56dc723901506a8737cd7f28bdc), one commit above unchanged main `8dbb1f5f1ffd66af52e58d7b2f342f001812a7c0`. Git push could not authenticate. The GitHub app published a single snapshot of the 10 local commits ending at `853de0a4136682c7187fb682dd062e05d97a5bdf`. Fetching the branch confirmed an identical Git tree `062e61df74cd2bf5e7e06bc7c3fdb43eb022770f` and an empty diff against that local tip. The cumulative 23-file diff passed whitespace checks. Keep the original local history. Base further work on the published commit.
+
+All three push workflows and four jobs passed. The checkout log of each job contained the published SHA.
+
+- [Python, PostgreSQL and SAM](https://github.com/shankamal/Navigan/actions/runs/51803589635) passed 3,584 tests with no skips, including the 13 identity-isolation cases omitted locally. The backend harness checked migrations, generated API contracts and lint. SAM validation and build passed.
+- [Frontend](https://github.com/shankamal/Navigan/actions/runs/51803589708) passed 844 tests across 84 files, type checking, formatting, build, browser checks and both runtime configurations.
+- [Frontend container and templates](https://github.com/shankamal/Navigan/actions/runs/51803589760) passed image build, fixture settings, startup, health, routing and infrastructure checks. This job builds the frontend only. The new Terraform certification image still needs separate verification.
+
+This checkpoint is local on `docs/eks-node-recovery-ci`. No pull request, merge, deployment, AWS or IAM changes, live Terraform execution or migration occurred in this publication step. The last known Keystone state is the failed empty group and eight matched base resources. Live conditions have not been refreshed.
+
 ## 25 December 2026 — Failed EKS system group recovery implemented and tested locally
 
 The operator approved implementation and tests with `c7i-flex.large` for Keystone, preserving all eight base resources. This choice supersedes the earlier sizing suggestion. GitHub main was verified at `8dbb1f5f1ffd66af52e58d7b2f342f001812a7c0`. Local branch `fix/eks-node-launch-eligibility` includes the launch prevention work at `b35bdf5` and recovery implementation `c855594dd1f422f63939e3cc8e415dfa05bf4a09` above the clean `20625ff` checkpoint. No publication, merge, deployment, AWS changes, real Terraform command, state edit or migration. The last Keystone evidence is still the operator's failed group and tainted state report below.

@@ -1,5 +1,27 @@
 # Navigan active task
 
+## 25 December 2026 — Verify the three PR #100 corrections in GitHub CI
+
+The fixes and regression tests passed locally on top of `65af393`. Publish just the reviewed changes to the existing `fix/eks-node-launch-eligibility` branch. Verify the published tree, push checks and PR checks including the isolated backend tests. Record the resulting commit and workflow evidence before a separate merge decision.
+
+Keep the eight Keystone base resources untouched. No recovery plan or apply is authorized. The approved target remains two `c7i-flex.large` system workers on DMO v4. Verify the certification runner image and effective customer permissions before rollout. RetailFlow needs separately assessed application capacity.
+
+## 25 December 2026 — Hold PR #100 for corrections
+
+Creation and review are complete. GitHub PR checks passed at the reviewed head `65af393`. The next decision is authorization to implement and test corrections from this published head. Keep the older local branch history intact. The three review threads remain open.
+
+1. [Preserve the failed-apply evidence](https://github.com/shankamal/Navigan/pull/100#discussion_r5055724361) across an unsuccessful ordinary plan. Cover the default UI option, failed callback and subsequent explicit recovery. Reject stale history after a later apply or lifecycle transition.
+2. [Recheck protected live tags](https://github.com/shankamal/Navigan/pull/100#discussion_r5055724366) against the approved group at certification and apply. Block replacement on missing or changed ownership.
+3. [Check aggregate free addresses](https://github.com/shankamal/Navigan/pull/100#discussion_r5055724372) against desired workers across distinct subnets. Test insufficient and exact capacity while retaining per-zone checks.
+
+Keep the eight base resources protected. The Keystone selection remains two On-Demand `c7i-flex.large` system nodes on DMO v4. No live retry. Check runner packaging and customer read permissions separately before rollout. Keep publication of changes, merge, release, recovery planning and apply under their existing approval gates.
+
+## 25 December 2026 — Recovery branch passed GitHub CI
+
+Publication and CI are complete at `65af393d82abd56dc723901506a8737cd7f28bdc`. All four jobs passed. See CURRENT_STATE for exact run links. Next decision is approval to open a pull request from `fix/eks-node-launch-eligibility` into `main` for review. Use the GitHub branch as the base for further work. The earlier local tip has the same files and different commit history.
+
+Keep `keystone-dmo-eks` on hold. Before release, verify the certification runner package, non-root access and both module versions. Confirm effective permissions for the four reads listed below and review any required changes separately. Preserve the eight base resources and the separate approval gates for merge, rollout, a new recovery plan and apply. The selected system type remains `c7i-flex.large` on DMO v4. RetailFlow needs separate application capacity and a new target assessment.
+
 ## 25 December 2026 — Local Keystone recovery candidate ready for review
 
 Local implementation `c855594dd1f422f63939e3cc8e415dfa05bf4a09` on `fix/eks-node-launch-eligibility` is tested. The operator selected `c7i-flex.large` for the two On-Demand SYSTEM nodes. No new DMO revision is needed. Keep Keystone on hold. The live group has not been recovered.
