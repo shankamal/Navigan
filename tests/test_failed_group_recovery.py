@@ -592,7 +592,10 @@ def certified_plan(job, monkeypatch):
 @pytest.mark.parametrize(
     "tamper", [None, "buildId", "planSha256", "recoveryEvidence", "recoveryIntent", "outputs"]
 )
-def test_keystone_offline_replay(job, monkeypatch, tamper):
+@pytest.mark.parametrize("with_prefix_refresh", [False, True])
+def test_keystone_offline_replay(job, monkeypatch, tamper, with_prefix_refresh):
+    if with_prefix_refresh:
+        explicit_name_refresh(job, None, "")
     api = job["api"]
     assert job["req"]["environmentApprovedVersion"] == 4
     assert job["req"]["configuration"] == job["old"]["configuration"]
@@ -1200,3 +1203,59 @@ def test_environment_and_customer_must_match(api, key):
     with pytest.raises(ApiError, match="active customer"):
         api.change(CID, "plan", BODY)
     api.provisioner.s3.put_object.assert_not_called()
+
+
+def explicit_name_refresh(job, old, new):
+    """Reproduce the provider refresh observed in the isolated Keystone replay."""
+    entry = failed_create_refresh(job)
+    change = entry["change"]
+    saved = job["states"]["resources"][-1]["instances"][0]["attributes"]
+    before = change["before"]
+    after = change["after"]
+    for record in (saved, before):
+        record.update(node_group_name_prefix=old, resources=None, disk_size=None)
+    after["node_group_name_prefix"] = new
+    after["update_config"] = deepcopy(before["update_config"])
+    replace = job["plan"]["resource_changes"][-1]["change"]
+    replace["before"] = deepcopy(after)
+    replace["after_unknown"]["node_group_name_prefix"] = True
+    return entry
+
+
+@pytest.mark.parametrize("old,new", [(None, ""), ("", None)])
+def test_explicit_name_empty_prefix_refresh(job, old, new):
+    entry = explicit_name_refresh(job, old, new)
+    observed = node_recovery.drift_summary([entry], NAME)
+    assert "node_group_name_prefix" in observed and "other" not in observed
+    assert assess(job)[1]["status"] == "PASSED"
+
+
+@pytest.mark.parametrize("source", ["saved", "before", "refreshed", "replacement", "live", "extra"])
+def test_prefix_refresh_rejects_nonempty_or_unrelated_changes(job, source):
+    change = explicit_name_refresh(job, None, "")["change"]
+    saved = job["states"]["resources"][-1]["instances"][0]["attributes"]
+    old, new = change["before"], change["after"]
+    replacement = job["plan"]["resource_changes"][-1]["change"]
+    if source == "live":
+        job["group"]["nodegroupName"] = "different"
+    elif source == "extra":
+        new["private-field"] = "private-value"
+    else:
+        attrs = dict(saved=saved, before=old, refreshed=new, replacement=replacement["after"])
+        attrs[source]["node_group_name_prefix"] = "private-prefix"
+    replacement["before"] = deepcopy(new)
+    with pytest.raises(ValueError) as failure:
+        assess(job)
+    assert "private" not in str(failure.value)
+
+
+@pytest.mark.parametrize("field", ["region", "warm_pool_config", "remote_access", "force_update_version"])
+def test_unexpected_provider_fields_are_named_and_blocked(job, field):
+    change = failed_create_refresh(job)["change"]
+    change["after"][field] = "private-value"
+    replacement = job["plan"]["resource_changes"][-1]["change"]
+    replacement["before"] = deepcopy(change["after"])
+    with pytest.raises(ValueError):
+        assess(job)
+    msg = node_recovery.drift_summary(job["plan"]["resource_drift"], NAME)
+    assert field in msg and "private" not in msg

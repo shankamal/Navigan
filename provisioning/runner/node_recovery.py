@@ -189,6 +189,15 @@ def drift_summary(entries, name):
         "subnet_ids",
         "node_repair_config",
         "disk_size",
+        "region",
+        "capacity_type",
+        "cluster_name",
+        "node_group_name",
+        "node_group_name_prefix",
+        "force_update_version",
+        "remote_access",
+        "warm_pool_config",
+        "timeouts",
     }
     parts = []
     for entry in entries[: len(known)]:
@@ -326,6 +335,16 @@ def check_refresh(change, saved, refreshed, pool, template):
         expected["disk_size"] = 0
     if update.get("max_unavailable") is None and refreshed["update_config"][0].get("max_unavailable") == 0:
         expected["update_config"] = [{**update, "max_unavailable": 0}]
+    # The module sets node_group_name explicitly. An unused computed prefix
+    # may be encoded as null or an empty string when the failed create is read.
+    prefix = "node_group_name_prefix"
+    require(
+        saved["node_group_name"] == old["node_group_name"] == pool["nodegroupName"]
+        and all(record.get(prefix) in (None, "") for record in (saved, old, refreshed)),
+        "The explicit group name or its prefix changed.",
+    )
+    if prefix in old and prefix in refreshed:
+        expected[prefix] = refreshed[prefix]
     require(expected == refreshed, "The failed group refresh includes unrelated drift.")
 
 
