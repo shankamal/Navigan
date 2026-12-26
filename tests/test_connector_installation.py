@@ -272,3 +272,39 @@ def test_installer_projects_reject_worker_security_group_overrides():
         "[aws_security_group.connector_installer[0].id]"
         in customer
     )
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException", "Throttling"])
+def test_start_classifies_only_provisioning_role_denials(monkeypatch, code):
+    from botocore.exceptions import ClientError
+
+    monkeypatch.setenv("CONNECTOR_IMAGE_URI", "example.invalid/image")
+    monkeypatch.setenv("CONNECTOR_API_BASE_URL", "https://example.invalid")
+    sts, secrets, factory = MagicMock(), MagicMock(), MagicMock()
+    secrets.get_secret_value.return_value = {"SecretString": "private-external-id"}
+    sts.assume_role.side_effect = ClientError(
+        {"Error": {"Code": code, "Message": "private-provider-detail"}}, "AssumeRole"
+    )
+    instance = ConnectorInstaller(sts=sts, secrets=secrets, client_factory=factory)
+    with pytest.raises(ClientError if code == "Throttling" else ApiError) as caught:
+        instance.start(cluster(), snapshot(), "KCC-test", "private-token", {})
+    factory.assert_not_called()
+    assert sts.assume_role.call_args.kwargs["ExternalId"] == "private-external-id"
+    if code != "Throttling":
+        assert caught.value.status == 409
+        assert caught.value.code == "CONNECTOR_ROLE_ACCESS_DENIED"
+        assert "private" not in json.dumps(caught.value.payload("test"))
+
+
+def test_secret_access_denial_is_not_a_provisioning_role_denial(monkeypatch):
+    from botocore.exceptions import ClientError
+
+    monkeypatch.setenv("CONNECTOR_IMAGE_URI", "example.invalid/image")
+    monkeypatch.setenv("CONNECTOR_API_BASE_URL", "https://example.invalid")
+    sts, secrets = MagicMock(), MagicMock()
+    secrets.get_secret_value.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, "GetSecretValue"
+    )
+    with pytest.raises(ClientError):
+        ConnectorInstaller(sts=sts, secrets=secrets).start(cluster(), snapshot(), "id", "token", {})
+    sts.assume_role.assert_not_called()

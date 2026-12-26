@@ -3,10 +3,13 @@ import json
 import logging
 import os
 import secrets
+import uuid
 from datetime import datetime, timezone
 import boto3
+from .bootstrap_access import automatic_evidence
 from .certification import verify_result
 from .plan_policy import recovery_digest
+from navigan.shared.errors import ApiError
 from navigan.shared.database import transaction
 from navigan.shared.auth import Principal
 from navigan.modules.customer_management.repository import json_text
@@ -293,6 +296,18 @@ def lambda_handler(event, context):
         }
         workflow.pop("currentExecution", None)
         if previous == "PLAN_RUNNING":
+            if not storage_mode:
+                workflow.pop("bootstrapAccess", None)
+                if (success and result["certification"].get("status") == "PASSED"
+                        and execution_mode == "plan" and current_execution.get("buildId") == build_id):
+                    principal = Principal(
+                        user_id="platform-bootstrap", roles=frozenset({"SERVICE"}),
+                        customer_ids=frozenset({row["customer_id"]}), platform_scope=False,
+                    )
+                    workflow["bootstrapAccess"] = automatic_evidence(
+                        Repository(db, principal), row, getattr(context, "invoked_function_arn", None),
+                        plan_sha, build_id,
+                    )
             workflow["planSummary"] = result.get("planSummary", {})
             workflow["validation"] = result.get("validation", {})
             workflow["securityScan"] = result.get("securityScan", {})
@@ -390,6 +405,7 @@ def lambda_handler(event, context):
                 platform_scope=True,
             )
             repo = Repository(db, principal)
+            attempted_connector = "KCC-" + uuid.uuid4().hex
             try:
                 installation = repo.request_connector_install(
                     row["cluster_id"],
@@ -397,6 +413,8 @@ def lambda_handler(event, context):
                     "Automatic platform bootstrap after cluster provisioning",
                     event.get("id", "codebuild"),
                     ConnectorInstaller(),
+                    connector_id=attempted_connector,
+                    function_arn=getattr(context, "invoked_function_arn", None),
                 )
                 workflow["platformBootstrap"] = {
                     "status": "RUNNING",
@@ -411,7 +429,11 @@ def lambda_handler(event, context):
                 )
             except Exception as error:
                 target = "BOOTSTRAP_FAILED"
-                failure_code = type(error).__name__
+                failure_code = (
+                    error.code
+                    if isinstance(error, ApiError) and error.code == "CONNECTOR_ROLE_ACCESS_DENIED"
+                    else type(error).__name__
+                )
                 workflow["platformBootstrap"] = {
                     "status": "FAILED",
                     "failureCode": failure_code,
@@ -421,8 +443,8 @@ def lambda_handler(event, context):
                     "UPDATE cluster_management.cluster_connectors "
                     "SET installation_status='FAILED',installation_failure_code=%s,"
                     "installation_completed_at=%s "
-                    "WHERE cluster_id=%s AND status='ENROLLED'",
-                    [failure_code, now, row["cluster_id"]],
+                    "WHERE cluster_id=%s AND connector_id=%s AND status='ENROLLED'",
+                    [failure_code, now, row["cluster_id"], attempted_connector],
                 )
                 db.execute(
                     "UPDATE cluster_management.clusters "
@@ -447,7 +469,7 @@ def lambda_handler(event, context):
                         event.get("id", "codebuild"),
                     ],
                 )
-                logger.exception(
+                logger.error(
                     "Automatic connector bootstrap failed.",
                     extra={
                         "clusterId": row["cluster_id"],

@@ -25,6 +25,29 @@ class ConnectorInstaller:
         self.secrets = secrets or boto3.client("secretsmanager", config=status_config)
         self.client_factory = client_factory or boto3.client
 
+    def session(self, cluster, *, poll=False):
+        external_id = self.secrets.get_secret_value(
+            SecretId=cluster["external_id_secret_arn"]
+        )["SecretString"]
+        try:
+            return self.sts.assume_role(
+                RoleArn=cluster["provisioning_role_arn"],
+                RoleSessionName=("NaviganStatus-" if poll else "NaviganConnector-") + cluster["cluster_id"][-20:],
+                ExternalId=external_id,
+                DurationSeconds=900 if poll else 1800,
+            )["Credentials"]
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") not in {
+                "AccessDenied", "AccessDeniedException",
+            }:
+                raise
+            raise ApiError(
+                409,
+                "CONNECTOR_ROLE_ACCESS_DENIED",
+                "AWS denied access to the customer provisioning role. "
+                "Ask your cloud administrator to verify cross-account access before retrying.",
+            ) from None
+
     def inspect_status(self, cluster, environment_snapshot, execution_id):
         """Read one registered installer in its customer account; never start it."""
         configuration = environment_snapshot.get("configuration") or {}
@@ -39,15 +62,7 @@ class ConnectorInstaller:
         region = configuration["location"]["region"]
         role_parts = cluster["provisioning_role_arn"].split(":")
         partition, account = role_parts[1], role_parts[4]
-        external_id = self.secrets.get_secret_value(
-            SecretId=cluster["external_id_secret_arn"]
-        )["SecretString"]
-        credentials = self.sts.assume_role(
-            RoleArn=cluster["provisioning_role_arn"],
-            RoleSessionName=f"NaviganStatus-{cluster['cluster_id'][-20:]}",
-            ExternalId=external_id,
-            DurationSeconds=900,
-        )["Credentials"]
+        credentials = self.session(cluster, poll=True)
         codebuild = self.client_factory(
             "codebuild",
             region_name=region,
@@ -83,6 +98,7 @@ class ConnectorInstaller:
         connector_id,
         token,
         system_repository,
+        *, prepared=None,
     ):
         configuration = environment_snapshot.get("configuration") or {}
         account_id = cluster["provisioning_role_arn"].split(":")[4]
@@ -102,15 +118,7 @@ class ConnectorInstaller:
                 "Connector deployment artifacts are not configured for this Navigan environment.",
             )
 
-        external_id = self.secrets.get_secret_value(
-            SecretId=cluster["external_id_secret_arn"]
-        )["SecretString"]
-        credentials = self.sts.assume_role(
-            RoleArn=cluster["provisioning_role_arn"],
-            RoleSessionName=f"NaviganConnector-{cluster['cluster_id'][-20:]}"[:64],
-            ExternalId=external_id,
-            DurationSeconds=1800,
-        )["Credentials"]
+        credentials = prepared if prepared is not None else self.session(cluster)
         options = {
             "region_name": configuration["location"]["region"],
             "aws_access_key_id": credentials["AccessKeyId"],

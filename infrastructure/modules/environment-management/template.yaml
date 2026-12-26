@@ -51,6 +51,12 @@ Parameters:
     Type: String
   AuthorizerId:
     Type: String
+  NaviganStatusRoleArn:
+    Type: String
+    Default: ''
+  NaviganClusterRoleArn:
+    Type: String
+    Default: ''
   BlueprintAdvisorModelId:
     Type: String
     Default: ''
@@ -64,6 +70,8 @@ Resources:
         Variables:
           DB_SECRET_ARN:
             Ref: ApiDatabaseSecretArn
+          NAVIGAN_STATUS_ROLE_ARN: !Ref NaviganStatusRoleArn
+          NAVIGAN_CLUSTER_ROLE_ARN: !Ref NaviganClusterRoleArn
           BLUEPRINT_ADVISOR_MODEL_ID:
             Ref: BlueprintAdvisorModelId
       Handler: navigan.modules.environment_management.handler.lambda_handler

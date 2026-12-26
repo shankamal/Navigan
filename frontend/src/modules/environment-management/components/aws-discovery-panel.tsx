@@ -789,10 +789,20 @@ export function AwsDiscoveryPanel({
     setAutomaticSetupConfirmed(false);
     setApplied(false);
   };
+  const trust = result?.connectorTrust;
+  const currentTrust =
+    trust &&
+    trust.customerId === customerId &&
+    trust.accountId === input.accountId &&
+    result?.roleArn === input.roleArn
+      ? trust
+      : undefined;
   const downloadRequestedVariables = () => {
     const documentBody = {
       region: input.regions[0],
       customer_id: customerId,
+      customer_account_id: input.accountId,
+      navigan_connector_roles: currentTrust?.roles,
       ...requestedResourceVariables(bootstrapResourceNames),
     };
     const blob = new Blob([JSON.stringify(documentBody, null, 2) + "\n"], {
@@ -1035,8 +1045,58 @@ export function AwsDiscoveryPanel({
                   ? "Fetch details and validate names"
                   : "Fetch AWS inventory"}
           </Button>
-          <span className="muted">Discovery makes no changes in AWS.</span>
+          <span className="muted">
+            Discovery reads customer resources and may register a provisioning
+            reference in Navigan.
+          </span>
         </div>
+        {currentTrust && !mutation.isPending && (
+          <section
+            className="account-setup-next-step"
+            aria-label="Installer trust review"
+          >
+            <strong>Platform installation access</strong>
+            <p>
+              Account {currentTrust.accountId} · Exact IAM principals only.
+              Recheck role assumption in cluster Operations.
+            </p>
+            {(["automatic", "manual"] as const).map((path) => (
+              <p key={path}>
+                <strong>
+                  {path === "automatic"
+                    ? "Automatic installation"
+                    : "Restart and status"}
+                </strong>
+                {" · "}
+                {currentTrust[path] === "LISTED"
+                  ? "Listed in trust"
+                  : currentTrust[path] === "NOT_LISTED"
+                    ? "Not listed"
+                    : "Unverified"}
+                {currentTrust.roles && (
+                  <>
+                    <br />
+                    <code style={{ overflowWrap: "anywhere" }}>
+                      {currentTrust.roles[path]}
+                    </code>
+                  </>
+                )}
+              </p>
+            ))}
+            <p>
+              Have the AWS administrator compare both roles with the deployed
+              stack. For an existing account, review the trust and session
+              restrictions in the original Terraform state. Preserve the
+              provisioning External ID.
+            </p>
+            <a
+              href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
+              download
+            >
+              Download AWS administrator package v1.1.5
+            </a>
+          </section>
+        )}
         {(mutation.isPending || remediationMutation.isPending) && (
           <section className="environment-operation" aria-live="polite">
             <header>
@@ -1577,7 +1637,7 @@ export function AwsDiscoveryPanel({
                     {setupChoice === "MANUAL" ? (
                       <div className="account-setup-next-step">
                         <strong>
-                          AWS administrator procedure · Bootstrap v1.1.4
+                          AWS administrator procedure · Bootstrap v1.1.5
                         </strong>
                         <p>
                           Intended tenant: customer <code>{customerId}</code>
@@ -1596,7 +1656,7 @@ export function AwsDiscoveryPanel({
                             <div>
                               <strong>Download and verify the tenant</strong>
                               <p>
-                                Use bootstrap v1.1.4. Authenticate with the
+                                Use bootstrap v1.1.5. Authenticate with the
                                 customer administrator profile and run{" "}
                                 <code>aws sts get-caller-identity</code> before
                                 Terraform.
@@ -1607,12 +1667,13 @@ export function AwsDiscoveryPanel({
                             <span>2</span>
                             <div>
                               <strong>
-                                Create a unique provisioning External ID
+                                Verify the provisioning External ID
                               </strong>
                               <p>
-                                Do not reuse the discovery External ID or a
-                                value belonging to another customer. Keep it out
-                                of chat, logs and tickets.
+                                Keep the existing provisioning ID for upgrades.
+                                For new accounts, do not reuse the discovery
+                                External ID or a value belonging to another
+                                customer. Keep it out of chat, logs and tickets.
                               </p>
                             </div>
                           </li>
@@ -1621,11 +1682,13 @@ export function AwsDiscoveryPanel({
                             <div>
                               <strong>Validate and review a saved plan</strong>
                               <p>
-                                The trust must contain only the exact Terraform
-                                execution and Environment Lambda validation
-                                roles, protected by the unique External ID. Run
-                                Terraform init, format check, validation and
-                                plan; reject unexpected deletion or replacement.
+                                Verify the exact Terraform execution,
+                                Environment validation, automatic installation
+                                and manual restart roles. Preserve existing
+                                controls and check the External ID and session
+                                restrictions. Run Terraform init, format check,
+                                validation and plan; reject unexpected deletion
+                                or replacement.
                               </p>
                             </div>
                           </li>
@@ -1640,7 +1703,8 @@ export function AwsDiscoveryPanel({
                                 plan. The Navigan operator then registers the
                                 raw External ID under{" "}
                                 <code>
-                                  navigan/provisioning/{customerId}/external-id
+                                  navigan/provisioning/{customerId}/
+                                  {input.accountId}/external-id
                                 </code>{" "}
                                 through an approved secret exchange—not email,
                                 chat or tickets.
@@ -1661,11 +1725,11 @@ export function AwsDiscoveryPanel({
                         </ol>
                         <a
                           className="button button-secondary account-setup-download"
-                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.4.zip"
+                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
                           download
                         >
                           <Download size={16} aria-hidden="true" />
-                          Download bootstrap v1.1.4
+                          Download bootstrap v1.1.5
                         </a>
                         {missingResources.length > 0 && (
                           <Button

@@ -208,6 +208,15 @@ export const awsDiscoverySchema = z.object({
       eligibilityReason: z.string().optional(),
     }),
   ),
+  connectorTrust: z
+    .object({
+      customerId: z.string(),
+      accountId: z.string(),
+      automatic: z.enum(["LISTED", "NOT_LISTED", "UNVERIFIED"]),
+      manual: z.enum(["LISTED", "NOT_LISTED", "UNVERIFIED"]),
+      roles: z.object({ automatic: z.string(), manual: z.string() }).optional(),
+    })
+    .optional(),
   provisioningRoles: z.array(
     z.object({ roleName: z.string(), roleArn: z.string() }),
   ),

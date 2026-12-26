@@ -107,6 +107,16 @@ export function shouldShowClusterExecutionPanel({
   );
 }
 
+const accessResult = z.enum(["VERIFIED", "DENIED", "UNVERIFIED"]);
+export const bootstrapAccessSchema = z.object({
+  clusterId: z.string(),
+  version: z.number(),
+  automaticAtPlan: accessResult,
+  manual: accessResult,
+  status: accessResult,
+  checkedAt: z.string(),
+});
+
 export const clusterActionSchema = z.object({
   code: z.string(),
   label: z.string(),

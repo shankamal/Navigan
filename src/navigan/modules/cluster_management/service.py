@@ -12,6 +12,7 @@ from .models import EbsCsiConfiguration
 from .certification import certified
 from .plan_policy import PROTECTED_MODULE, scope
 from .repository import serialize
+from .bootstrap_access import require_apply_access
 from .provisioning import Provisioner
 from .github_app import GitHubApp
 from .github_owner import OwnerSignIn
@@ -532,12 +533,13 @@ class Service:
     def _start_initial_plan(self, row, snapshot):
         target = self._plan_target(row)
         build_id, prefix = (self.provisioner or Provisioner()).start("plan", target, snapshot)
-        if target.get("initial_module_upgrade"):
-            row["workflow"]["currentExecution"] = {
-                "mode": "plan", "buildId": build_id, "initialModuleUpgrade": True,
-                "startedBy": self.principal.user_id, "startedAt": datetime.now(timezone.utc).isoformat(),
-            }
-            row["workflow"]["certification"] = {"status": "PENDING"}
+        row["workflow"]["currentExecution"] = {
+            "mode": "plan", "buildId": build_id,
+            **({"initialModuleUpgrade": True} if target.get("initial_module_upgrade") else {}),
+            "startedBy": self.principal.user_id, "startedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        row["workflow"]["certification"] = {"status": "PENDING"}
+        row["workflow"].pop("bootstrapAccess", None)
         return build_id, prefix
 
     @staticmethod
@@ -615,7 +617,7 @@ class Service:
                 "requestedAt": datetime.now(timezone.utc).isoformat(),
             }
 
-    def change(self, identifier, action, body):
+    def change(self, identifier, action, body, *, function_arn=None):
         row = self.repo.get(identifier, lock=True)
         if row["version"] != body["version"]:
             raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
@@ -749,6 +751,8 @@ class Service:
                 and row["configuration"].get("systemNodeGroupMigration")
             ):
                 row = self.reconcile_active_application_node_groups(row)
+            if action == "apply":
+                require_apply_access(self.repo, row, function_arn)
             target = self._plan_target(row) if action == "plan" else row
             build_id, prefix = (self.provisioner or Provisioner()).start(action, target, snapshot)
             row["provider_execution_id"] = build_id
@@ -769,6 +773,7 @@ class Service:
                 "delete": "DELETING",
             }[action]
             if action == "plan":
+                row["workflow"].pop("bootstrapAccess", None)
                 row["plan_artifact_key"] = prefix + "/terraform.tfplan"
                 row["plan_sha256"] = None
                 row["workflow"]["certification"] = {"status": "PENDING"}

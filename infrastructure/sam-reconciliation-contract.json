@@ -1,10 +1,10 @@
 {
   "version": 2,
   "sources": {
-    "infrastructure/template.yaml": "826348f0ffa57305315dff4bc847c99f4e5a29c9a3eeaa2bc72007b2524a23c0",
+    "infrastructure/template.yaml": "3c29b2d9d604daac5b4e6521abbba8dd901e1604e13ed0c273a13108300e2647",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
-    "infrastructure/modules/environment-management/template.yaml": "b836162e08d8387d29659f6efaba4eb5087f964771530f00dfd2b65ae9a5517e",
-    "infrastructure/modules/cluster-management/template.yaml": "8779af2dffbb00b882d30bf2ff10938ba33b8635bb7fb5b001bce4bab878a08b",
+    "infrastructure/modules/environment-management/template.yaml": "f0455272d4ba600fc433277b03f7139048cda84f19f3ec4da86c54918f6b8081",
+    "infrastructure/modules/cluster-management/template.yaml": "042ce40ef3c1ed58224793fe0a56ef6eecc0093236699e3b451da33845546b44",
     "infrastructure/modules/migration-management/template.yaml": "5a66ab6f2f0cf2aa7352884841288f7e3606cd74dd687c2e1c85ba64c65f7525",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
@@ -139,6 +139,15 @@
         "owner": {
           "captureStack": "root--ClusterManagement",
           "logicalId": "ClusterAuditLogRoute"
+        }
+      },
+      {
+        "module": "ClusterManagement",
+        "sourceLogicalId": "BootstrapAccessRoute",
+        "routeKey": "GET /api/v1/clusters/{clusterId}/bootstrap-access",
+        "owner": {
+          "captureStack": "root--ClusterManagement",
+          "logicalId": "BootstrapAccessRoute"
         }
       },
       {
@@ -1536,6 +1545,15 @@
         "owner": {
           "captureStack": "root--ClusterManagement",
           "logicalId": "ClusterAuditLogRoute"
+        }
+      },
+      {
+        "module": "ClusterManagement",
+        "sourceLogicalId": "BootstrapAccessRoute",
+        "routeKey": "GET /api/v1/clusters/{clusterId}/bootstrap-access",
+        "owner": {
+          "captureStack": "root--ClusterManagement",
+          "logicalId": "BootstrapAccessRoute"
         }
       },
       {

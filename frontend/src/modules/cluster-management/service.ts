@@ -1,6 +1,7 @@
 import { apiClient, parseResponse, writeHeaders } from "@/shared/api/client";
 import { resourceSummary } from "@/shared/api/summary";
 import {
+  bootstrapAccessSchema,
   clusterListSchema,
   clusterSchema,
   executionLogsSchema,
@@ -90,6 +91,11 @@ export const clusters = {
     parseResponse(
       clusterNamespaceInventorySchema,
       (await apiClient.get(base + "/" + id + "/access/namespaces")).data,
+    ),
+  bootstrapAccess: async (id: string) =>
+    parseResponse(
+      bootstrapAccessSchema,
+      (await apiClient.get(base + "/" + id + "/bootstrap-access")).data,
     ),
   installConnector: async (id: string, version: number, reason: string) =>
     parseResponse(

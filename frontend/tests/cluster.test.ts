@@ -531,3 +531,13 @@ describe("GitHub review steps", () => {
     },
   );
 });
+
+it("permits only a scoped GET for bootstrap access", () => {
+  const path = ["clusters", "CLU-test", "bootstrap-access"];
+  expect(isAllowedRoute("GET", path)).toBe(true);
+  expect(isAllowedRoute("POST", path)).toBe(false);
+  expect(isAllowedRoute("GET", [...path, "any"])).toBe(false);
+  expect(
+    isAllowedRoute("GET", ["clusters", "invalid", "bootstrap-access"]),
+  ).toBe(false);
+});

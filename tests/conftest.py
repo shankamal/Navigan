@@ -77,3 +77,15 @@ def plan_evidence(monkeypatch):
         return result, build, s3
 
     return fixture
+
+
+@pytest.fixture
+def installer_sessions(monkeypatch):
+    """Mock only the pinned environment and AWS sessions in provider replay tests."""
+    from navigan.modules.cluster_management import bootstrap_access
+
+    monkeypatch.setattr(bootstrap_access, "binding", MagicMock(return_value={}))
+    installer = MagicMock()
+    installer.session.return_value = dict(AccessKeyId="mock", SecretAccessKey="mock", SessionToken="mock")
+    monkeypatch.setattr(bootstrap_access, "ConnectorInstaller", lambda: installer)
+    return installer
