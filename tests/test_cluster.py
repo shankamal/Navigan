@@ -1152,11 +1152,15 @@ def test_request_author_cannot_review_own_request():
     assert error.value.code == "INDEPENDENT_REVIEW_REQUIRED"
 
 
-def test_apply_uses_only_the_saved_plan(plan_evidence):
+def test_apply_uses_only_the_saved_plan(plan_evidence, installer_sessions):
     value = row("PLAN_READY")
     value["plan_artifact_key"] = "executions/plan/terraform.tfplan"
     value["plan_sha256"] = "a" * 64
     plan_evidence(value)
+    from navigan.modules.cluster_management.bootstrap_access import automatic_evidence
+    value["workflow"]["bootstrapAccess"] = automatic_evidence(
+        None, value, LOCAL_FUNCTION, value["plan_sha256"], value["provider_execution_id"],
+    )
     repo = repository("PLATFORM_ARCHITECT", value, "architect")
     provisioner = MagicMock()
     provisioner.start.return_value = ("build-id", "executions/apply")
@@ -1539,3 +1543,74 @@ def test_storage_completion_preserves_cluster_outputs_and_connector(monkeypatch,
     assert configuration.get("ebsCsi") == (settings if success else None)
     assert args[-2] == ("1.1.0" if success else "1.0.0")
     installer.assert_not_called()
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("CONNECTOR_ROLE_ACCESS_DENIED", "CONNECTOR_ROLE_ACCESS_DENIED"),
+    ("UNRECOGNIZED", "ApiError"),
+])
+def test_apply_callback_records_only_safe_bootstrap_failure_codes(monkeypatch, code, expected):
+    from io import BytesIO
+    from navigan.modules.cluster_management import status_handler
+
+    cluster = row("APPLYING")
+    cluster["workflow"] = {"currentExecution": {"mode": "apply"}}
+    cluster["execution_artifact_prefix"] = "executions/fixture"
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = cluster
+    monkeypatch.setattr(status_handler, "transaction", lambda: nullcontext(db))
+    s3 = MagicMock()
+    s3.get_object.return_value = {"Body": BytesIO(b'{"success":true,"mode":"apply"}')}
+    monkeypatch.setattr(status_handler, "s3", s3)
+    monkeypatch.setenv("TERRAFORM_ARTIFACT_BUCKET", "fixture-bucket")
+    repo = MagicMock()
+    repo.return_value.request_connector_install.side_effect = ApiError(409, code, "private-detail")
+    monkeypatch.setattr(status_handler, "Repository", repo)
+    monkeypatch.setattr(status_handler, "ConnectorInstaller", MagicMock())
+    result = status_handler.lambda_handler({
+        "detail": {"build-id": "fixture:build", "build-status": "SUCCEEDED"},
+    }, None)
+    assert result["status"] == "BOOTSTRAP_FAILED"
+    assert any(expected in call.args[1] for call in db.execute.call_args_list)
+    assert "private-detail" not in str(db.execute.call_args_list)
+
+
+@pytest.mark.parametrize("state,version,replay,customer,expected", [
+    ("BOOTSTRAPPING", 1, None, "CUS-test", 409),
+    ("BOOTSTRAP_FAILED", 2, None, "CUS-test", 409),
+    ("BOOTSTRAP_FAILED", 1, None, "CUS-test", 202),
+    ("BOOTSTRAPPING", 2, {"status": 202, "body": {"executionId": "existing"}}, "CUS-test", 202),
+    ("BOOTSTRAP_FAILED", 1, {"status": 202, "body": {}}, "OTHER", 403),
+])
+def test_manual_bootstrap_lock_and_replay(monkeypatch, state, version, replay, customer, expected):
+    repo, cache, evaluator = MagicMock(), MagicMock(), MagicMock()
+    repo.get.return_value = {**row(state), "version": version}
+    repo.request_connector_install.return_value = {"executionId": "new"}
+    cache.idempotency_get.return_value = replay
+    evaluator.evaluate.return_value = EffectiveAccess(
+        "actor", "Actor", 1, frozenset({"cluster.access.manage"}), (Scope("CUSTOMER", customer),)
+    )
+    monkeypatch.setattr(cluster_handler, "transaction", lambda: nullcontext(MagicMock()))
+    monkeypatch.setattr(cluster_handler, "Repository", lambda *_: repo)
+    monkeypatch.setattr(cluster_handler, "CustomerRepository", lambda *_: cache)
+    monkeypatch.setattr(cluster_handler, "AccessEvaluator", lambda _: evaluator)
+    monkeypatch.setattr(cluster_handler, "ConnectorInstaller", MagicMock())
+    event = {
+        "rawPath": "/api/v1/clusters/CLU-test/connector/install",
+        "headers": {"Content-Type": "application/json", "Idempotency-Key": "retry-1"},
+        "requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {
+            "sub": "actor", "roles": ["PLATFORM_ARCHITECT"], "customer_ids": ["CUS-test"],
+        }}}},
+        "body": json.dumps({"version": 1, "reason": "Retry after access was verified"}),
+    }
+    result = cluster_handler.lambda_handler(event, None)
+    assert result["statusCode"] == expected
+    repo.get.assert_called_once_with("CLU-test", lock=True)
+    if expected == 202 and replay is None:
+        repo.request_connector_install.assert_called_once()
+    else:
+        repo.request_connector_install.assert_not_called()
+    if expected == 403:
+        cache.idempotency_get.assert_not_called()
+    if expected == 202 and replay:
+        assert result["headers"]["Idempotency-Replayed"] == "true"

@@ -296,3 +296,29 @@ describe("Environment setup studio preserves workflow", () => {
     expect(environments.create).not.toHaveBeenCalled();
   });
 });
+
+it("shows both deployed callers for administrator review and clears stale account evidence", async () => {
+  vi.mocked(environments.discoverAws).mockResolvedValueOnce({
+    ...discovery,
+    connectorTrust: {
+      accountId: discovery.account.accountId,
+      customerId: customer.customerId,
+      automatic: "NOT_LISTED",
+      manual: "LISTED",
+      roles: {
+        automatic: "arn:aws:iam::111111111111:role/Auto",
+        manual: "arn:aws:iam::111111111111:role/Manual",
+      },
+    },
+  });
+  mount();
+  await connect();
+  const review = screen.getByLabelText("Installer trust review");
+  expect(review).toHaveTextContent("Not listed");
+  expect(review).toHaveTextContent("Listed in trust");
+  expect(review).not.toHaveTextContent("fixture-external-id");
+  fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
+    target: { value: "222222222222" },
+  });
+  expect(screen.queryByLabelText("Installer trust review")).toBeNull();
+});

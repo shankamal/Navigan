@@ -740,8 +740,27 @@ class Repository:
         correlation,
         installer,
         github_app=None,
+        *, function_arn, connector_id=None,
     ):
+        from .bootstrap_access import binding, check_session
+
         cluster = self.get(identifier, lock=True)
+        # Check before revoking credentials, invalidating inventory or writing Git.
+        snapshot = binding(self, cluster, function_arn)
+        if cluster["status"] != "BOOTSTRAPPING":
+            status = check_session(installer, cluster, poll=True)
+            if status != "VERIFIED":
+                raise ApiError(409, "BOOTSTRAP_STATUS_" + status,
+                               "Verify installer status access before restarting installation.")
+        try:
+            prepared = installer.session(cluster)
+            if not all(prepared.get(key) for key in ("AccessKeyId", "SecretAccessKey", "SessionToken")):
+                raise ValueError("Incomplete installer session")
+        except ApiError:
+            raise
+        except Exception:
+            raise ApiError(503, "BOOTSTRAP_ACCESS_UNVERIFIED",
+                           "Installer access could not be verified. Recheck access before retrying.") from None
         current = self.db.execute(
             "SELECT connector_id FROM cluster_management.cluster_connectors "
             "WHERE cluster_id=%s AND status IN ('ENROLLED','ACTIVE','STALE') FOR UPDATE",
@@ -754,7 +773,7 @@ class Repository:
                 "WHERE connector_id=%s",
                 [self.principal.user_id, current["connector_id"]],
             )
-        connector_id = "KCC-" + __import__("uuid").uuid4().hex
+        connector_id = connector_id or "KCC-" + __import__("uuid").uuid4().hex
         token_sha256 = hashlib.sha256(token.encode()).hexdigest()
         self.db.execute(
             "INSERT INTO cluster_management.cluster_connectors"
@@ -771,9 +790,6 @@ class Repository:
             "status='NOT_CONFIGURED',source_revision=0,connector_id=excluded.connector_id,"
             "observed_at=NULL,expires_at=NULL,failure_code=NULL,updated_at=now()",
             [identifier, connector_id],
-        )
-        _, snapshot = self.pinned_environment_snapshot(
-            cluster["environment_id"], cluster["environment_approved_version"]
         )
         system_repository = self.system_repository_access(identifier)
         app = github_app or GitHubApp()
@@ -812,6 +828,7 @@ class Repository:
                 "token": repository_credential["token"],
                 "tokenExpiresAt": repository_credential["expiresAt"],
             },
+            prepared=prepared,
         )
         self.db.execute(
             "UPDATE cluster_management.cluster_connectors "
@@ -826,9 +843,7 @@ class Repository:
         )
         now = datetime.now(timezone.utc)
         workflow = dict(cluster.get("workflow") or {})
-        platform_bootstrap = dict(workflow.get("platformBootstrap") or {})
         workflow["platformBootstrap"] = {
-            **platform_bootstrap,
             "status": "INSTALLING",
             "connectorId": connector_id,
             "executionId": execution["executionId"],

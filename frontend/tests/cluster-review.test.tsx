@@ -305,6 +305,12 @@ it("discloses replacement and sends the current hash only after review", () => {
     workflow: {
       ...failedSystem.workflow,
       nodeGroupRecovery: intent,
+      bootstrapAccess: {
+        automatic: "VERIFIED",
+        buildId: "project:plan",
+        planSha256: sha,
+        environmentVersion: 4,
+      },
       certification,
     },
   });
@@ -524,4 +530,98 @@ it("shows a node group plan warning even when validation found none", () => {
   expect(summary).toBeInTheDocument();
   expect(summary).not.toHaveTextContent("PRIVATE_VALUE");
   expect(page.queryByText("Execution failed")).toBeNull();
+});
+
+describe("Platform bootstrap feedback", () => {
+  it("explains a confirmed role denial before CodeBuild starts", () => {
+    const { page, view } = panel(
+      "BOOTSTRAP_FAILED",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        workflow: {
+          platformBootstrap: { failureCode: "CONNECTOR_ROLE_ACCESS_DENIED" },
+        },
+      },
+    );
+    expect(page.getByText(/AWS denied access/)).toBeTruthy();
+    expect(page.getByText(/The installer did not start/)).toBeTruthy();
+    expect(view.getByText(/verify cross-account access/)).toBeTruthy();
+    expect(
+      page.getByText("Installation failed").classList.contains("failed"),
+    ).toBe(true);
+    expect(page.queryByText(/installer execution ID above/)).toBeNull();
+    expect(
+      page.getByLabelText("Platform bootstrap summary").textContent,
+    ).not.toContain("Pending");
+    expect(page.getByText("Restart platform bootstrap")).toBeTruthy();
+  });
+
+  it("does not invent a cause or send users to a missing ID for legacy errors", () => {
+    const { page, view } = panel(
+      "BOOTSTRAP_FAILED",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        workflow: { platformBootstrap: { failureCode: "ClientError" } },
+      },
+    );
+    expect(page.getByText(/No installer execution was recorded/)).toBeTruthy();
+    expect(view.getByText(/check the bootstrap logs/)).toBeTruthy();
+    expect(
+      page.queryByText(
+        /ClientError|AWS denied access|installer execution ID above/,
+      ),
+    ).toBeNull();
+  });
+
+  it("retains the execution reference after an installer failure", () => {
+    const { page, view } = panel(
+      "BOOTSTRAP_FAILED",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        workflow: {
+          platformBootstrap: {
+            failureCode: "INSTALLER_BUILD_FAILED",
+            executionId: "installer:123",
+          },
+        },
+      },
+    );
+    expect(page.getByText("installer:123")).toBeTruthy();
+    expect(page.getByText(/review CodeBuild events/)).toBeTruthy();
+    expect(view.getByText(/review the installer execution/)).toBeTruthy();
+  });
+
+  it("does not offer another restart during installation", () => {
+    const { page } = panel("BOOTSTRAPPING", "ACTIVE");
+    expect(page.queryByText("Restart platform bootstrap")).toBeNull();
+    expect(page.getByText(/Live · awaiting connector/)).toBeTruthy();
+  });
+});
+
+it("rechecks manual access without launching an installation or presenting old evidence as live", async () => {
+  const check = vi.spyOn(clusters, "bootstrapAccess").mockResolvedValue({
+    clusterId: "CLU-test",
+    version: 1,
+    automaticAtPlan: "VERIFIED",
+    manual: "DENIED",
+    status: "UNVERIFIED",
+    checkedAt: "2026-12-26T05:10:00Z",
+  });
+  const start = vi.spyOn(clusters, "installConnector");
+  const { page } = panel("BOOTSTRAP_FAILED", "ACTIVE");
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(page.getByText("Recheck access"));
+  expect(await page.findByText(/Manual restart · Denied/)).toHaveTextContent(
+    "Status polling · Unverified",
+  );
+  expect(page.getByText(/Automatic at plan time · Verified/)).toBeTruthy();
+  expect(start).not.toHaveBeenCalled();
+  check.mockRestore();
+  start.mockRestore();
 });

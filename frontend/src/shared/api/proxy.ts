@@ -23,7 +23,10 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
     if (path.length === 3 && path[2] === "node-groups")
       return ["GET", "POST"].includes(method);
     if (path.length === 3 && path[2] === "audit-log") return method === "GET";
-    if (path.length === 3 && path[2] === "platform-components")
+    if (
+      path.length === 3 &&
+      ["platform-components", "bootstrap-access"].includes(path[2])
+    )
       return method === "GET";
     if (path.length === 3 && path[2] === "utility-upgrade-options")
       return method === "GET";

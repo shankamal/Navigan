@@ -141,3 +141,69 @@ All writes require `Content-Type: application/json`, `Authorization: Bearer ...`
 
 EKS `1.0.0` is the first packaged Terraform module. ECS, AKS, GKE, and OKE must be added as separately
 versioned modules and runners without changing this lifecycle contract.
+
+## AWS installer access for existing and new clusters
+
+The account administrator manages IAM. Navigan uses the existing Environment,
+Cluster and Status functions. There is no new permission to call a deployment
+callback, no additional function and no customer-specific account or cluster list.
+
+### Discovery and repair
+
+1. Fetch AWS inventory for each customer account. The optional
+   `connectorTrust` field identifies the automatic and manual execution role ARNs
+   supplied by the Cluster stack. Each principal is LISTED, NOT_LISTED or
+   UNVERIFIED. Exact listing checks do not evaluate Deny, condition or boundary
+   rules. A legacy role without a matching customer tag needs administrator review.
+2. Confirm the exact account, partition, stack and runtime bindings. Review the
+   [customer instructions](../infrastructure/bootstrap/aws-customer-v1.1.5/CUSTOMER-INSTRUCTIONS.md)
+   with the IAM owner. This maintenance release extends the distributed 1.1.4
+   module. It leaves the optional 1.2.0 installer/network module unchanged.
+   Use the original state for existing deployments. Custom and newer templates
+   must preserve their existing controls and merge the trust and restrictions
+   in place. Review every resource change, including the provisioning policy.
+   An administrator must explicitly authorize and apply each saved plan.
+3. Run **Recheck access** under cluster Operations. For an installation that
+   failed before launch, verify the affected account and confirm no build is
+   outstanding before using the existing restart action. Do not reapply cluster
+   infrastructure to retry installation. A failure without a recorded execution
+   ID does not by itself prove that the build never started.
+
+### Evidence and API
+
+`GET /api/v1/clusters/{clusterId}/bootstrap-access` requires an authenticated
+caller with `cluster.access.manage` and customer scope. The no-store response
+contains clusterId, version, checkedAt, automaticAtPlan, manual and status.
+The last three are VERIFIED, DENIED or UNVERIFIED. Manual and status use
+separate live STS sessions under ClusterFunction. AutomaticAtPlan is historical
+and can be unavailable for existing clusters. No Terraform run, repository
+change, credential rotation or installer launch occurs in this endpoint.
+
+StatusFunction records its own STS check after successful plan certification.
+Apply requires the same build ID, plan digest and approved environment revision,
+plus verified restart and polling sessions. Older pending plans lack the proof
+and require a fresh plan. Storage-only operations keep their existing controls.
+StatusFunction assumes the role again at automatic installation. Every installation
+checks access before enrollment or Git changes. Credentials are used only in memory.
+Session name restrictions limit the allowed session patterns. Customer controls
+must still limit resources and review effective permissions. STS success alone
+cannot certify the installer project, EKS access, network, node or workload health.
+
+### Rollout and rollback
+
+Before release run Terraform format, validation and reviewed plan comparisons
+against a new account and a prior state in an isolated customer-approved test.
+Check the SAM changes for the two nested stacks and the JWT route, and retain
+the previous API artifacts and frontend task definition. Release the API and
+route before the matching frontend. Verify both account types, denial of each
+caller independently, polling, automatic install and a single manual recovery.
+Check that no existing cluster, networking, storage, workload or connector changes
+during discovery or recheck. Keep IaC reviews, platform releases and customer
+IAM approvals separate. For rollback restore the previous frontend and API
+artifacts through the existing release process. Restore customer trust only
+through a separately reviewed IAM plan. Recheck affected clusters after rollback.
+
+Rebuild the versioned and default downloads with
+`python scripts/package-customer-bootstrap.py`. The package excludes state,
+local variable files and secrets. Check both archives against the source using
+`tests/test_customer_bootstrap_access.py`.

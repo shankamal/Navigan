@@ -235,6 +235,8 @@ Resources:
         RdsCaLayerArn: *id008
         ApiId: *id009
         AuthorizerId: *id010
+        NaviganStatusRoleArn: !GetAtt ClusterManagement.Outputs.StatusFunctionRoleArn
+        NaviganClusterRoleArn: !GetAtt ClusterManagement.Outputs.ClusterFunctionRoleArn
         BlueprintAdvisorModelId:
           Ref: BlueprintAdvisorModelId
   ClusterManagement:

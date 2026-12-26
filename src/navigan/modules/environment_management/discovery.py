@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from navigan.shared.errors import ApiError
+from .bootstrap_access import connector_inventory
 from .readiness import REQUIRED_CLUSTER_POLICIES, REQUIRED_NODE_POLICIES
 
 
@@ -422,6 +423,7 @@ def discover_aws(body, boto3_module=None):
             "roleArn": body["roleArn"],
             "regions": discovered_regions,
             "iamRoles": roles,
+            "connectorTrust": connector_inventory(iam, body["accountId"], body["customerId"]),
             "provisioningRoles": provisioning_roles,
             "provisioningSecrets": provisioning_secrets,
             "counts": counts,

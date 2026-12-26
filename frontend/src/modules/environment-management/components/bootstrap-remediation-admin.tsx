@@ -243,6 +243,7 @@ export function BootstrapRemediationDetails({
     const body = {
       region: item.region,
       customer_id: item.customerId,
+      customer_account_id: item.accountId,
       ...requestedResourceVariables(item.desiredResources),
     };
     const blob = new Blob([JSON.stringify(body, null, 2) + "\n"], {
@@ -319,11 +320,11 @@ export function BootstrapRemediationDetails({
             <div className="form-actions">
               <a
                 className="button button-secondary"
-                href="/downloads/navigan-aws-customer-bootstrap-v1.1.4.zip"
+                href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
                 download
               >
                 <Download size={16} aria-hidden="true" />
-                Download bootstrap v1.1.4
+                Download bootstrap v1.1.5
               </a>
               <Button
                 type="button"

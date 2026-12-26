@@ -2922,6 +2922,66 @@ export function ClusterAccessPage({
   );
 }
 
+function InstallerAccess({ id, version }: { id: string; version: number }) {
+  const check = useMutation({
+    mutationFn: () => clusters.bootstrapAccess(id),
+    retry: false,
+  });
+  const result = check.data;
+  const labels = {
+    VERIFIED: "Verified",
+    DENIED: "Denied",
+    UNVERIFIED: "Unverified",
+  };
+  return (
+    <section
+      className="panel panel-padding cluster-tab-panel cluster-tab-operations"
+      aria-label="Installer role access"
+    >
+      <h2>Installer role access</h2>
+      <p>
+        Check the restart and status roles without launching a build. Automatic
+        access is recorded during planning.
+      </p>
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={check.isPending}
+        onClick={() => check.mutate()}
+      >
+        {check.isPending ? "Checking access…" : "Recheck access"}
+      </Button>
+      <div aria-live="polite">
+        {check.isError && <ErrorNotice error={check.error} />}
+        {result &&
+          (result.clusterId !== id || result.version !== version ? (
+            <p>The cluster changed. Refresh and check again.</p>
+          ) : (
+            <>
+              <p>Automatic at plan time · {labels[result.automaticAtPlan]}</p>
+              <p>
+                Manual restart · {labels[result.manual]} · Status polling ·{" "}
+                {labels[result.status]}
+              </p>
+              <p>
+                Checked {new Date(result.checkedAt).toLocaleString()}. This
+                verifies role assumption only.
+              </p>
+              {(result.manual !== "VERIFIED" ||
+                result.status !== "VERIFIED") && (
+                <p>
+                  Review the AWS account in Environments with the customer
+                  administrator. Verify both installer principals and the
+                  provisioning External ID before retrying.
+                </p>
+              )}
+            </>
+          ))}
+      </div>
+    </section>
+  );
+}
+
 export function ClusterRequestPage({ id }: { id: string }) {
   const { identity } = useAuth();
   const router = useRouter();
@@ -3214,6 +3274,18 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const storageApplyFailed =
     storageStatus === "FAILED" && storageEnrollment.applyAttempted === true;
   const platformBootstrap = objectValue(workflow.platformBootstrap);
+  const bootstrapFailed = row.status === "BOOTSTRAP_FAILED";
+  const installerId = textValue(platformBootstrap.executionId, "").trim();
+  const roleDenied =
+    bootstrapFailed &&
+    !installerId &&
+    platformBootstrap.failureCode === "CONNECTOR_ROLE_ACCESS_DENIED";
+  const bootstrapNextStep = roleDenied
+    ? "Ask your cloud administrator to verify cross-account access before restarting platform bootstrap."
+    : installerId
+      ? "Ask the platform team to review the installer execution in the customer AWS account before retrying."
+      : "Ask the platform team to check the bootstrap logs before retrying.";
+  const missingBootstrapFact = bootstrapFailed ? "Not recorded" : "Pending";
   const connectorReported =
     platformComponents.data?.components.some(
       (component) =>
@@ -3605,6 +3677,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
       undefined,
       recovery,
     );
+  const accessProof = objectValue(workflow.bootstrapAccess);
+  const needsAccessPlan =
+    row.status === "PLAN_READY" &&
+    !storagePlanReady &&
+    (accessProof.automatic !== "VERIFIED" ||
+      accessProof.buildId !== row.providerExecutionId ||
+      accessProof.planSha256 !== row.planSha256 ||
+      accessProof.environmentVersion !== row.environmentApprovedVersion);
   const planIdentity = JSON.stringify([
     row.clusterId,
     row.version,
@@ -3647,7 +3727,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
           githubPending: githubAuthorizationRequired,
           canOperate,
           canDelete,
-          certificationPassed,
+          certificationPassed: certificationPassed && !needsAccessPlan,
         });
   const actionPanelTab =
     reviewNeedsGitHub ||
@@ -5523,6 +5603,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 </details>
               </section>
             )}
+          {hasPermission(identity, "cluster.access.manage") &&
+            !["DELETED", "DELETING"].includes(row.status) && (
+              <InstallerAccess
+                key={id + ":" + row.version}
+                id={id}
+                version={row.version}
+              />
+            )}
           {["ACTIVE", "BOOTSTRAPPING", "BOOTSTRAP_FAILED"].includes(
             row.status,
           ) && (
@@ -5531,56 +5619,87 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 <div>
                   <span className="eyebrow">PLATFORM BOOTSTRAP</span>
                   <h2>
-                    {row.status === "BOOTSTRAP_FAILED"
-                      ? "Platform service installation failed"
-                      : row.status === "ACTIVE"
-                        ? "Platform services"
-                        : "Installing platform services"}
+                    {roleDenied
+                      ? "AWS denied access to the customer provisioning role"
+                      : bootstrapFailed
+                        ? "Platform service installation failed"
+                        : row.status === "ACTIVE"
+                          ? "Platform services"
+                          : "Installing platform services"}
                   </h2>
                   <p className="muted">
-                    Navigan is installing the connector and waiting for the
-                    approved platform components to report healthy.
+                    {bootstrapFailed
+                      ? roleDenied
+                        ? "Cluster infrastructure is in place. The installer did not start."
+                        : installerId
+                          ? "Cluster infrastructure is in place. Platform installation did not finish."
+                          : "Cluster infrastructure is in place. No installer execution was recorded."
+                      : row.status === "ACTIVE"
+                        ? "Cluster infrastructure is in place. Review the reported platform health below."
+                        : "Navigan is installing the connector and checking platform health."}
                   </p>
                 </div>
                 <span
-                  className={`execution-state ${
-                    row.status === "BOOTSTRAP_FAILED" ? "complete" : "running"
-                  }`}
+                  className={`execution-state ${bootstrapFailed ? "failed" : row.status === "ACTIVE" ? "complete" : "running"}`}
                 >
                   <span aria-hidden="true" />
-                  {row.status === "BOOTSTRAP_FAILED"
+                  {bootstrapFailed
                     ? "Installation failed"
-                    : connectorReported
-                      ? "Live · verifying platform health"
-                      : "Live · awaiting connector"}
+                    : row.status === "ACTIVE"
+                      ? "Active"
+                      : connectorReported
+                        ? "Live · verifying platform health"
+                        : "Live · awaiting connector"}
                 </span>
               </header>
               <dl
                 className="operation-facts"
                 aria-label="Platform bootstrap summary"
               >
-                <div>
-                  <dt>Installer execution</dt>
-                  <dd>{textValue(platformBootstrap.executionId, "Pending")}</dd>
-                </div>
-                <div>
-                  <dt>Connector</dt>
-                  <dd>{textValue(platformBootstrap.connectorId, "Pending")}</dd>
-                </div>
-                <div>
-                  <dt>Started</dt>
-                  <dd>
-                    {typeof platformBootstrap.startedAt === "string"
-                      ? formatDate(platformBootstrap.startedAt)
-                      : "Pending"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Failure code</dt>
-                  <dd>
-                    {textValue(platformBootstrap.failureCode, "None reported")}
-                  </dd>
-                </div>
+                {bootstrapFailed && !installerId ? (
+                  <>
+                    <div>
+                      <dt>Installer</dt>
+                      <dd>
+                        {roleDenied ? "Not started" : "No execution recorded"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Cluster</dt>
+                      <dd>{textValue(row.clusterName, "Not recorded")}</dd>
+                    </div>
+                    {typeof platformBootstrap.failedAt === "string" && (
+                      <div>
+                        <dt>Failed at</dt>
+                        <dd>{formatDate(platformBootstrap.failedAt)}</dd>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <dt>Installer execution</dt>
+                      <dd>{installerId || missingBootstrapFact}</dd>
+                    </div>
+                    <div>
+                      <dt>Connector</dt>
+                      <dd>
+                        {textValue(
+                          platformBootstrap.connectorId,
+                          missingBootstrapFact,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Started</dt>
+                      <dd>
+                        {typeof platformBootstrap.startedAt === "string"
+                          ? formatDate(platformBootstrap.startedAt)
+                          : missingBootstrapFact}
+                      </dd>
+                    </div>
+                  </>
+                )}
               </dl>
               <div
                 className="execution-progress"
@@ -5592,7 +5711,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 </div>
                 <div
                   className={
-                    connectorReported
+                    connectorReported && !roleDenied
                       ? "complete"
                       : row.status === "BOOTSTRAP_FAILED"
                         ? ""
@@ -5600,46 +5719,69 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   }
                 >
                   <span aria-hidden="true" />
-                  <strong>Connector installation</strong>
+                  <strong>
+                    {roleDenied
+                      ? "Connector installation not started"
+                      : "Connector installation"}
+                  </strong>
                 </div>
-                <div className={connectorReported ? "running" : ""}>
+                <div
+                  className={
+                    bootstrapFailed
+                      ? ""
+                      : row.status === "ACTIVE" &&
+                          connectorReported &&
+                          pendingPlatformComponents.length === 0
+                        ? "complete"
+                        : connectorReported
+                          ? "running"
+                          : ""
+                  }
+                >
                   <span aria-hidden="true" />
-                  <strong>Platform health verified</strong>
+                  <strong>
+                    {bootstrapFailed
+                      ? "Platform health unverified"
+                      : "Platform health verified"}
+                  </strong>
                 </div>
               </div>
-              {connectorReported && pendingPlatformComponents.length > 0 && (
-                <div className="notice">
-                  <strong>Waiting for platform components:</strong>{" "}
-                  {pendingPlatformComponents
-                    .map(
-                      (component) =>
-                        `${component.componentCode} (${component.syncStatus || component.status}, ${component.healthStatus || component.status})`,
-                    )
-                    .join(", ")}
-                </div>
+              {!bootstrapFailed &&
+                connectorReported &&
+                pendingPlatformComponents.length > 0 && (
+                  <div className="notice">
+                    <strong>Waiting for platform components:</strong>{" "}
+                    {pendingPlatformComponents
+                      .map(
+                        (component) =>
+                          `${component.componentCode} (${component.syncStatus || component.status}, ${component.healthStatus || component.status})`,
+                      )
+                      .join(", ")}
+                  </div>
+                )}
+              {row.status !== "BOOTSTRAPPING" &&
+                hasPermission(identity, "cluster.access.manage") && (
+                  <div className="action-row">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={restartPlatformBootstrap}
+                    >
+                      {busy
+                        ? "Restarting bootstrap…"
+                        : row.status === "ACTIVE"
+                          ? "Refresh platform services"
+                          : "Restart platform bootstrap"}
+                    </Button>
+                  </div>
+                )}
+              {installerId && (
+                <p className="notice">
+                  Use the installer execution ID above to review CodeBuild
+                  events in the customer AWS account.
+                </p>
               )}
-              {hasPermission(identity, "cluster.access.manage") && (
-                <div className="action-row">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={restartPlatformBootstrap}
-                  >
-                    {busy
-                      ? "Restarting bootstrap…"
-                      : row.status === "ACTIVE"
-                        ? "Refresh platform services"
-                        : "Restart platform bootstrap"}
-                  </Button>
-                </div>
-              )}
-              <p className="notice">
-                The installer runs in the customer AWS account. Detailed
-                customer CodeBuild events are not exposed through Navigan yet;
-                use the installer execution ID above for provider-side
-                diagnostics.
-              </p>
             </section>
           )}
           {row.platform === "EKS" &&
@@ -6133,7 +6275,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         : row.status === "PLAN_RUNNING"
                           ? "Terraform checks are running"
                           : row.status === "PLAN_READY"
-                            ? certificationPassed
+                            ? certificationPassed && !needsAccessPlan
                               ? "Confirm and apply"
                               : "Generate a certified plan"
                             : row.status === "APPLYING"
@@ -6149,6 +6291,16 @@ export function ClusterRequestPage({ id }: { id: string }) {
                       : `Sign in to GitHub as an owner of ${organization}. Install the app if prompted. Navigan checks membership and creates or verifies the private repository. Planning waits for approval.`
                   : "Comments are saved in the request audit history."}
               </p>
+              {needsAccessPlan && certificationPassed && (
+                <p role="alert">
+                  Automatic installer access{" "}
+                  {accessProof.automatic === "DENIED"
+                    ? "was denied"
+                    : "is unverified"}
+                  . Review the AWS account trust in Environments and generate a
+                  fresh plan before applying.
+                </p>
+              )}
               {actions.includes("plan") && canPlanRecovery && (
                 <>
                   <label className="field">
@@ -6293,15 +6445,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
               </div>
               {actions.length === 0 && !githubAuthorizationRequired && (
                 <p className="notice">
-                  {[
-                    "PLAN_RUNNING",
-                    "APPLYING",
-                    "STOPPING",
-                    "STARTING",
-                    "DELETING",
-                  ].includes(row.status)
-                    ? "This page refreshes automatically as the execution progresses."
-                    : "No action is currently required from your role."}
+                  {bootstrapFailed
+                    ? bootstrapNextStep
+                    : [
+                          "PLAN_RUNNING",
+                          "APPLYING",
+                          "STOPPING",
+                          "STARTING",
+                          "DELETING",
+                        ].includes(row.status)
+                      ? "This page refreshes automatically as the execution progresses."
+                      : "No action is currently required from your role."}
                 </p>
               )}
             </section>

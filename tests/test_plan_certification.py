@@ -312,7 +312,7 @@ def test_application_scope_cannot_modify_existing_clusters(monkeypatch, drift):
 
 
 @pytest.mark.parametrize("legacy", [True, False])
-def test_trusted_callback_to_cluster_apply(monkeypatch, plan_evidence, legacy):
+def test_trusted_callback_to_cluster_apply(installer_sessions, monkeypatch, plan_evidence, legacy):
     from contextlib import nullcontext
     from io import BytesIO
     import json
@@ -425,7 +425,7 @@ def test_replacement_plan_is_creation_only(action):
 
 
 @pytest.mark.parametrize("outcome", ["pass", "wrong_version", "missing_confirmation", "bad_artifact"])
-def test_repin_requires_verified_initial_plan(monkeypatch, plan_evidence, outcome):
+def test_repin_requires_verified_initial_plan(installer_sessions, monkeypatch, plan_evidence, outcome):
     import json
     from contextlib import nullcontext
     from io import BytesIO

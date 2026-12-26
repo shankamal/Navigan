@@ -5,6 +5,7 @@ The frontend renders this contract; it must not infer authorization from roles.
 
 from dataclasses import dataclass
 from .certification import certified
+from .bootstrap_access import plan_access_verified
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,8 @@ def resolve_cluster_actions(cluster, access):
             storage = ((cluster.get("workflow") or {}).get("ebsCsiEnrollment") or {}).get("status")
             if not certified(cluster, storage=storage == "PLAN_READY"):
                 reason = "Regenerate the plan and review the current certification before apply."
+            elif storage != "PLAN_READY" and not plan_access_verified(cluster):
+                reason = "Verify automatic installation access and regenerate the plan before apply."
         identity_status = str(cluster.get("identity_status") or "NOT_CONFIGURED").upper()
         if code in {"DASHBOARD", "WEB_KUBECTL"} and identity_status != "READY":
             reason = (

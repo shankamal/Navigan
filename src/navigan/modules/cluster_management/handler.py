@@ -35,6 +35,7 @@ from .models import (
 from .repository import Repository, serialize
 from .service import Service, TRANSITIONS
 from .connector_installation import ConnectorInstaller
+from .bootstrap_access import review as review_bootstrap_access
 from .bootstrap_status import refresh_installer_status
 from .tool_access import resolve_tool_access
 from .upgrade_readiness import EksUpgradeDiscovery
@@ -368,6 +369,7 @@ def execute(event, principal, correlation, *, function_arn=None):
     )
     create_upgrade_plan = method == "POST" and upgrade_plans
     read_actions = {
+        "bootstrap-access",
         "execution-logs",
         "identity",
         "access",
@@ -468,7 +470,11 @@ def execute(event, principal, correlation, *, function_arn=None):
                 row = repo.get(identifier)
                 if action in {None, "", "platform-components", "tools"}:
                     row = refresh_installer_status(repo, row, correlation)
-                if action == "execution-logs":
+                if action == "bootstrap-access":
+                    access.require("cluster.access.manage")
+                    access.require_customer(row["customer_id"])
+                    value = review_bootstrap_access(repo, row, function_arn)
+                elif action == "execution-logs":
                     value = execution_logs(row)
                 elif action == "identity":
                     access.require("cluster.identity.view")
@@ -550,9 +556,8 @@ def execute(event, principal, correlation, *, function_arn=None):
             return response(202, value, correlation)
         if install_connector:
             access.require("cluster.access.manage")
-            row = repo.get(identifier)
-            if row["version"] != body["version"]:
-                raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
+            row = repo.get(identifier, lock=True)
+            access.require_customer(row["customer_id"])
             operation = method + " " + path
             fingerprint = hashlib.sha256(
                 json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
@@ -563,6 +568,15 @@ def execute(event, principal, correlation, *, function_arn=None):
                 result = response(replay["status"], replay["body"], correlation)
                 result["headers"]["Idempotency-Replayed"] = "true"
                 return result
+            if row["version"] != body["version"]:
+                raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
+            if row["status"] == "BOOTSTRAPPING":
+                raise ApiError(
+                    409, "BOOTSTRAP_IN_PROGRESS",
+                    "Platform installation is already running. Refresh the cluster to view progress.",
+                )
+            if row["status"] not in {"BOOTSTRAP_FAILED", "ACTIVE"}:
+                raise ApiError(409, "INVALID_STATUS_TRANSITION", "Refresh cluster status before installing.")
             token = secrets.token_urlsafe(32)
             value = repo.request_connector_install(
                 identifier,
@@ -570,9 +584,13 @@ def execute(event, principal, correlation, *, function_arn=None):
                 body["reason"],
                 correlation,
                 ConnectorInstaller(),
+                function_arn=function_arn,
             )
             customer_repo.idempotency_put(operation, key, fingerprint, {"status": 202, "body": value})
             return response(202, value, correlation)
+        if action == "apply":
+            access.require("cluster.apply")
+            access.require_customer(repo.get(identifier)["customer_id"])
         if body.get("recoveryInstanceType") or body.get("recoveryPlanSha256"):
             if action not in {"plan", "apply"}:
                 raise ApiError(422, "INVALID_RECOVERY_ACTION", "Use the recovery plan or apply action.")
@@ -692,7 +710,7 @@ def execute(event, principal, correlation, *, function_arn=None):
             value = (
                 service.create(body, function_arn=function_arn)
                 if not identifier
-                else service.change(identifier, action or "update", body)
+                else service.change(identifier, action or "update", body, function_arn=function_arn)
             )
             status = (
                 201

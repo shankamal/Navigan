@@ -364,7 +364,7 @@ def test_refresh_preserves_absent_optional_values(job):
     assert assess(job)[1]["status"] == "PASSED"
 
 
-def test_refresh_recovery_revalidates_on_apply(job, monkeypatch):
+def test_refresh_recovery_revalidates_on_apply(job, monkeypatch, installer_sessions):
     failed_create_refresh(job)
     value = certified_plan(job, monkeypatch)
     assert value["status"] == "PLAN_READY" and certification.certified(value)
@@ -593,7 +593,7 @@ def certified_plan(job, monkeypatch):
     "tamper", [None, "buildId", "planSha256", "recoveryEvidence", "recoveryIntent", "outputs"]
 )
 @pytest.mark.parametrize("with_prefix_refresh", [False, True])
-def test_keystone_offline_replay(job, monkeypatch, tamper, with_prefix_refresh):
+def test_keystone_offline_replay(job, monkeypatch, installer_sessions, tamper, with_prefix_refresh):
     if with_prefix_refresh:
         explicit_name_refresh(job, None, "")
     api = job["api"]
