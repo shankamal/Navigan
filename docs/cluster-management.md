@@ -76,6 +76,34 @@ describe calls, KMS-backed access to the recorded execution and authoritative st
 The earlier launch eligibility check needs `freetier:GetAccountPlanState` when a new group includes
 a non-eligible type. Recovery only accepts an eligible replacement.
 
+## Understanding cluster and node group failures
+
+In **Operations**, read the explanation and next step above the technical log.
+The message uses the current execution ID and completed events. If events are
+unavailable, check the request with the platform team before trying again.
+Warnings are separate from failures. These explanations never certify a plan,
+grant access or trigger a retry. If recovery cannot confirm the changes are
+limited to the failed group, keep the existing resources and investigate.
+
+### AWS account plan lookup
+
+When the EC2 catalog flags a requested type as ineligible for the Free Tier,
+the runner checks the account plan in us-east-1. If the role cannot make that
+call, the check stops. An active Free Tier account still needs eligible types.
+
+An authorized customer IAM administrator can review the optional
+[account plan read policy](../infrastructure/bootstrap/eks-account-plan-read-policy.json).
+The AWS response can include credit and expiration information. Grant this
+single read only to the customer's NaviganProvisioningRole in the verified
+account. Use a separate inline policy named NaviganAccountPlanRead. Compare
+any existing policy first and stop on a mismatch. Keep the trust relationship
+and existing policies unchanged. No bootstrap rerun is necessary.
+
+Verify the exact document and simulate the action in us-east-1. A simulation
+does not prove live access. An eligible replacement skips this lookup.
+To roll back, remove only the newly added policy after verifying its name
+and contents. This restores the previous behavior for restricted types.
+
 ## Customer prerequisite
 
 The customer administrator installs `terraform/bootstrap/aws-provisioning-role` once. Supply the Navigan

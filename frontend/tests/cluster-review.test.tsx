@@ -18,6 +18,7 @@ function panel(
   identity = architect,
   ownerVerified = connectionStatus === "ACTIVE",
   options: Record<string, unknown> = {},
+  seed?: (client: QueryClient, id: string) => void,
 ) {
   auth.useAuth.mockReturnValue({ identity });
   const client = new QueryClient({
@@ -68,6 +69,7 @@ function panel(
     },
   });
   client.setQueryData(["cluster-node-group-requests", id], { items: [] });
+  seed?.(client, id);
   const { container } = render(
     <QueryClientProvider client={client}>
       <ClusterRequestPage id={id} />
@@ -318,4 +320,208 @@ it("discloses replacement and sends the current hash only after review", () => {
   });
   action.mockRestore();
   confirm.mockRestore();
+});
+
+describe("creation feedback", () => {
+  const failedLog = (operation: string, message: string) => ({
+    status: "FAILED",
+    complete: true,
+    executionId: "project:failed",
+    operation,
+    events: [{ timestamp: 1, message }],
+  });
+  it.each([
+    [
+      "apply",
+      "AsgInstanceLaunchFailures: This instance type is not eligible for the Free Tier.",
+      /Free Tier plan doesn’t support/,
+      /Choose an eligible/,
+    ],
+    [
+      "plan",
+      "System node group recovery blocked. Resolve drift or incomplete planning first.",
+      /verify that recovery/,
+      /Keep the existing resources/,
+    ],
+  ] as const)(
+    "explains a failed cluster %s above the log",
+    (mode, reason, title, action) => {
+      const { page } = panel(
+        "FAILED",
+        "ACTIVE",
+        architect,
+        true,
+        {
+          ...failedSystem,
+          workflow: {
+            ...failedSystem.workflow,
+            lastExecution: { ...failedSystem.workflow.lastExecution, mode },
+          },
+        },
+        (client, id) => {
+          client.setQueryData(
+            ["cluster-execution-logs", id, "project:failed"],
+            failedLog(mode, reason + " diagnostic-only"),
+          );
+        },
+      );
+      const alert = page.getByText(title).closest('[role="alert"]');
+      expect(alert).toHaveTextContent(action);
+      expect(alert).not.toHaveTextContent("diagnostic-only");
+      const details = page.getByText(/diagnostic-only/).closest("details");
+      expect(details).toBeInTheDocument();
+      expect(details).not.toHaveAttribute("open");
+      if (mode === "plan")
+        expect(
+          page.queryByText(/Current certification evidence is missing/),
+        ).toBeNull();
+      expect(page.queryByText(/Apply certified plan/)).toBeNull();
+    },
+  );
+  it("explains failed capacity planning without marking the plan certified", () => {
+    const { page } = panel(
+      "ACTIVE",
+      "ACTIVE",
+      architect,
+      true,
+      { environmentId: "ENV-test" },
+      (client, id) => {
+        client.setQueryData(["cluster-node-group-requests", id], {
+          items: [
+            {
+              clusterId: id,
+              requestId: "r",
+              providerExecutionId: "project:failed",
+              status: "FAILED",
+              workflow: { lastExecution: { mode: "plan" } },
+              nodeGroup: {
+                name: "apps",
+                instanceTypes: ["t3.medium"],
+                minSize: 1,
+                maxSize: 2,
+                desiredSize: 1,
+                capacityType: "ON_DEMAND",
+                diskSizeGiB: 50,
+              },
+            },
+          ],
+        });
+        client.setQueryData(
+          ["cluster-node-group-execution-logs", id, "r", "project:failed"],
+          failedLog(
+            "plan",
+            "Cannot verify the AWS account plan. Check freetier:GetAccountPlanState.",
+          ),
+        );
+      },
+    );
+    expect(
+      page
+        .getByText(/couldn’t check the AWS account plan/)
+        .closest('[role="alert"]'),
+    ).toHaveTextContent(/provisioning role/);
+    const steps = within(page.getByLabelText("Node-group progress"));
+    expect(steps.getByText("Plan certified").parentElement).not.toHaveClass(
+      "complete",
+    );
+  });
+});
+
+it("shows a neutral explanation even if no build was started", () => {
+  const { page } = panel("FAILED", "ACTIVE", architect, true, {
+    workflow: { lastExecution: { mode: "plan", status: "FAILED" } },
+  });
+  expect(
+    page.getByText("Cluster planning failed.").closest('[role="alert"]'),
+  ).toHaveTextContent(/No plan is ready/);
+  expect(page.queryByText(/Apply certified plan/)).toBeNull();
+});
+it.each([0, 1])(
+  "explains an ignored setting with %i validation warnings",
+  (warningCount) => {
+    const { page } = panel(
+      "PLAN_READY",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        providerExecutionId: "project:warn",
+        workflow: {
+          validation: { valid: true, warningCount },
+          lastExecution: { mode: "plan", status: "SUCCEEDED" },
+        },
+      },
+      (client, id) =>
+        client.setQueryData(["cluster-execution-logs", id, "project:warn"], {
+          operation: "plan",
+          complete: true,
+          executionId: "project:warn",
+          status: "SUCCEEDED",
+          events: [
+            { timestamp: 1, message: "Warning: Value for undeclared variable" },
+          ],
+        }),
+    );
+    expect(
+      page.getByText(/Terraform ignored/).closest('[role="status"]'),
+    ).toBeInTheDocument();
+    expect(page.queryByText("Execution failed")).toBeNull();
+  },
+);
+
+it("shows a node group plan warning even when validation found none", () => {
+  const { page } = panel(
+    "ACTIVE",
+    "ACTIVE",
+    architect,
+    true,
+    { environmentId: "ENV-test" },
+    (client, id) => {
+      const executionId = "project:capacity-warning";
+      client.setQueryData(["cluster-node-group-requests", id], {
+        items: [
+          {
+            clusterId: id,
+            requestId: "capacity",
+            providerExecutionId: executionId,
+            status: "PLAN_READY",
+            workflow: {
+              lastExecution: { mode: "plan", status: "SUCCEEDED" },
+              validation: { valid: true, warningCount: 0 },
+            },
+            nodeGroup: {
+              name: "apps",
+              instanceTypes: ["t3.medium"],
+              minSize: 1,
+              maxSize: 2,
+              desiredSize: 1,
+              capacityType: "ON_DEMAND",
+              diskSizeGiB: 50,
+            },
+          },
+        ],
+      });
+      client.setQueryData(
+        ["cluster-node-group-execution-logs", id, "capacity", executionId],
+        {
+          operation: "plan",
+          executionId,
+          complete: true,
+          status: "SUCCEEDED",
+          events: [
+            {
+              timestamp: 1,
+              message: "Warning: Value for undeclared variable PRIVATE_VALUE",
+            },
+          ],
+        },
+      );
+    },
+  );
+  const summary = page
+    .getByText(/Terraform ignored/)
+    .closest('[role="status"]');
+  expect(summary).toBeInTheDocument();
+  expect(summary).not.toHaveTextContent("PRIVATE_VALUE");
+  expect(page.queryByText("Execution failed")).toBeNull();
 });

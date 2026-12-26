@@ -1109,3 +1109,20 @@
   margin: 0;
   padding: 6px 0;
 }
+
+.cluster-workspace .execution-state.failed {
+  color: #8e2525;
+}
+.cluster-workspace .execution-state.failed > span {
+  background: currentColor;
+}
+.cluster-workspace .operation-outcome-warning {
+  border: 1px solid #e4ce92;
+  background: #fffbef;
+  color: #754b07;
+}
+.cluster-workspace .cluster-assurance-grid.checking > div {
+  background: #f8fafc;
+  color: var(--muted);
+  border-color: var(--border);
+}

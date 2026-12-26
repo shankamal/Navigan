@@ -52,6 +52,7 @@ import {
   planChecks,
   certificationRemedy,
 } from "./plan-certification";
+import { executionGuidance, planWarning } from "./execution-guidance";
 import { clusters } from "./service";
 import { beginGitHubReturn } from "./github-authorization";
 import setupStyles from "./cluster-setup-studio.module.css";
@@ -3021,7 +3022,10 @@ export function ClusterRequestPage({ id }: { id: string }) {
     retry: false,
   });
   const nodeGroupProviderRunning =
-    nodeGroupLogs.data?.status === "IN_PROGRESS" ||
+    (nodeGroupLogs.data?.executionId ===
+      trackedNodeGroupRequest?.providerExecutionId &&
+      nodeGroupLogs.data?.status === "IN_PROGRESS" &&
+      trackedNodeGroupRequest?.status !== "FAILED") ||
     ["PLAN_RUNNING", "APPLYING"].includes(
       trackedNodeGroupRequest?.status || "",
     );
@@ -3030,9 +3034,30 @@ export function ClusterRequestPage({ id }: { id: string }) {
       ? "APPLYING"
       : "PLAN RUNNING"
     : trackedNodeGroupRequest?.status.replaceAll("_", " ");
-  const nodeGroupExecutionFailed =
-    trackedNodeGroupRequest?.status === "FAILED" &&
-    nodeGroupLogs.data?.complete !== false;
+  const nodeRun = objectValue(trackedNodeGroupRequest?.workflow?.lastExecution);
+  const nodeOperation =
+    (nodeGroupLogs.data?.executionId ===
+      trackedNodeGroupRequest?.providerExecutionId &&
+      nodeGroupLogs.data?.operation) ||
+    textValue(nodeRun.mode, "");
+  const nodeFailure =
+    trackedNodeGroupRequest?.status === "FAILED" && !nodeGroupProviderRunning
+      ? executionGuidance(
+          nodeGroupLogs.data,
+          trackedNodeGroupRequest.providerExecutionId,
+          nodeOperation,
+          true,
+        )
+      : null;
+  const nodeWarning =
+    trackedNodeGroupRequest?.status === "PLAN_READY"
+      ? planWarning(
+          nodeGroupLogs.data,
+          trackedNodeGroupRequest.providerExecutionId,
+          objectValue(trackedNodeGroupRequest.workflow?.validation)
+            .warningCount,
+        )
+      : null;
   const nodeGroupLastEvent =
     nodeGroupLogs.data?.events[nodeGroupLogs.data.events.length - 1];
   const canViewAudit = hasPermission(identity, "cluster.audit.view");
@@ -3391,7 +3416,8 @@ export function ClusterRequestPage({ id }: { id: string }) {
           ? "Needs attention"
           : "Pending";
   const executionOperation =
-    logs.data?.operation ||
+    (logs.data?.executionId === row.providerExecutionId &&
+      logs.data?.operation) ||
     textValue(objectValue(workflow.currentExecution).mode, "") ||
     textValue(objectValue(workflow.lastExecution).mode, "");
   const executionCopy: Record<
@@ -3470,15 +3496,26 @@ export function ClusterRequestPage({ id }: { id: string }) {
     Boolean(executionOperation) &&
     row.status === executionTargetStatus[executionOperation];
   const executionFailed =
-    logs.data?.complete &&
-    (Boolean(logs.data.errorCode) ||
-      textValue(objectValue(workflow.lastExecution).status, "") !==
-        "SUCCEEDED") &&
-    !executionReachedTarget;
+    row.status === "FAILED" ||
+    (showStorageExecution &&
+      executionOperation.startsWith("storage-") &&
+      storageStatus === "FAILED");
+  const failure = executionFailed
+    ? executionGuidance(
+        logs.data,
+        row.providerExecutionId,
+        executionOperation,
+        false,
+      )
+    : null;
+  const failedPlanning = Boolean(
+    failure && row.status === "FAILED" && executionOperation === "plan",
+  );
   const historicalExecution =
     Boolean(logs.data?.complete) &&
     Boolean(executionOperation) &&
-    !executionReachedTarget;
+    !executionReachedTarget &&
+    !executionFailed;
   const showExecutionPanel = shouldShowClusterExecutionPanel({
     hasExecutionId: Boolean(row.providerExecutionId),
     historicalExecution,
@@ -3488,6 +3525,10 @@ export function ClusterRequestPage({ id }: { id: string }) {
     ? `Previous ${executionPresentation.title.toLowerCase()}`
     : executionPresentation.title;
   const validation = objectValue(workflow.validation);
+  const clusterWarning =
+    row.status === "PLAN_READY"
+      ? planWarning(logs.data, row.providerExecutionId, validation.warningCount)
+      : null;
   const securityScan = objectValue(workflow.securityScan);
   const certification = objectValue(workflow.certification);
   const planSummary = objectValue(workflow.planSummary);
@@ -3553,15 +3594,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
     canPlanRecovery &&
     replacementOptions.includes(replacementType) &&
     Boolean(actionComments.trim());
-  const certificationPassed = planCertified(
-    certification,
-    row.planSha256,
-    row.clusterId,
-    row.providerExecutionId,
-    storagePlanReady,
-    undefined,
-    recovery,
-  );
+  const certificationPassed =
+    !failedPlanning &&
+    planCertified(
+      certification,
+      row.planSha256,
+      row.clusterId,
+      row.providerExecutionId,
+      storagePlanReady,
+      undefined,
+      recovery,
+    );
   const planIdentity = JSON.stringify([
     row.clusterId,
     row.version,
@@ -3570,7 +3613,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
   ]);
   const planConfirmed = certificationPassed && reviewedPlan === planIdentity;
   const checkResults = objectValue(certification.checks);
-  const planAvailable = row.status !== "PLAN_RUNNING";
+  const planAvailable = row.status !== "PLAN_RUNNING" && !failedPlanning;
   const historicalPlan =
     Boolean(row.planSha256) &&
     [
@@ -3928,6 +3971,16 @@ export function ClusterRequestPage({ id }: { id: string }) {
         }`}
       >
         <main className="cluster-review-main">
+          {failure &&
+            (row.status === "FAILED" || activeTab === "operations") && (
+              <div
+                className="operation-outcome operation-outcome-failed"
+                role="alert"
+              >
+                <strong>{failure.title}</strong>
+                <span>{failure.action}</span>
+              </div>
+            )}
           <section className="panel panel-padding cluster-review-hero cluster-tab-panel cluster-tab-overview">
             <div className="cluster-review-status">
               <span
@@ -5000,6 +5053,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
                             >
                               {request.status.replaceAll("_", " ")}
                             </span>
+                            {request.status === "FAILED" && (
+                              <span className="metadata">
+                                {trackedNodeGroupRequest?.requestId ===
+                                request.requestId
+                                  ? "See Operations for the reason and next step."
+                                  : "Ask the platform team to check this request before retrying."}
+                              </span>
+                            )}
                           </td>
                           <td>
                             {canRequestNodeGroup &&
@@ -5313,7 +5374,11 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   </div>
                   <span
                     className={`execution-state ${
-                      nodeGroupProviderRunning ? "running" : "complete"
+                      nodeFailure
+                        ? "failed"
+                        : nodeGroupProviderRunning
+                          ? "running"
+                          : "complete"
                     }`}
                   >
                     <span aria-hidden="true" />
@@ -5326,9 +5391,11 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   <div>
                     <dt>Operation</dt>
                     <dd>
-                      {nodeGroupLogs.data?.operation === "apply"
+                      {nodeOperation === "apply"
                         ? "Apply certified plan"
-                        : "Generate certified plan"}
+                        : nodeOperation === "plan"
+                          ? "Generate certified plan"
+                          : "Node group request"}
                     </dd>
                   </div>
                   <div>
@@ -5346,7 +5413,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                             minute: "2-digit",
                             second: "2-digit",
                           })
-                        : "Waiting for events"}
+                        : nodeGroupLogs.data?.complete
+                          ? "No events recorded"
+                          : "Waiting for events"}
                     </dd>
                   </div>
                 </dl>
@@ -5362,9 +5431,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     const completed =
                       index === 0 ||
                       (index === 1 &&
-                        !["SUBMITTED", "PLAN_RUNNING"].includes(
-                          trackedNodeGroupRequest.status,
-                        )) ||
+                        (nodeOperation === "apply" ||
+                          trackedNodeGroupRequest.status === "ACTIVE" ||
+                          (trackedNodeGroupRequest.status === "PLAN_READY" &&
+                            planCertified(
+                              trackedNodeGroupRequest.workflow.certification,
+                              trackedNodeGroupRequest.planSha256,
+                              trackedNodeGroupRequest.clusterId,
+                              trackedNodeGroupRequest.providerExecutionId,
+                              false,
+                              trackedNodeGroupRequest.nodeGroup.name,
+                            )))) ||
                       (index === 2 &&
                         ["ACTIVE", "SUCCEEDED"].includes(
                           trackedNodeGroupRequest.status,
@@ -5386,17 +5463,21 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     );
                   })}
                 </div>
-                {nodeGroupExecutionFailed && (
+                {nodeFailure && (
                   <div
                     className="operation-outcome operation-outcome-failed"
                     role="alert"
                   >
-                    <strong>Capacity was not fully applied</strong>
-                    <span>
-                      The certified plan started, but the provider execution did
-                      not finish successfully. Review the final diagnostic
-                      events before retrying.
-                    </span>
+                    <strong>{nodeFailure.title}</strong>
+                    <span>{nodeFailure.action}</span>
+                  </div>
+                )}
+                {nodeWarning && (
+                  <div
+                    className="operation-outcome operation-outcome-warning"
+                    role="status"
+                  >
+                    {nodeWarning}
                   </div>
                 )}
                 <details
@@ -5432,7 +5513,11 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     ))}
                     {nodeGroupLogs.data &&
                       !nodeGroupLogs.data.events.length && (
-                        <p>Waiting for the first execution event…</p>
+                        <p>
+                          {nodeGroupLogs.data.complete
+                            ? "No events are available for this request."
+                            : "Waiting for the first execution event…"}
+                        </p>
                       )}
                   </div>
                 </details>
@@ -5714,8 +5799,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
               </section>
             )}
           {(["PLAN_RUNNING", "PLAN_READY"].includes(row.status) ||
-            (row.status === "FAILED" &&
-              objectValue(workflow.lastExecution).mode === "plan") ||
+            failedPlanning ||
             (storageStatus === "FAILED" &&
               storageEnrollment.failedPhase === "storage-plan")) &&
             (!trackedNodeGroupRequest?.providerExecutionId ||
@@ -5745,7 +5829,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         : "Not certified"}
                   </span>
                 </div>
-                <div className="cluster-assurance-grid">
+
+                <div
+                  className={
+                    row.status === "PLAN_RUNNING"
+                      ? "cluster-assurance-grid checking"
+                      : "cluster-assurance-grid"
+                  }
+                >
                   <div
                     className={
                       planAvailable && validation.valid === true
@@ -5760,7 +5851,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         ? "Passed"
                         : row.status === "PLAN_RUNNING"
                           ? "Running"
-                          : "Not passed"}
+                          : !failedPlanning && validation.valid === false
+                            ? "Not passed"
+                            : "No result"}
                     </strong>
                   </div>
                   <div className={certificationPassed ? "assurance-pass" : ""}>
@@ -5836,18 +5929,18 @@ export function ClusterRequestPage({ id }: { id: string }) {
                           </div>
                         ))}
                     </dl>
-                    {!certificationPassed && (
+                    {!certificationPassed && !failedPlanning && (
                       <p role="alert">
                         {certificationRemedy(certification.reason)}
                       </p>
                     )}
-                    {Number(validation.warningCount) > 0 && (
-                      <p>
-                        Review the warnings in Plan progress. If Terraform
-                        ignored an undeclared variable, confirm the runner and
-                        module match the requested configuration before
-                        applying.
-                      </p>
+                    {clusterWarning && (
+                      <div
+                        className="operation-outcome operation-outcome-warning"
+                        role="status"
+                      >
+                        {clusterWarning}
+                      </div>
                     )}
                     {certificationPassed && row.status === "PLAN_READY" && (
                       <label className="plan-confirmation">
@@ -5888,12 +5981,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     </p>
                   </div>
                   <span
-                    className={`execution-state ${logs.data?.complete ? "complete" : "running"}`}
+                    className={`execution-state ${failure ? "failed" : logs.data?.complete ? "complete" : "running"}`}
                   >
                     <span aria-hidden="true" />
-                    {logs.data?.complete
-                      ? "Execution finished"
-                      : "Live · refreshing"}
+                    {failure
+                      ? "Execution failed"
+                      : logs.data?.complete
+                        ? "Execution finished"
+                        : "Live · refreshing"}
                   </span>
                 </header>
                 <div
@@ -5912,6 +6007,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         className={
                           index === 0 ||
                           (index === 1 &&
+                            !executionFailed &&
                             (!logs.data?.complete || executionReachedTarget)) ||
                           (index === 2 && executionReachedTarget)
                             ? "complete"
@@ -5925,35 +6021,37 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     );
                   })}
                 </div>
-                {executionFailed && (
-                  <div className="error-notice" role="alert">
-                    <strong>{executionPresentation.title} failed.</strong>
-                    <span>
-                      {logs.data?.errorCode
-                        ? ` AWS reported ${logs.data.errorCode}. Review the latest execution events below.`
-                        : " Review the latest execution events below for the failure reason."}
-                    </span>
+
+                <details
+                  className="execution-diagnostics"
+                  key={row.providerExecutionId}
+                  open={!failure}
+                >
+                  <summary>Technical execution log</summary>
+                  <div className="execution-log" role="log" aria-live="polite">
+                    {logs.isPending && <p>Connecting to the execution log…</p>}
+                    {logs.error && <p>Live log is temporarily unavailable.</p>}
+                    {logs.data?.events.map((event, index) => (
+                      <p key={`${event.timestamp}-${index}`}>
+                        <time>
+                          {new Date(event.timestamp).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          })}
+                        </time>
+                        <span>{event.message}</span>
+                      </p>
+                    ))}
+                    {logs.data && !logs.data.events.length && (
+                      <p>
+                        {logs.data.complete
+                          ? "No events were recorded."
+                          : "Waiting for the first execution event…"}
+                      </p>
+                    )}
                   </div>
-                )}
-                <div className="execution-log" role="log" aria-live="polite">
-                  {logs.isPending && <p>Connecting to the execution log…</p>}
-                  {logs.error && <p>Live log is temporarily unavailable.</p>}
-                  {logs.data?.events.map((event, index) => (
-                    <p key={`${event.timestamp}-${index}`}>
-                      <time>
-                        {new Date(event.timestamp).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })}
-                      </time>
-                      <span>{event.message}</span>
-                    </p>
-                  ))}
-                  {logs.data && !logs.data.events.length && (
-                    <p>Waiting for the first execution event…</p>
-                  )}
-                </div>
+                </details>
               </section>
             )}
 
