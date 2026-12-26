@@ -75,9 +75,27 @@ describe("cluster creation notices", () => {
     const log = {
       ...sample("Warning: Value for undeclared variable PRIVATE_VALUE"),
       status: "SUCCEEDED",
+      operation: "plan",
     };
-    expect(planWarning(log, "current")).toContain("ignored");
-    expect(planWarning(log, "current")).not.toContain("PRIVATE_VALUE");
-    expect(planWarning(log, "other")).not.toContain("ignored");
+    expect(planWarning(log, "current", 0)).toContain("ignored");
+    expect(planWarning(log, "current", 0)).not.toContain("PRIVATE_VALUE");
+    expect(planWarning(log, "other", 1)).not.toContain("ignored");
+  });
+
+  it("keeps warnings specific to the completed plan and never quotes provider text", () => {
+    const log = {
+      ...sample("│ Warning: PRIVATE_VALUE"),
+      operation: "plan",
+      status: "SUCCEEDED",
+    };
+    expect(planWarning(log, "current", 0)).toContain("plan has warnings");
+    expect(planWarning(log, "current", 0)).not.toContain("PRIVATE_VALUE");
+    expect(planWarning(log, "other", 0)).toBeNull();
+    expect(planWarning({ ...log, complete: false }, "current", 0)).toBeNull();
+    expect(
+      planWarning({ ...log, operation: "apply" }, "current", 0),
+    ).toBeNull();
+    expect(planWarning({ ...log, events: [] }, "current", 0)).toBeNull();
+    expect(planWarning(undefined, "current", 1)).toContain("plan has warnings");
   });
 });

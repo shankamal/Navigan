@@ -3050,10 +3050,14 @@ export function ClusterRequestPage({ id }: { id: string }) {
         )
       : null;
   const nodeWarning =
-    trackedNodeGroupRequest?.status === "PLAN_READY" &&
-    Number(
-      objectValue(trackedNodeGroupRequest.workflow?.validation).warningCount,
-    ) > 0;
+    trackedNodeGroupRequest?.status === "PLAN_READY"
+      ? planWarning(
+          nodeGroupLogs.data,
+          trackedNodeGroupRequest.providerExecutionId,
+          objectValue(trackedNodeGroupRequest.workflow?.validation)
+            .warningCount,
+        )
+      : null;
   const nodeGroupLastEvent =
     nodeGroupLogs.data?.events[nodeGroupLogs.data.events.length - 1];
   const canViewAudit = hasPermission(identity, "cluster.audit.view");
@@ -3521,6 +3525,10 @@ export function ClusterRequestPage({ id }: { id: string }) {
     ? `Previous ${executionPresentation.title.toLowerCase()}`
     : executionPresentation.title;
   const validation = objectValue(workflow.validation);
+  const clusterWarning =
+    row.status === "PLAN_READY"
+      ? planWarning(logs.data, row.providerExecutionId, validation.warningCount)
+      : null;
   const securityScan = objectValue(workflow.securityScan);
   const certification = objectValue(workflow.certification);
   const planSummary = objectValue(workflow.planSummary);
@@ -5469,10 +5477,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     className="operation-outcome operation-outcome-warning"
                     role="status"
                   >
-                    {planWarning(
-                      nodeGroupLogs.data,
-                      trackedNodeGroupRequest.providerExecutionId,
-                    )}
+                    {nodeWarning}
                   </div>
                 )}
                 <details
@@ -5929,12 +5934,12 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         {certificationRemedy(certification.reason)}
                       </p>
                     )}
-                    {Number(validation.warningCount) > 0 && !failedPlanning && (
+                    {clusterWarning && (
                       <div
                         className="operation-outcome operation-outcome-warning"
                         role="status"
                       >
-                        {planWarning(logs.data, row.providerExecutionId)}
+                        {clusterWarning}
                       </div>
                     )}
                     {certificationPassed && row.status === "PLAN_READY" && (

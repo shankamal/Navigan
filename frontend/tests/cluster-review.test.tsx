@@ -436,32 +436,92 @@ it("shows a neutral explanation even if no build was started", () => {
   ).toHaveTextContent(/No plan is ready/);
   expect(page.queryByText(/Apply certified plan/)).toBeNull();
 });
-it("distinguishes an ignored setting from failed execution", () => {
+it.each([0, 1])(
+  "explains an ignored setting with %i validation warnings",
+  (warningCount) => {
+    const { page } = panel(
+      "PLAN_READY",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        providerExecutionId: "project:warn",
+        workflow: {
+          validation: { valid: true, warningCount },
+          lastExecution: { mode: "plan", status: "SUCCEEDED" },
+        },
+      },
+      (client, id) =>
+        client.setQueryData(["cluster-execution-logs", id, "project:warn"], {
+          operation: "plan",
+          complete: true,
+          executionId: "project:warn",
+          status: "SUCCEEDED",
+          events: [
+            { timestamp: 1, message: "Warning: Value for undeclared variable" },
+          ],
+        }),
+    );
+    expect(
+      page.getByText(/Terraform ignored/).closest('[role="status"]'),
+    ).toBeInTheDocument();
+    expect(page.queryByText("Execution failed")).toBeNull();
+  },
+);
+
+it("shows a node group plan warning even when validation found none", () => {
   const { page } = panel(
-    "PLAN_READY",
+    "ACTIVE",
     "ACTIVE",
     architect,
     true,
-    {
-      providerExecutionId: "project:warn",
-      workflow: {
-        validation: { valid: true, warningCount: 1 },
-        lastExecution: { mode: "plan", status: "SUCCEEDED" },
-      },
-    },
-    (client, id) =>
-      client.setQueryData(["cluster-execution-logs", id, "project:warn"], {
-        operation: "plan",
-        complete: true,
-        executionId: "project:warn",
-        status: "SUCCEEDED",
-        events: [
-          { timestamp: 1, message: "Warning: Value for undeclared variable" },
+    { environmentId: "ENV-test" },
+    (client, id) => {
+      const executionId = "project:capacity-warning";
+      client.setQueryData(["cluster-node-group-requests", id], {
+        items: [
+          {
+            clusterId: id,
+            requestId: "capacity",
+            providerExecutionId: executionId,
+            status: "PLAN_READY",
+            workflow: {
+              lastExecution: { mode: "plan", status: "SUCCEEDED" },
+              validation: { valid: true, warningCount: 0 },
+            },
+            nodeGroup: {
+              name: "apps",
+              instanceTypes: ["t3.medium"],
+              minSize: 1,
+              maxSize: 2,
+              desiredSize: 1,
+              capacityType: "ON_DEMAND",
+              diskSizeGiB: 50,
+            },
+          },
         ],
-      }),
+      });
+      client.setQueryData(
+        ["cluster-node-group-execution-logs", id, "capacity", executionId],
+        {
+          operation: "plan",
+          executionId,
+          complete: true,
+          status: "SUCCEEDED",
+          events: [
+            {
+              timestamp: 1,
+              message: "Warning: Value for undeclared variable PRIVATE_VALUE",
+            },
+          ],
+        },
+      );
+    },
   );
-  expect(
-    page.getByText(/Terraform ignored/).closest('[role="status"]'),
-  ).toBeInTheDocument();
+  const summary = page
+    .getByText(/Terraform ignored/)
+    .closest('[role="status"]');
+  expect(summary).toBeInTheDocument();
+  expect(summary).not.toHaveTextContent("PRIVATE_VALUE");
   expect(page.queryByText("Execution failed")).toBeNull();
 });

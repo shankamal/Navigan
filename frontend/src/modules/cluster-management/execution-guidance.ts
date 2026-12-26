@@ -2,6 +2,7 @@
 // summary, or use these hints to authorize recovery, retry or apply.
 type Log = {
   executionId?: string;
+  operation?: string | null;
   status: string;
   complete: boolean;
   errorCode?: string | null;
@@ -152,17 +153,25 @@ export function executionGuidance(
 export function planWarning(
   log: Log | undefined,
   expectedId: string | null | undefined,
-) {
-  if (
+  validationWarnings: unknown,
+): string | null {
+  const messages =
     expectedId &&
     log?.executionId === expectedId &&
     log.complete &&
-    log.events.some(({ message }) =>
-      /value for undeclared variable|values for undeclared variables/i.test(
-        message,
-      ),
+    (log.operation === "plan" || log.operation === "storage-plan")
+      ? log.events.map(({ message }) => message)
+      : [];
+  if (
+    messages.some((message) =>
+      /values? for undeclared variables?\b/i.test(message),
     )
   )
     return "Terraform ignored one or more settings. Ask the platform team to check the module inputs before applying.";
-  return "The plan has warnings. Review the planning events with your platform team before applying.";
+  if (
+    Number(validationWarnings) > 0 ||
+    messages.some((message) => /^\s*(?:│\s*)?Warning:\s*\S/im.test(message))
+  )
+    return "The plan has warnings. Review the planning events with your platform team before applying.";
+  return null;
 }
