@@ -3,7 +3,7 @@ data "aws_iam_policy_document" "trust" {
     sid     = "NaviganTenantBoundProvisioningAndValidation"
     actions = ["sts:AssumeRole"]
     principals {
-      type        = "AWS"
+      type = "AWS"
       identifiers = compact([
         var.navigan_execution_role_arn,
         var.navigan_validation_role_arn,
@@ -56,7 +56,7 @@ data "aws_iam_policy_document" "discovery_trust" {
 }
 
 resource "aws_iam_role" "discovery" {
-  count                = var.navigan_discovery_principal_arn == null ? 0 : 1
+  count = var.navigan_discovery_principal_arn == null ? 0 : 1
   lifecycle {
     precondition {
       condition = (
@@ -268,7 +268,8 @@ resource "aws_iam_role" "navigan" {
           can(regex("^arn:${data.aws_partition.current.partition}:iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+$", arn)) &&
           try(split(":", arn)[4] == split(":", var.navigan_execution_role_arn)[4], false)
         ]) &&
-        can(regex("^[A-Za-z0-9_+=,.@:/-]{2,1224}$", var.external_id))
+        try(length(var.external_id) >= 2 && length(var.external_id) <= 1224, false) &&
+        can(regex("^[A-Za-z0-9_+=,.@:/-]+$", var.external_id))
       )
       error_message = "Confirm the customer account, provisioning External ID and four distinct roles in the same Navigan deployment."
     }
