@@ -38,6 +38,9 @@ def test_package_exact_source_without_local_state():
     assert 'variable = "sts:RoleSessionName"' in policy
     assert "var.discovery_external_id != var.external_id" in policy
     assert "length(distinct(local.provisioning_callers)) == 4" in policy
+    # RE2 rejects counted repetitions above 1000. Keep the STS limit separate.
+    assert "try(length(var.external_id) >= 2 && length(var.external_id) <= 1224, false) &&" in policy
+    assert 'can(regex("^[A-Za-z0-9_+=,.@:/-]+$", var.external_id))' in policy
     assert "var.customer_account_id == data.aws_caller_identity.current.account_id" in policy
     assert "RestrictConnectorSessions" in policy and "RestrictStatusSessions" in policy
     assert "aws_security_group" not in policy and "aws_eks_cluster" not in policy
