@@ -198,3 +198,27 @@ def test_cluster_detail_response_exposes_verified_installer_failure(monkeypatch)
     assert value["status"] == "BOOTSTRAP_FAILED"
     assert value["workflow"]["platformBootstrap"]["failureCode"] == "INSTALLER_BUILD_FAILED"
     assert value["workflow"]["platformBootstrap"]["executionId"] == EXECUTION
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("BOOTSTRAP_SECRET_ACCESS_FAILED", "BOOTSTRAP_SECRET_ACCESS_FAILED"),
+    ("private unexpected detail", "INSTALLER_BUILD_FAILED"),
+])
+def test_registered_ecs_attempt_reports_only_safe_stage_code(code, expected):
+    repo, cluster, installer = setup()
+    execution = "arn:aws:ecs:ap-south-1:123456789012:task/NaviganBootstrap/" + "1"*32
+    cluster["workflow"]["platformBootstrap"]["executionId"] = execution
+    repo.get.return_value = deepcopy(cluster)
+    repo.db.execute.return_value.fetchone.return_value["installation_execution_id"] = execution
+    installer.inspect_status.return_value = {"executionId": execution, "status": "FAILED", "failureCode": code}
+    updated = refresh_installer_status(repo, cluster, "request-id", installer)
+    assert updated["workflow"]["platformBootstrap"]["failureCode"] == expected
+
+
+def test_unverified_launch_does_not_poll_or_restart_an_unknown_task():
+    repo, cluster, installer = setup()
+    cluster["workflow"]["platformBootstrap"].update(status="START_UNVERIFIED", executionId=None)
+    assert refresh_installer_status(repo, cluster, "request-id", installer) is cluster
+    installer.inspect_status.assert_not_called()
+    installer.start.assert_not_called()
+    repo.save.assert_not_called()

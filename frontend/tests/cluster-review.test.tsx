@@ -597,6 +597,43 @@ describe("Platform bootstrap feedback", () => {
     expect(view.getByText(/review the installer execution/)).toBeTruthy();
   });
 
+  it("retains an unverified launch without offering another restart", () => {
+    const { page } = panel("BOOTSTRAPPING", "ACTIVE", architect, true, {
+      workflow: {
+        platformBootstrap: {
+          status: "START_UNVERIFIED",
+          connectorId: "KCC-current",
+          executionId: null,
+        },
+      },
+    });
+    expect(page.getByText("Installer launch not yet verified")).toBeTruthy();
+    expect(page.getByText(/Do not restart this attempt/)).toBeTruthy();
+    expect(page.queryByText("Restart platform bootstrap")).toBeNull();
+  });
+
+  it("explains a failed secret access stage and uses ECS log guidance", () => {
+    const { page, view } = panel(
+      "BOOTSTRAP_FAILED",
+      "ACTIVE",
+      architect,
+      true,
+      {
+        workflow: {
+          platformBootstrap: {
+            failureCode: "BOOTSTRAP_SECRET_ACCESS_FAILED",
+            executionId:
+              "arn:aws:ecs:ap-south-1:123456789012:task/NaviganBootstrap/test",
+          },
+        },
+      },
+    );
+    expect(page.getByText(/review ECS task logs/)).toBeTruthy();
+    expect(
+      view.getByText(/Secrets Manager endpoint connectivity/),
+    ).toBeTruthy();
+  });
+
   it("does not offer another restart during installation", () => {
     const { page } = panel("BOOTSTRAPPING", "ACTIVE");
     expect(page.queryByText("Restart platform bootstrap")).toBeNull();

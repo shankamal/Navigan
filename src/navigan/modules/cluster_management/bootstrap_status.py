@@ -10,6 +10,7 @@ import json
 import logging
 
 from .connector_installation import ConnectorInstaller
+from .fargate_executor import STAGE_FAILURES
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,10 @@ def refresh_installer_status(repo, cluster, correlation, installer=None):
     now = datetime.now(timezone.utc)
     failed = build_status in FAILURES
     failure_code = FAILURES.get(build_status)
+    safe_fargate_codes = {*STAGE_FAILURES.values(), "BOOTSTRAP_EXECUTOR_IMAGE_PULL_FAILED",
+                          "BOOTSTRAP_EXECUTOR_INITIALIZATION_FAILED", "BOOTSTRAP_EXECUTOR_START_FAILED"}
+    if failed and ":ecs:" in bootstrap["executionId"] and result.get("failureCode") in safe_fargate_codes:
+        failure_code = result["failureCode"]
     workflow = dict(current.get("workflow") or {})
     workflow["platformBootstrap"] = {
         **current_bootstrap,

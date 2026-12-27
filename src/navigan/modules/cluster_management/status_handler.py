@@ -416,11 +416,14 @@ def lambda_handler(event, context):
                     connector_id=attempted_connector,
                     function_arn=getattr(context, "invoked_function_arn", None),
                 )
+                start_unverified = installation.get("failureCode") == "BOOTSTRAP_EXECUTOR_START_UNVERIFIED"
                 workflow["platformBootstrap"] = {
-                    "status": "RUNNING",
+                    "status": "START_UNVERIFIED" if start_unverified else "RUNNING",
                     "connectorId": installation["connectorId"],
                     "executionId": installation["executionId"],
-                    "startedAt": now.isoformat(),
+                    "startedAt": installation.get("startedAt", now.isoformat()),
+                    "systemRepositoryCommit": installation.get("systemRepositoryCommit"),
+                    "failureCode": installation.get("failureCode") if start_unverified else None,
                 }
                 db.execute(
                     "UPDATE cluster_management.clusters "
@@ -434,6 +437,16 @@ def lambda_handler(event, context):
                     if isinstance(error, ApiError) and error.code in {
                         "CONNECTOR_ROLE_ACCESS_DENIED",
                         "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED",
+                        "CONNECTOR_INSTALLER_NETWORK_NOT_CONFIGURED",
+                        "CONNECTOR_INSTALLER_SECURITY_GROUP_INVALID",
+                        "CONNECTOR_INSTALLER_NOT_CONFIGURED",
+                        "BOOTSTRAP_EXECUTOR_ACCESS_DENIED",
+                        "BOOTSTRAP_EXECUTOR_INVALID",
+                        "BOOTSTRAP_EXECUTOR_START_DENIED",
+                        "BOOTSTRAP_EXECUTOR_START_FAILED",
+                        "BOOTSTRAP_CLUSTER_ACCESS_DENIED",
+                        "BOOTSTRAP_SECRET_CREATE_DENIED",
+                        "BOOTSTRAP_SECRET_CLEANUP_FAILED",
                     }
                     else type(error).__name__
                 )

@@ -474,3 +474,17 @@ def test_cluster_scoped_connector_gitops_upgrade_rejects_stale_version():
             "CLU-target",
             {"version": 5, "imageDigest": "sha256:" + "b" * 64, "reason": "Migration discovery"},
         )
+
+
+def test_stale_connector_cannot_complete_a_new_bootstrap_attempt():
+    db = MagicMock()
+    db.execute.return_value.fetchone.side_effect = [
+        {"status": "READY", "connector_id": "KCC-old"},
+        {"namespace_count": 2},
+        {"status": "BOOTSTRAPPING", "workflow": {"platformBootstrap": {"connectorId": "KCC-new"}}},
+    ]
+    connector_handler.complete_platform_bootstrap(
+        db, {"connector_id": "KCC-old", "cluster_id": "CLU-test"},
+        datetime.now(timezone.utc), "correlation",
+    )
+    assert not any("SET status='ACTIVE'" in call.args[0] for call in db.execute.call_args_list)

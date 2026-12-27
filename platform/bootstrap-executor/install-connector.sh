@@ -20,6 +20,31 @@ printf '%s' "$API_BASE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9/_-]+
 test -z "$TOOLS_BASE_URL" || printf '%s' "$TOOLS_BASE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9/_-]+)?$'
 printf '%s' "$SYSTEM_REPO_URL" | grep -Eq '^https://github.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
 printf '%s' "$SYSTEM_REPO_REVISION" | grep -Eq '^[A-Za-z0-9._/-]{1,200}$'
+# Bind cleanup to the exact attempt; never operate on an arbitrary secret.
+printf '%s' "$SECRET_ARN" | grep -Eq "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:navigan/connectors/${CLUSTER_ID}/${CONNECTOR_ID}-[A-Za-z0-9]{6}$"
+BOOTSTRAP_STAGE=41
+BOOTSTRAP_SECRET_REMOVED=0
+finish_bootstrap() {
+  rc=$?
+  trap - EXIT
+  if [ "$BOOTSTRAP_SECRET_REMOVED" -ne 1 ]; then
+    if AWS_MAX_ATTEMPTS=1 aws --cli-connect-timeout 3 --cli-read-timeout 5 secretsmanager delete-secret --secret-id "$SECRET_ARN" --force-delete-without-recovery >/dev/null 2>&1; then
+      echo "BOOTSTRAP_TEMPORARY_SECRET_CLEANED"
+    else
+      echo "BOOTSTRAP_TEMPORARY_SECRET_CLEANUP_UNVERIFIED"
+      if [ "$rc" -eq 0 ]; then
+        rc=1
+        BOOTSTRAP_STAGE=48
+      fi
+    fi
+  fi
+  rm -f /tmp/bootstrap-credentials /tmp/connector-token /tmp/github-token /tmp/navigan-kubeconfig
+  if [ "$rc" -ne 0 ]; then
+    echo "BOOTSTRAP_FAILED_STAGE $BOOTSTRAP_STAGE"
+    exit "$BOOTSTRAP_STAGE"
+  fi
+}
+trap finish_bootstrap EXIT
 HELM_VERSION=3.22.0
 HELM_ARCHIVE="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
 curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output "/tmp/${HELM_ARCHIVE}" "https://get.helm.sh/${HELM_ARCHIVE}"
@@ -28,12 +53,16 @@ cd /tmp && sha256sum --check "${HELM_ARCHIVE}.sha256sum" && cd -
 tar -xzf "/tmp/${HELM_ARCHIVE}" -C /tmp
 install -m 0755 /tmp/linux-amd64/helm /tmp/helm
 /tmp/helm version --short
+BOOTSTRAP_STAGE=42
 KUBERNETES_VERSION="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query 'cluster.version' --output text)"
+BOOTSTRAP_STAGE=41
 curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl"
 curl --fail --silent --show-error --location --http1.1 --retry 5 --retry-all-errors --retry-delay 2 --output /tmp/kubectl.sha256 "https://dl.k8s.io/release/v${KUBERNETES_VERSION}.0/bin/linux/amd64/kubectl.sha256"
 echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum --check
 chmod 0700 /tmp/kubectl
+BOOTSTRAP_STAGE=42
 aws eks update-kubeconfig --name "$CLUSTER_NAME" --kubeconfig /tmp/navigan-kubeconfig
+BOOTSTRAP_STAGE=43
 READY_SYSTEM_NODES=$(
   /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig get nodes \
     -l navigan.io/platform-services=true -o json |
@@ -45,6 +74,7 @@ if [ "$READY_SYSTEM_NODES" -lt 2 ]; then
   exit 1
 fi
 
+BOOTSTRAP_STAGE=44
 echo "CHECK_BOOTSTRAP_SECRET_AND_CHART_ACCESS"
 install -m 0600 /dev/null /tmp/bootstrap-credentials
 aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text > /tmp/bootstrap-credentials
@@ -53,9 +83,11 @@ jq -erj '.connectorToken | select(type=="string" and length>0)' /tmp/bootstrap-c
 install -m 0600 /dev/null /tmp/github-token
 jq -erj '.githubToken | select(type=="string" and length>0)' /tmp/bootstrap-credentials > /tmp/github-token
 test -s /tmp/github-token
+BOOTSTRAP_STAGE=45
 /tmp/helm repo add argo https://argoproj.github.io/argo-helm
 /tmp/helm repo update argo
 echo "BOOTSTRAP_SECRET_AND_CHART_ACCESS_OK"
+BOOTSTRAP_STAGE=46
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n kube-system \
   patch deployment coredns --type strategic --patch '{
     "spec": {
@@ -156,6 +188,7 @@ spec:
       - ServerSideApply=true
 YAML
 
+BOOTSTRAP_STAGE=47
 for attempt in $(seq 1 120); do
   if /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system \
     get deployment navigan-cluster-connector >/dev/null 2>&1; then
@@ -179,4 +212,6 @@ if ! /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system rollout
   exit 1
 fi
 
-aws secretsmanager delete-secret --secret-id "$SECRET_ARN" --force-delete-without-recovery
+BOOTSTRAP_STAGE=48
+aws secretsmanager delete-secret --secret-id "$SECRET_ARN" --force-delete-without-recovery >/dev/null
+BOOTSTRAP_SECRET_REMOVED=1

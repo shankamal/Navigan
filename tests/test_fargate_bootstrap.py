@@ -111,8 +111,10 @@ def test_rejected_run_cleans_secret_never_starts_legacy(monkeypatch):
 def test_uncertain_run_preserves_credential_no_fallback(monkeypatch):
     installer, clients = make_installer(monkeypatch)
     clients["ecs"].run_task.side_effect = TimeoutError()
-    with pytest.raises(TimeoutError):
-        start(installer)
+    assert start(installer) == {
+        "executionId": None, "secretArn": "arn:secret", "status": "REQUESTED",
+        "failureCode": "BOOTSTRAP_EXECUTOR_START_UNVERIFIED",
+    }
     clients["secretsmanager"].delete_secret.assert_not_called()
     clients["codebuild"].start_build.assert_not_called()
 
@@ -169,3 +171,63 @@ def test_secret_and_chart_real_access_precede_first_kubernetes_mutation():
     assert script.index("/tmp/helm repo update argo") < mutate
     assert script.index("BOOTSTRAP_SECRET_AND_CHART_ACCESS_OK") < mutate
     assert "jq -erj '.connectorToken | select" in script
+
+
+@pytest.mark.parametrize("response", [{}, {"tasks": []}, {"tasks": [{"taskArn": "wrong-arn"}]}])
+def test_indeterminate_task_response_retains_attempt(monkeypatch, response):
+    installer, clients = make_installer(monkeypatch)
+    clients["ecs"].run_task.return_value = response
+    result = start(installer)
+    assert result["status"] == "REQUESTED"
+    assert result["executionId"] is None
+    assert result["failureCode"] == "BOOTSTRAP_EXECUTOR_START_UNVERIFIED"
+    clients["secretsmanager"].delete_secret.assert_not_called()
+    clients["codebuild"].start_build.assert_not_called()
+
+
+@pytest.mark.parametrize("exit_code,reason,expected", [
+    (44, None, "BOOTSTRAP_SECRET_ACCESS_FAILED"),
+    (47, None, "BOOTSTRAP_CONNECTOR_ROLLOUT_FAILED"),
+    (None, "CannotPullContainerError: private registry details", "BOOTSTRAP_EXECUTOR_IMAGE_PULL_FAILED"),
+    (None, "ResourceInitializationError: private details", "BOOTSTRAP_EXECUTOR_INITIALIZATION_FAILED"),
+])
+def test_fargate_stage_errors_are_safe(monkeypatch, exit_code, reason, expected):
+    installer, clients = make_installer(monkeypatch)
+    clients["ecs"].describe_tasks.return_value = {"tasks": [{
+        "taskArn": TASK_ARN, "clusterArn": BINDING["cluster"],
+        "taskDefinitionArn": DEF_ARN, "lastStatus": "STOPPED",
+        "stopCode": "TaskFailedToStart",
+        "containers": [{"name": "bootstrap", "exitCode": exit_code, "reason": reason}],
+    }]}
+    assert installer.inspect_status(CLUSTER, {"configuration": CONFIG}, TASK_ARN) == {
+        "executionId": TASK_ARN, "status": "FAILED", "failureCode": expected,
+    }
+
+
+@pytest.mark.parametrize("secret_removed,aws_result,expected,cleanup_count", [
+    (0, 0, 44, 1), (0, 255, 44, 1), (1, 0, 44, 0),
+])
+def test_failure_trap_keeps_stage_and_only_attempt_secret(secret_removed, aws_result, expected, cleanup_count, tmp_path):
+    import subprocess
+    script = Path("platform/bootstrap-executor/install-connector.sh").read_text()
+    trap_body = script.split("finish_bootstrap() {", 1)[1].split("trap finish_bootstrap EXIT", 1)[0]
+    marker = tmp_path / "calls"
+    secret = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:navigan/connectors/CLU-" + "1"*32 + "/KCC-" + "2"*32 + "-Ab12Cd"
+    mocked = f"""
+set -eu
+BOOTSTRAP_STAGE=44
+BOOTSTRAP_SECRET_REMOVED={secret_removed}
+SECRET_ARN='{secret}'
+aws() {{ printf '%s\\n' "$*" >> '{marker}'; return {aws_result}; }}
+rm() {{ :; }}
+finish_bootstrap() {{{trap_body}
+trap finish_bootstrap EXIT
+exit 255
+"""
+    result = subprocess.run(["bash", "-c", mocked], text=True, capture_output=True)
+    assert result.returncode == expected
+    calls = marker.read_text().splitlines() if marker.exists() else []
+    assert len(calls) == cleanup_count
+    if calls:
+        assert "delete-secret --secret-id " + secret in calls[0]
+    assert secret not in result.stdout + result.stderr

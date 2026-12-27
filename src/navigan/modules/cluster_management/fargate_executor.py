@@ -7,7 +7,6 @@ import json
 import re
 
 from botocore.config import Config
-from botocore.exceptions import ClientError
 
 from navigan.shared.errors import ApiError
 
@@ -15,6 +14,23 @@ from navigan.shared.errors import ApiError
 CLUSTER = "NaviganBootstrap"
 FAMILY = "NaviganPlatformBootstrap"
 CONTAINER = "bootstrap"
+# Reserved exit codes emitted by the shared installer body. Only these fixed
+# codes (not AWS reason strings, task overrides or logs) are exposed.
+STAGE_FAILURES = {
+    41: "BOOTSTRAP_TOOL_DOWNLOAD_FAILED",
+    42: "BOOTSTRAP_EKS_ACCESS_FAILED",
+    43: "BOOTSTRAP_SYSTEM_NODES_NOT_READY",
+    44: "BOOTSTRAP_SECRET_ACCESS_FAILED",
+    45: "BOOTSTRAP_CHART_ACCESS_FAILED",
+    46: "BOOTSTRAP_PLATFORM_INSTALL_FAILED",
+    47: "BOOTSTRAP_CONNECTOR_ROLLOUT_FAILED",
+    48: "BOOTSTRAP_SECRET_CLEANUP_FAILED",
+}
+START_UNVERIFIED = "BOOTSTRAP_EXECUTOR_START_UNVERIFIED"
+
+
+class StartUnverified(RuntimeError):
+    """The launch may have succeeded; preserve the attempt and its credential."""
 
 
 def customer_binding(cluster, configuration):
@@ -107,14 +123,16 @@ def run(client, binding, definition, subnets, group_id, payload):
         }]},
     )
     tasks = result.get("tasks", [])
-    if not tasks:
+    if not tasks and result.get("failures"):
         raise ApiError(409, "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED",
                        "AWS did not launch the Fargate installer. Check Fargate capacity, subnet IPs and task configuration in the customer Region.")
+    if not tasks:
+        raise StartUnverified("No definitive ECS launch result")
     task_arn = tasks[0].get("taskArn", "")
     if len(tasks) != 1 or not re.fullmatch(re.escape(binding["task_prefix"]) + r"[a-f0-9]{32}", task_arn):
         # An unrecognized response may still have launched a task. Do not delete
         # its credential or fall back to CodeBuild.
-        raise RuntimeError("Unexpected ECS task identity")
+        raise StartUnverified("Unexpected ECS task identity")
     return task_arn
 
 
@@ -143,4 +161,18 @@ def inspect(installer, cluster, configuration, execution_id):
         state = "IN_PROGRESS"
     else:
         raise ValueError("Unknown Fargate execution state.")
-    return {"executionId": execution_id, "status": state}
+    result = {"executionId": execution_id, "status": state}
+    if status == "STOPPED" and state == "FAILED" and len(containers) == 1:
+        stage = STAGE_FAILURES.get(containers[0].get("exitCode"))
+        if stage:
+            result["failureCode"] = stage
+        elif task.get("stopCode") == "TaskFailedToStart":
+            # No raw AWS reason: it can contain environment details.
+            reason = str(containers[0].get("reason") or "")
+            if reason.startswith("CannotPullContainerError:"):
+                result["failureCode"] = "BOOTSTRAP_EXECUTOR_IMAGE_PULL_FAILED"
+            elif reason.startswith("ResourceInitializationError:"):
+                result["failureCode"] = "BOOTSTRAP_EXECUTOR_INITIALIZATION_FAILED"
+            else:
+                result["failureCode"] = "BOOTSTRAP_EXECUTOR_START_FAILED"
+    return result

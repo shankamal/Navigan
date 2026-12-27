@@ -215,7 +215,8 @@ export const connectorInstallationSchema = z.object({
   clusterId: z.string(),
   customerId: z.string(),
   status: z.enum(["REQUESTED", "RUNNING"]),
-  executionId: z.string(),
+  executionId: z.string().nullable(),
+  failureCode: z.string().optional(),
 });
 export const clusterRuntimeInventorySchema = z.object({
   clusterId: z.string(),
