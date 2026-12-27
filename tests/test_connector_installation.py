@@ -21,11 +21,12 @@ def test_installer_preflights_capacity_before_rotating_connector_credentials():
     )
     root_application = buildspec.index("name: navigan-system")
 
-    assert helm_checksum < preflight < coredns < token_fetch < argocd < root_application
+    chart_access = buildspec.index('BOOTSTRAP_SECRET_AND_CHART_ACCESS_OK')
+    assert helm_checksum < preflight < token_fetch < chart_access < coredns < argocd < root_application
     assert "navigan.io/platform-services=true" in buildspec
     assert "navigan-system-repository" in buildspec
-    assert "jq -rj '.connectorToken'" in buildspec
-    assert "jq -rj '.githubToken'" in buildspec
+    assert "jq -erj '.connectorToken | select(type==\"string\" and length>0)'" in buildspec
+    assert "jq -erj '.githubToken | select(type==\"string\" and length>0)'" in buildspec
     assert "did not create the connector deployment within 10 minutes" in buildspec
     assert "rollout status deployment/navigan-cluster-connector" in buildspec
     assert "kind: Deployment" not in buildspec
