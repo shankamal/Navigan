@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 27 December 2026 — ONB-01 merged / ONB-02 CI passed / ONB-03 and ONB-04 combined candidate
+
+Approved ONB-01 merge completed: PR #108 merged to main `4b1a91307475068609d10f0bc1a9128991dc14df`. ONB-02 is published as [PR #109](https://github.com/shankamal/Navigan/pull/109), exact head `60a9033f381490f20af00e7b7df065c5a4654997`. All seven workflows successful (3 push + 4 PR), mergeable, no recorded human reviews or review threads; not merged. ONB-03/04 combined local increment extends candidate VPC dependency observations, orders real secret and chart preflight before Kubernetes mutations, and adds exact pinned-image, repository role-grant and planned/attached identity-policy review to the guided setup preview. 223 targeted backend/planner tests passed; shell syntax, fatal Python lint, exact generated runtime and ZIP checks passed.
+
+Next: separately authorize merge of #109, then publish ONB-03/04 exact candidate and validate GitHub CI; continue ONB-05 automatic bootstrap after reviewing these changes. Actual selected VPC/subnet DNS, NACLs, routes/capacity, endpoint/KMS authorization, customer-approved network/repository deltas and live task/node image pulls remain outstanding; no automatic policy edits. Review evidence is not account Ready. Preserve Keystone, current PROD revision 122 and existing migration/cluster functions. No WSL action required now; no customer IAM/VPC/ECR change, PROD deploy, new cluster or bootstrap restart authorized. See [handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md#onb-01-merge-onb-02-ci-and-onb-0304-local-candidate).
+
 ## 27 December 2026 — Review ONB-01 PR and ONB-02 guided preview
 
 ONB-01 first increment published with verified exact diff as [PR #108](https://github.com/shankamal/Navigan/pull/108), head `a07a665490e85b01d9cd6b1beb1976388bc477d5`. All push and PR CI passed; no human review recorded yet. ONB-02 local candidate adds one standard-package plan review and existing Environments download; 200 backend/planner and 39 frontend tests passed. No separate infrastructure service or IAM grants. See [handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md#onb-01-publication-and-ci--onb-02-preview).

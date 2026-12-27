@@ -28,3 +28,20 @@ A private review folder under your home contains `base.tfplan`, `executor.tfplan
 Review both full saved Terraform plans locally, including trust, exact policy changes, KMS and role scopes and permitted customer requirements. Verify the plan SHA-256 values in `review.json`. After explicit customer approval, apply the exact saved plans via the existing customer Terraform workflow from their original directories (base first, executor second). Do not apply a blocked/incomplete review or re-plan automatically. If a plan or application fails, preserve the original state, inspect the actual result and prepare a fresh review before another application. Remove any separately approved temporary setup grants after successful setup. No automatic apply is implemented in this preview.
 
 Return to Navigan Environments and refresh inventory. Effective IAM/SCP permissions, service-linked roles, current regional available capacity, private endpoint SG/policy, KMS/secret path, ECR repository policy and actual runtime connectivity still need verified evidence. The helper cannot prove these from a plan. ONB-03/04/05 cover the network/registry/bootstrap gates; do not label account ready from this preview alone. No new CodeBuild dependency.
+
+### Registry dependency review (ONB-04)
+
+In the **same** plan-review command, an authorized operator may include
+`--registry-profile YOUR_REGISTRY_OWNER_READ_PROFILE --connector-image APPROVED_PINNED_CONNECTOR_ECR_URI`.
+The executor image is read from the reviewed executor plan. The connector role
+is taken from the approved base plan (including an existing role reference);
+if multiple node roles are approved, include `--node-role EXACT_APPROVED_NODE_ROLE_ARN`.
+The registry profile is independently checked against the image's registry
+account before reading the precise repository and digest. The output reports
+missing/unavailable evidence and an additive, exact-role pull statement for
+owner review where an explicit grant was not found. It never changes the
+repository policy, applies the statement, grants access to all account users,
+or confirms a pull based on a policy document. Preserve unrelated policies.
+An absent registry profile, conditional/broad policy, missing image, or
+unselected node role remains unresolved, not ready. The real executor image
+pull and connector rollout must be verified through the approved bootstrap.

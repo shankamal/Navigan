@@ -45,6 +45,17 @@ if [ "$READY_SYSTEM_NODES" -lt 2 ]; then
   exit 1
 fi
 
+echo "CHECK_BOOTSTRAP_SECRET_AND_CHART_ACCESS"
+install -m 0600 /dev/null /tmp/bootstrap-credentials
+aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text > /tmp/bootstrap-credentials
+install -m 0600 /dev/null /tmp/connector-token
+jq -erj '.connectorToken | select(type=="string" and length>0)' /tmp/bootstrap-credentials > /tmp/connector-token
+install -m 0600 /dev/null /tmp/github-token
+jq -erj '.githubToken | select(type=="string" and length>0)' /tmp/bootstrap-credentials > /tmp/github-token
+test -s /tmp/github-token
+/tmp/helm repo add argo https://argoproj.github.io/argo-helm
+/tmp/helm repo update argo
+echo "BOOTSTRAP_SECRET_AND_CHART_ACCESS_OK"
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n kube-system \
   patch deployment coredns --type strategic --patch '{
     "spec": {
@@ -72,13 +83,6 @@ if ! /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n kube-system \
   exit 1
 fi
 
-install -m 0600 /dev/null /tmp/bootstrap-credentials
-aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text > /tmp/bootstrap-credentials
-install -m 0600 /dev/null /tmp/connector-token
-jq -rj '.connectorToken' /tmp/bootstrap-credentials > /tmp/connector-token
-install -m 0600 /dev/null /tmp/github-token
-jq -rj '.githubToken' /tmp/bootstrap-credentials > /tmp/github-token
-test -s /tmp/github-token
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace navigan-system --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig create namespace argocd --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig -n navigan-system create secret generic navigan-cluster-connector --from-file=token=/tmp/connector-token --dry-run=client -o yaml | /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f -
@@ -121,8 +125,6 @@ notifications:
   enabled: false
 YAML
 
-/tmp/helm repo add argo https://argoproj.github.io/argo-helm
-/tmp/helm repo update argo
 /tmp/helm --kubeconfig /tmp/navigan-kubeconfig upgrade --install argocd argo/argo-cd --version 10.9.0 --namespace argocd --values /tmp/argocd-values.yaml --wait --timeout 15m
 /tmp/kubectl --kubeconfig /tmp/navigan-kubeconfig apply -f - <<YAML
 apiVersion: argoproj.io/v1alpha1

@@ -88,7 +88,7 @@ def _quota_value(quotas, service, name=None):
     return None
 
 
-def assess_onboarding(snapshot, role_inventory, session, customer_id):
+def assess_onboarding(snapshot, role_inventory, session, customer_id, *, dependency_evidence=None):
     """Distinguish observed facts from unknowns and confirmed blockers.
 
     The inventory is bounded, so absence is not proof of absence. Observed IAM
@@ -309,6 +309,11 @@ def assess_onboarding(snapshot, role_inventory, session, customer_id):
                     vpc_id,
                 )
             )
+            for code, observed, message, action in (dependency_evidence or {}).get((region, vpc_id), []):
+                checks.append(_check(
+                    code, "Network & endpoints", "VPC", "OBSERVED" if observed else "UNKNOWN",
+                    message, action, region, vpc_id,
+                ))
         regional(
             "SECRET_NETWORK_ACCESS",
             "Secrets & encryption",

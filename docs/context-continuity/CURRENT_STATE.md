@@ -1,5 +1,11 @@
 # Navigan current state
 
+## 27 December 2026 — ONB-01 merge, ONB-02 publication and CI, ONB-03/04 local candidate
+
+ONB-01 PR #108 merged (main `4b1a91307475068609d10f0bc1a9128991dc14df`). ONB-02 PR #109 published from that exact main, head `60a9033f381490f20af00e7b7df065c5a4654997`; all 7 workflows passed, mergeable, no recorded human review or inline threads. ONB-02 has not merged or deployed. Combined ONB-03/04 candidate is based on the exact published preimages of all 13 existing changed files, plus two confirmed new paths. Local change extends the existing discovery readiness report, existing guided preview (same unreleased version), and shared installer script; no added API route, schema, deployment service or IAM grant. 223 local targeted tests passed. Account readiness is still evidence-only and candidate-based; actual live network, policy application, ECR pulls and bootstrap verification are not established. Customer-approved deltas are reviewed, not applied.
+
+See [latest AWS onboarding checkpoint](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md#onb-01-merge-onb-02-ci-and-onb-0304-local-candidate) for evidence, limitations and next gate. No PROD, customer, cluster or runtime changes this turn. Keystone last operator-verified Active on PROD task 122; live state was not rechecked. ONB-00 formal closure evidence stays open.
+
 ## 27 December 2026 — ONB-01 GitHub CI passed; ONB-02 guided preview locally tested
 
 Operator approved ONB-01 publication and CI, then ONB-02 implementation (not publication/merge/PROD deployment). [PR #108](https://github.com/shankamal/Navigan/pull/108) is open and mergeable at `a07a665490e85b01d9cd6b1beb1976388bc477d5`, one commit above unchanged main `44541b5df8ee24d4983b652964af02d81c579b7b`. All twelve changed paths and Git blob hashes matched the local reviewed snapshot `0b457ffa3448c3fa847c8a02d38531ba3e71202c`. All seven push/PR workflows and nine jobs passed: 3,791 backend tests, SAM, 883 frontend tests in 86 suites, frontend container/Fargate template checks, PR integration and 182 release planner tests. No human review submissions or inline threads were present at this checkpoint. No merge/deployment. [CI evidence and ONB-02 handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md#onb-01-publication-and-ci--onb-02-preview).

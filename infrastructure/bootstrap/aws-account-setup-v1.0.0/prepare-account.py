@@ -346,6 +346,11 @@ def run(command, cwd, env, timeout, label, private_log=None):
     if private_log is not None:
         private_log.write_bytes(result.stdout + b"\n" + result.stderr)
     if result.returncode:
+        if (
+            command[:3] == ["aws", "ecr", "get-repository-policy"]
+            and b"(RepositoryPolicyNotFoundException)" in result.stderr
+        ):
+            return b'{"repositoryPolicyMissing":true}'
         raise ReviewError(
             f"{label} failed (exit {result.returncode}); review the original customer configuration"
         )
@@ -440,7 +445,200 @@ def state_identity(directory):
     return None
 
 
-def preview(args, aws, env, output):
+PULL_ACTIONS = (
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+)
+
+
+def as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
+def registry_review(image, role, registry_aws):
+    """Review a single pinned image and a single planned/selected consumer role."""
+    result = {"status": "UNKNOWN", "image": image, "consumerRole": role, "runtimePull": "NOT_VERIFIED"}
+    match = re.fullmatch(
+        r"([0-9]{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com/([a-z0-9][a-z0-9/_.-]*)@(sha256:[a-f0-9]{64})",
+        image or "",
+    )
+    if not match or not role:
+        # Never echo arbitrary user input (e.g. accidentally pasted credentials).
+        return {
+            "status": "UNKNOWN",
+            "runtimePull": "NOT_VERIFIED",
+            "action": "Provide an approved pinned ECR image and exactly one approved consumer role.",
+        }
+    account, region, repo, digest = match.groups()
+    if not registry_aws:
+        result["action"] = (
+            "Use the authorized registry-owner read-only profile to review the digest and repository grant."
+        )
+        return result
+    try:
+        aws = registry_aws(region)
+        caller(aws, account)
+    except (ReviewError, ValueError, KeyError, TypeError):
+        result["action"] = (
+            "Registry owner identity could not be verified; no repository permissions inferred."
+        )
+        return result
+    try:
+        images = aws(
+            "ecr",
+            "describe-images",
+            "--registry-id",
+            account,
+            "--repository-name",
+            repo,
+            "--image-ids",
+            f"imageDigest={digest}",
+        )
+        result["digestObserved"] = any(x.get("imageDigest") == digest for x in images.get("imageDetails", []))
+    except (ReviewError, ValueError, KeyError, TypeError):
+        result["digestObserved"] = False
+    if role.split(":")[4] == account:
+        result["action"] = "Review same-account identity pull permissions and verify a real image pull."
+        return result
+    try:
+        response = aws("ecr", "get-repository-policy", "--registry-id", account, "--repository-name", repo)
+        missing = response.get("repositoryPolicyMissing") is True
+        policy = {"Statement": []} if missing else json.loads(response["policyText"])
+        statements = as_list(policy["Statement"])
+        if any(not isinstance(x, dict) for x in statements):
+            raise ValueError("invalid policy")
+        allowed = set()
+        complex_policy = False
+        for statement in statements:
+            if (
+                statement.get("Effect") == "Deny"
+                or statement.get("Condition")
+                or any(k in statement for k in ("NotAction", "NotPrincipal", "NotResource"))
+            ):
+                complex_policy = True
+                continue
+            principal = statement.get("Principal")
+            if (
+                statement.get("Effect") == "Allow"
+                and isinstance(principal, dict)
+                and role in as_list(principal.get("AWS"))
+            ):
+                resource = statement.get("Resource")
+                expected = f"arn:aws:ecr:{region}:{account}:repository/{repo}"
+                if resource is None or any(x in ("*", expected) for x in as_list(resource)):
+                    allowed.update(as_list(statement.get("Action")))
+        result["repositoryPolicy"] = "ABSENT" if missing else "PRESENT"
+        exact = set(PULL_ACTIONS) <= allowed
+        result["explicitRoleGrantObserved"] = exact
+        if exact and not complex_policy and result["digestObserved"]:
+            result["status"] = "OBSERVED"
+            result["action"] = "Verify identity policies, boundaries, endpoint policies and an actual pull."
+        else:
+            result["action"] = (
+                "Review repository access, including existing conditional grants or denies. Do not replace the policy."
+            )
+            if not exact:
+                # A review-only additive statement, never sent to AWS. The owner
+                # must reconcile it with any existing broader/conditional grant.
+                result["proposedStatement"] = {
+                    "Sid": "AllowNaviganPull" + hashlib.sha256(role.encode()).hexdigest()[:16],
+                    "Effect": "Allow",
+                    "Principal": {"AWS": role},
+                    "Action": list(PULL_ACTIONS),
+                }
+    except (ReviewError, ValueError, KeyError, TypeError, AttributeError):
+        result["action"] = "Repository policy read unavailable; review with its owner. No grant assumed."
+    return result
+
+
+def planned_execution_pull(plan, image):
+    """Observe the planned execution-role identity grant for the exact pinned repo."""
+    match = re.fullmatch(
+        r"([0-9]{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com/([a-z0-9][a-z0-9/_.-]*)@sha256:[a-f0-9]{64}",
+        image or "",
+    )
+    if not match:
+        return False
+    account, region, repo = match.groups()
+    repository = f"arn:aws:ecr:{region}:{account}:repository/{repo}"
+    for resource in plan.get("resource_changes", []):
+        if (resource.get("type"), resource.get("name")) != ("aws_iam_role_policy", "execution"):
+            continue
+        try:
+            statements = as_list(json.loads(resource["change"]["after"]["policy"])["Statement"])
+            if any(s.get("Effect") == "Deny" or "NotAction" in s or "NotResource" in s for s in statements):
+                return False
+            pulls, token = set(), False
+            for statement in statements:
+                if statement.get("Effect") != "Allow" or statement.get("Condition"):
+                    continue
+                resources, actions = as_list(statement.get("Resource")), as_list(statement.get("Action"))
+                if repository in resources:
+                    pulls.update(actions)
+                if "*" in resources and "ecr:GetAuthorizationToken" in actions:
+                    token = True
+            return token and set(PULL_ACTIONS) <= pulls
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+    return False
+
+
+def registry_dependencies(args, plans, registry_aws, customer_aws=None):
+    prefix = f"arn:aws:iam::{args.account}:role/"
+    base = plans.get("base", {})
+    executor = plans.get("executor", {})
+    roles = set(variables(base).get("eks_node_role_arns") or [])
+    for resource in base.get("resource_changes", []):
+        if resource.get("type") == "aws_iam_role" and resource.get("name") == "eks_node":
+            after = resource["change"].get("after") or {}
+            name = after.get("name")
+            path = after.get("path") or "/"
+            if name:
+                roles.add(prefix + path.lstrip("/") + name)
+    roles = {
+        role
+        for role in roles
+        if isinstance(role, str) and re.fullmatch(re.escape(prefix) + r"[A-Za-z0-9+=,.@_/-]+", role)
+    }
+    requested = getattr(args, "node_role", None)
+    node = requested if requested in roles else None
+    if not requested and len(roles) == 1:
+        node = next(iter(roles))
+    execution = prefix + f"NaviganBootstrapExecutionRole-{args.region}" if executor else None
+    image = variables(executor).get("installer_image")
+    result = {
+        "executor": registry_review(image, execution, registry_aws),
+        "connector": registry_review(getattr(args, "connector_image", None), node, registry_aws),
+    }
+    result["executor"]["identityPolicyEvidence"] = (
+        "EXACT_PLANNED_GRANT_OBSERVED" if planned_execution_pull(executor, image) else "UNKNOWN"
+    )
+    result["connector"]["identityPolicyEvidence"] = "UNKNOWN"
+    pull_only = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly"
+    if node:
+        name = node.rsplit("/", 1)[-1]
+        for resource in base.get("resource_changes", []):
+            after = resource["change"].get("after") or {}
+            if (
+                (resource.get("type"), resource.get("name")) == ("aws_iam_role_policy_attachment", "eks_node")
+                and after.get("role") == name
+                and after.get("policy_arn") == pull_only
+            ):
+                result["connector"]["identityPolicyEvidence"] = "PLANNED_PULL_POLICY_OBSERVED"
+                break
+        else:
+            if customer_aws:
+                try:
+                    attached = customer_aws("iam", "list-attached-role-policies", "--role-name", name)
+                    if any(p.get("PolicyArn") == pull_only for p in attached["AttachedPolicies"]):
+                        result["connector"]["identityPolicyEvidence"] = "ATTACHED_PULL_POLICY_OBSERVED"
+                except (ReviewError, KeyError, TypeError, ValueError, AttributeError):
+                    pass
+    return result
+
+
+def preview(args, aws, env, output, registry_aws=None):
     """Prepare independent plans, aggregate findings, never invoke Terraform apply."""
     report = {
         "accountId": args.account,
@@ -487,6 +685,7 @@ def preview(args, aws, env, output):
             )
     if plans:
         report["findings"].extend(conflicts(list(plans.values()), aws))
+    report["registryReadiness"] = registry_dependencies(args, plans, registry_aws, aws)
     if report["findings"]:
         report["status"] = "BLOCKED"
     report["nextAction"] = (
@@ -505,6 +704,9 @@ def main():
     parser.add_argument("--region", required=True)
     parser.add_argument("--customer", required=True)
     parser.add_argument("--profile", required=True)
+    parser.add_argument("--registry-profile", help="Authorized read-only registry-owner CLI profile")
+    parser.add_argument("--connector-image", help="Approved connector ECR URI pinned by SHA-256 digest")
+    parser.add_argument("--node-role", help="Selected node role ARN when several approved roles exist")
     parser.add_argument("--base-dir", type=Path, default=root / "base")
     parser.add_argument("--executor-dir", type=Path, default=root / "executor")
     args = parser.parse_args()
@@ -525,22 +727,22 @@ def main():
     os.umask(0o077)
     env = safe_env(args.profile, args.region)
 
-    def aws(*command):
+    def cli(profile, region, *command):
         try:
             raw = run(
                 [
                     "aws",
                     *command,
                     "--profile",
-                    args.profile,
+                    profile,
                     "--region",
-                    args.region,
+                    region,
                     "--no-cli-pager",
                     "--output",
                     "json",
                 ],
                 root,
-                env,
+                safe_env(profile, region),
                 40,
                 "AWS " + " ".join(command[:2]),
             )
@@ -548,11 +750,17 @@ def main():
         except ValueError as exc:
             raise ReviewError("AWS returned an unreadable response") from exc
 
+    def aws(*command):
+        return cli(args.profile, args.region, *command)
+
+    def registry_aws(region):
+        return lambda *command: cli(args.registry_profile, region, *command)
+
     try:
         caller(aws, args.account)
         output = Path(tempfile.mkdtemp(prefix=".navigan-account-review-", dir=Path.home()))
         print(f"PRIVATE_REVIEW {output}", flush=True)
-        report = preview(args, aws, env, output)
+        report = preview(args, aws, env, output, registry_aws if args.registry_profile else None)
         print(json.dumps(report, indent=2))
         print("END_ACCOUNT_REVIEW NO_APPLY NO_IMPORT NO_DEPLOY NO_RESTART")
         return 0 if report["status"] == "REVIEW_REQUIRED" else 2

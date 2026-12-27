@@ -309,3 +309,88 @@ def test_only_init_validate_plan_show_never_apply_or_import(tmp_path, monkeypatc
     assert all(
         "-upgrade" not in cmd and "-migrate-state" not in cmd and "-reconfigure" not in cmd for cmd in calls
     )
+
+
+REGISTRY = "999999999999"
+IMAGE = f"{REGISTRY}.dkr.ecr.{REGION}.amazonaws.com/connector@sha256:" + "a" * 64
+NODE = f"arn:aws:iam::{ACCOUNT}:role/ApprovedNode"
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("exact", "OBSERVED"), ("absent", "UNKNOWN"), ("wrong_role", "UNKNOWN"),
+    ("deny", "UNKNOWN"), ("wrong_digest", "UNKNOWN"), ("wrong_account", "UNKNOWN"),
+    ("denied_read", "UNKNOWN"), ("conditional", "UNKNOWN"),
+])
+def test_registry_review_exact_owner_digest_and_consumer_role(case, expected):
+    calls = []
+
+    def aws(*command):
+        calls.append(command[:2])
+        if command[:2] == ("sts", "get-caller-identity"):
+            account = ACCOUNT if case == "wrong_account" else REGISTRY
+            return {"Account": account, "Arn": f"arn:aws:iam::{account}:user/Reviewer"}
+        if command[:2] == ("ecr", "describe-images"):
+            return {"imageDetails": [{"imageDigest": "sha256:" + ("b" if case == "wrong_digest" else "a") * 64}]}
+        if command[:2] == ("ecr", "get-repository-policy"):
+            if case == "denied_read":
+                raise setup.ReviewError("private detail")
+            if case == "absent":
+                return {"repositoryPolicyMissing": True}
+            statements = [{
+                "Effect": "Allow", "Principal": {"AWS": NODE if case != "wrong_role" else NODE + "Other"},
+                "Action": list(setup.PULL_ACTIONS),
+            }]
+            if case == "deny":
+                statements.append({"Effect": "Deny", "Action": "*"})
+            if case == "conditional":
+                statements[0]["Condition"] = {"StringEquals": {"aws:SourceVpc": "vpc-other"}}
+            return {"policyText": json.dumps({"Statement": statements})}
+        pytest.fail("Unexpected write or unrelated call")
+
+    report = setup.registry_review(IMAGE, NODE, lambda region: aws)
+    assert report["status"] == expected and report["runtimePull"] == "NOT_VERIFIED"
+    assert "private detail" not in json.dumps(report)
+    if case in {"absent", "wrong_role", "conditional"}:
+        assert report["proposedStatement"]["Principal"] == {"AWS": NODE}
+        assert set(report["proposedStatement"]["Action"]) == set(setup.PULL_ACTIONS)
+    if case == "wrong_account":
+        assert calls == [("sts", "get-caller-identity")]
+
+
+def test_registry_plan_multiple_roles_requires_actual_selection():
+    p = plan()
+    p["variables"]["eks_node_role_arns"] = {"value": [NODE, NODE + "Two"]}
+    args = SimpleNamespace(account=ACCOUNT, region=REGION, connector_image=IMAGE)
+    assert setup.registry_dependencies(args, {"base": p}, None)["connector"]["status"] == "UNKNOWN"
+    args.node_role = NODE
+    assert setup.registry_dependencies(args, {"base": p}, None)["connector"]["consumerRole"] == NODE
+    args.node_role = NODE + "Unapproved"
+    assert "consumerRole" not in setup.registry_dependencies(args, {"base": p}, None)["connector"]
+
+
+def test_execution_identity_grant_exact_repository_and_authorization_token():
+    policy = {"Statement": [
+        {"Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
+        {"Effect": "Allow", "Action": list(setup.PULL_ACTIONS),
+         "Resource": f"arn:aws:ecr:{REGION}:{REGISTRY}:repository/connector"},
+    ]}
+    p = plan("executor")
+    execution = next(r for r in p["resource_changes"] if r["type"] == "aws_iam_role_policy" and r["name"] == "execution")
+    execution["change"]["after"]["policy"] = json.dumps(policy)
+    assert setup.planned_execution_pull(p, IMAGE)
+    assert not setup.planned_execution_pull(p, IMAGE.replace("/connector@", "/other@"))
+    policy["Statement"].pop(0)
+    execution["change"]["after"]["policy"] = json.dumps(policy)
+    assert not setup.planned_execution_pull(p, IMAGE)
+
+
+def test_existing_node_pull_policy_is_observed_not_effective():
+    p = plan()
+    p["variables"]["eks_node_role_arns"] = {"value": [NODE]}
+    args = SimpleNamespace(account=ACCOUNT, region=REGION, connector_image=IMAGE)
+    def customer_aws(*command):
+        assert command == ("iam", "list-attached-role-policies", "--role-name", "ApprovedNode")
+        return {"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly"}]}
+    report = setup.registry_dependencies(args, {"base": p}, None, customer_aws)["connector"]
+    assert report["identityPolicyEvidence"] == "ATTACHED_PULL_POLICY_OBSERVED"
+    assert report["runtimePull"] == "NOT_VERIFIED"
