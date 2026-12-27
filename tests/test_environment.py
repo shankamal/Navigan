@@ -434,3 +434,34 @@ def test_blueprint_readiness_reports_missing_bootstrap_without_exposing_secrets(
     assert report["blockingCount"] == 1
     assert report["findings"][0]["code"] == "PROVISIONING_SECRET_NOT_FOUND"
     assert "missing-sensitive-value" not in json.dumps(report)
+
+
+def test_discovery_reads_applied_installer_quota_and_preserves_other_quotas():
+    from unittest.mock import MagicMock
+    from navigan.modules.environment_management.discovery import _discover_service_quotas
+
+    quotas = MagicMock()
+    quotas.get_paginator.side_effect = AttributeError()
+    def list_quotas(ServiceCode):
+        items = {
+            "eks": [{"QuotaCode": "eks", "Value": 4}],
+            "ec2": [{"QuotaCode": "ec2", "Value": 8}],
+            "codebuild": [
+                {"QuotaCode": "L-9D07B6EF", "Value": 0},
+                {"QuotaCode": "other-compute", "Value": 10},
+            ],
+            "fargate": [
+                {"QuotaCode": "fargate-cpu", "QuotaName": "Fargate On-Demand vCPU resource count", "Value": 6},
+                {"QuotaCode": "spot-cpu", "QuotaName": "Fargate Spot vCPU resource count", "Value": 6},
+            ],
+        }
+        return {"Quotas": items[ServiceCode]}
+    quotas.list_service_quotas.side_effect = list_quotas
+    result = _discover_service_quotas(quotas)
+    assert [(q["serviceCode"], q["quotaCode"], q["value"]) for q in result] == [
+        ("eks", "eks", 4), ("ec2", "ec2", 8), ("codebuild", "L-9D07B6EF", 0), ("fargate", "fargate-cpu", 6),
+    ]
+    def missing_quota(ServiceCode):
+        return {"Quotas": [{"QuotaCode": "L-9D07B6EF"}] if ServiceCode == "codebuild" else []}
+    quotas.list_service_quotas.side_effect = missing_quota
+    assert _discover_service_quotas(quotas) == []

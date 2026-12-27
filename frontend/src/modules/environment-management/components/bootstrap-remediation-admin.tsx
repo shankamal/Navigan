@@ -320,11 +320,11 @@ export function BootstrapRemediationDetails({
             <div className="form-actions">
               <a
                 className="button button-secondary"
-                href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
+                href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
                 download
               >
                 <Download size={16} aria-hidden="true" />
-                Download bootstrap v1.1.5
+                Download bootstrap v1.1.7
               </a>
               <Button
                 type="button"

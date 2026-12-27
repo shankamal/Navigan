@@ -144,6 +144,7 @@ Resources:
           TERRAFORM_CODEBUILD_PROJECT: !Ref TerraformProject
           TERRAFORM_RUNNER_IMAGE: !Ref TerraformCertificationImageUri
           IDENTITY_USER_POOL_ID: !Ref IdentityUserPoolId
+          CONNECTOR_FARGATE_ENABLED: "true"
           CONNECTOR_IMAGE_URI: !Ref ConnectorImageUri
           CONNECTOR_API_BASE_URL: !Sub 'https://${ApiId}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/api/v1'
           GITHUB_APP_ID: !Ref GitHubAppId
@@ -185,7 +186,9 @@ Resources:
               Resource: !GetAtt TerraformProject.Arn
             - Effect: Allow
               Action: sts:AssumeRole
-              Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganProvisioningRole'
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganProvisioningRole'
+                - !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganBootstrapExecutorRole-*'
             - Effect: Allow
               Action: logs:GetLogEvents
               Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${TerraformProject}:log-stream:*'
@@ -205,6 +208,7 @@ Resources:
         Variables:
           TERRAFORM_CODEBUILD_PROJECT: !Ref TerraformProject
           TERRAFORM_RUNNER_IMAGE: !Ref TerraformCertificationImageUri
+          CONNECTOR_FARGATE_ENABLED: "true"
           CONNECTOR_IMAGE_URI: !Ref ConnectorImageUri
           CONNECTOR_API_BASE_URL: !Sub 'https://${ApiId}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/api/v1'
           PLATFORM_TOOLS_BASE_URL: !Ref PlatformToolsBaseUrl
@@ -233,7 +237,9 @@ Resources:
               Resource: !Sub '${TerraformArtifacts.Arn}/*'
             - Effect: Allow
               Action: sts:AssumeRole
-              Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganProvisioningRole'
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganProvisioningRole'
+                - !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganBootstrapExecutorRole-*'
   ConnectorFunction:
     Type: AWS::Serverless::Function
     Properties:

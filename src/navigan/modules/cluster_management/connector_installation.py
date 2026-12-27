@@ -8,6 +8,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from navigan.shared.errors import ApiError
+from . import fargate_executor
 
 
 class ConnectorInstaller:
@@ -51,6 +52,8 @@ class ConnectorInstaller:
     def inspect_status(self, cluster, environment_snapshot, execution_id):
         """Read one registered installer in its customer account; never start it."""
         configuration = environment_snapshot.get("configuration") or {}
+        if execution_id.startswith("arn:") and ":ecs:" in execution_id:
+            return fargate_executor.inspect(self, cluster, configuration, execution_id)
         project = (configuration.get("connectorInstaller") or {}).get(
             "projectName"
         ) or "NaviganClusterInstaller"
@@ -118,7 +121,26 @@ class ConnectorInstaller:
                 "Connector deployment artifacts are not configured for this Navigan environment.",
             )
 
-        credentials = prepared if prepared is not None else self.session(cluster)
+        # A deployed executor is discovered using the account-bound role. Old
+        # pinned environments can adopt Fargate without changing their version.
+        # Explicit FARGATE installations never fall back to CodeBuild.
+        mode = installer.get("executor", "AUTO")
+        fargate = None
+        if mode == "FARGATE" or (mode == "AUTO" and os.environ.get("CONNECTOR_FARGATE_ENABLED") == "true"):
+            try:
+                executor_credentials = fargate_executor.assume_executor(self, cluster, configuration)
+            except ClientError as error:
+                if mode == "FARGATE" or error.response.get("Error", {}).get("Code") not in {"AccessDenied", "AccessDeniedException"}:
+                    raise ApiError(409, "BOOTSTRAP_EXECUTOR_ACCESS_DENIED",
+                                   "The customer Fargate bootstrap execution role could not be assumed.") from None
+                # Legacy environments have no executor role. No task was started.
+            else:
+                binding = fargate_executor.customer_binding(cluster, configuration)
+                ecs = self.client_factory("ecs", **fargate_executor.client_options(configuration, executor_credentials))
+                definition, subnets = fargate_executor.prepare(ecs, binding, configuration)
+                fargate = (ecs, binding, definition, subnets)
+                service_role_arn = binding["task_role"]
+        credentials = executor_credentials if fargate else (prepared if prepared is not None else self.session(cluster))
         options = {
             "region_name": configuration["location"]["region"],
             "aws_access_key_id": credentials["AccessKeyId"],
@@ -127,10 +149,10 @@ class ConnectorInstaller:
             "config": Config(retries={"mode": "standard", "max_attempts": 8}),
         }
         customer_secrets = self.client_factory("secretsmanager", **options)
-        customer_codebuild = self.client_factory("codebuild", **options)
+        customer_codebuild = None if fargate else self.client_factory("codebuild", **options)
         customer_eks = self.client_factory("eks", **options)
         customer_ec2 = self.client_factory("ec2", **options)
-        self._ensure_cluster_network(
+        installer_group = self._ensure_cluster_network(
             customer_eks,
             customer_ec2,
             cluster["cluster_name"],
@@ -177,6 +199,22 @@ class ConnectorInstaller:
             "systemRepositoryRevision": system_repository["revision"],
             "systemRepositoryCommit": system_repository["commit"],
         }
+        if fargate:
+            ecs, binding, definition, subnets = fargate
+            try:
+                execution_id = fargate_executor.run(ecs, binding, definition, subnets, installer_group, payload)
+            except (ApiError, ClientError) as error:
+                # Only remove a secret on a definitive rejection. A timeout or
+                # server error can mean ECS accepted the task.
+                if isinstance(error, ApiError) or error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 500) < 500:
+                    customer_secrets.delete_secret(SecretId=secret["ARN"], ForceDeleteWithoutRecovery=True)
+                if isinstance(error, ClientError):
+                    code = error.response.get("Error", {}).get("Code")
+                    if code in {"ClientException", "LimitExceededException", "PlatformTaskDefinitionIncompatibilityException", "ClusterNotFoundException"}:
+                        raise ApiError(409, "BOOTSTRAP_EXECUTOR_START_FAILED",
+                                       "AWS rejected the Fargate installer start. Review the customer ECS task configuration and capacity.") from None
+                raise
+            return {"executionId": execution_id, "secretArn": secret["ARN"], "status": "RUNNING"}
         try:
             build = customer_codebuild.start_build(
                 projectName=project_name,
@@ -190,6 +228,20 @@ class ConnectorInstaller:
                     }
                 ],
             )["build"]
+        except ClientError as error:
+            customer_secrets.delete_secret(
+                SecretId=secret["ARN"], ForceDeleteWithoutRecovery=True
+            )
+            if error.response.get("Error", {}).get("Code") == "AccountLimitExceededException":
+                raise ApiError(
+                    409,
+                    "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED",
+                    "AWS CodeBuild rejected the installer because an account or project limit "
+                    "was reached. Check the configured compute type's concurrent build quota "
+                    "in the customer account and Region. If capacity is zero, request a quota "
+                    "increase from AWS. If capacity is busy, wait for the active builds to finish.",
+                ) from None
+            raise
         except Exception:
             customer_secrets.delete_secret(
                 SecretId=secret["ARN"], ForceDeleteWithoutRecovery=True
@@ -287,6 +339,7 @@ class ConnectorInstaller:
             code = error.response.get("Error", {}).get("Code")
             if code != "InvalidPermission.Duplicate":
                 raise
+        return installer_security_group_id
 
     @staticmethod
     def _ensure_cluster_access(

@@ -156,9 +156,17 @@ callback, no additional function and no customer-specific account or cluster lis
    UNVERIFIED. Exact listing checks do not evaluate Deny, condition or boundary
    rules. A legacy role without a matching customer tag needs administrator review.
 2. Confirm the exact account, partition, stack and runtime bindings. Review the
-   [customer instructions](../infrastructure/bootstrap/aws-customer-v1.1.5/CUSTOMER-INSTRUCTIONS.md)
-   with the IAM owner. This maintenance release extends the distributed 1.1.4
-   module. It leaves the optional 1.2.0 installer/network module unchanged.
+   [customer instructions](../infrastructure/bootstrap/aws-customer-v1.1.7/CUSTOMER-INSTRUCTIONS.md)
+   with the IAM owner. This maintenance release extends the distributed 1.1.5
+   module. From 1.1.5 the only planned resource update is NaviganEksProvisioning.
+   Version 1.1.7 pairs the connector tagging exception with a denial outside
+   the customer installer access-entry ARN. Apply both in the same policy.
+   It also permits connector data key generation only through the regional
+   Secrets Manager service for that account's connector credentials. Keep
+   the service and encryption context restrictions together. No direct
+   KMS or connector decrypt permission is added. The installer consumes
+   the credential under its separate CodeBuild service role.
+   It leaves the optional 1.2.0 installer/network module unchanged.
    Use the original state for existing deployments. Custom and newer templates
    must preserve their existing controls and merge the trust and restrictions
    in place. Review every resource change, including the provisioning policy.

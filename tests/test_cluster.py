@@ -1547,6 +1547,7 @@ def test_storage_completion_preserves_cluster_outputs_and_connector(monkeypatch,
 
 @pytest.mark.parametrize("code,expected", [
     ("CONNECTOR_ROLE_ACCESS_DENIED", "CONNECTOR_ROLE_ACCESS_DENIED"),
+    ("CONNECTOR_INSTALLER_CAPACITY_EXCEEDED", "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED"),
     ("UNRECOGNIZED", "ApiError"),
 ])
 def test_apply_callback_records_only_safe_bootstrap_failure_codes(monkeypatch, code, expected):

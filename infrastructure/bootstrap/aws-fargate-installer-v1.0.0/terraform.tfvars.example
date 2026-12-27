@@ -1,0 +1,12 @@
+region              = "ap-south-1"
+customer_account_id = "123456789012"
+customer_id         = "CUS-EXAMPLE"
+# Replace with exact production API/status roles. Do not paste credentials into chat.
+navigan_runtime_role_arns = [
+  "arn:aws:iam::999999999999:role/NaviganClusterFunctionRole",
+  "arn:aws:iam::999999999999:role/NaviganStatusFunctionRole",
+]
+external_id     = "replace-with-existing-customer-external-id"
+installer_image = "999999999999.dkr.ecr.ap-south-1.amazonaws.com/navigan/bootstrap-executor@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+# Existing customers reuse the already approved installer group.
+vpc_ids = []

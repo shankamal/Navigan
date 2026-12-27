@@ -102,7 +102,15 @@ describe("Environment module", () => {
         ],
         eksClusters: [],
         ecrRepositories: [],
-        serviceQuotas: [],
+        serviceQuotas: [
+          {
+            serviceCode: "fargate",
+            quotaCode: "fargate-cpu",
+            quotaName: "Fargate On-Demand vCPU resource count",
+            value: 6,
+            adjustable: true,
+          },
+        ],
         ebsEncryptionByDefault: true,
       },
     ],
@@ -164,6 +172,42 @@ describe("Environment module", () => {
       false,
     );
   });
+
+  it.each([0, undefined])(
+    "reports insufficient or unavailable Fargate quota without blocking the baseline (%s)",
+    (value) => {
+      const testDiscovery = {
+        ...discovery,
+        regions: [
+          {
+            ...discovery.regions[0],
+            serviceQuotas:
+              value === undefined
+                ? []
+                : [
+                    {
+                      serviceCode: "fargate",
+                      quotaCode: "fargate-cpu",
+                      quotaName: "Fargate On-Demand vCPU resource count",
+                      value,
+                      adjustable: true,
+                    },
+                  ],
+          },
+        ],
+      };
+      const readiness = validateAwsBaselineSelection(
+        testDiscovery,
+        defaultAwsBaselineSelection(testDiscovery),
+        "CC-123",
+      );
+      expect(readiness.ready).toBe(true);
+      expect(
+        readiness.checks.find((item) => item.id === "installer-capacity")
+          ?.passed,
+      ).toBe(false);
+    },
+  );
 
   it("requires a cost center before an AWS baseline can be applied", () => {
     const selected = defaultAwsBaselineSelection(discovery);

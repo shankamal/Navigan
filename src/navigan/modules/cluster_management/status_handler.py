@@ -431,7 +431,10 @@ def lambda_handler(event, context):
                 target = "BOOTSTRAP_FAILED"
                 failure_code = (
                     error.code
-                    if isinstance(error, ApiError) and error.code == "CONNECTOR_ROLE_ACCESS_DENIED"
+                    if isinstance(error, ApiError) and error.code in {
+                        "CONNECTOR_ROLE_ACCESS_DENIED",
+                        "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED",
+                    }
                     else type(error).__name__
                 )
                 workflow["platformBootstrap"] = {

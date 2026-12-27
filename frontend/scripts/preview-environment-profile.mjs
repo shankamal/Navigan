@@ -134,6 +134,13 @@ const discovery = {
       ],
       serviceQuotas: [
         {
+          serviceCode: "codebuild",
+          quotaCode: "L-9D07B6EF",
+          quotaName: "Concurrently running builds for Linux/Small environment",
+          value: 1,
+          adjustable: true,
+        },
+        {
           serviceCode: "eks",
           quotaCode: "L-1194D53C",
           quotaName: "Clusters",
@@ -170,7 +177,7 @@ const discovery = {
     kmsKeys: 1,
     eksClusters: 1,
     ecrRepositories: 1,
-    serviceQuotas: 2,
+    serviceQuotas: 3,
     iamRoles: 2,
   },
   fetchedAt: new Date().toISOString(),

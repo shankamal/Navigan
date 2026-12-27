@@ -238,7 +238,23 @@ export function validateAwsBaselineSelection(
     (item) =>
       item.keyArn === selection.kmsKeyArn && item.eligibility === "READY",
   );
+  const installerQuota = region.serviceQuotas.find(
+    (quota) =>
+      quota.serviceCode === "fargate" &&
+      quota.quotaName === "Fargate On-Demand vCPU resource count",
+  );
   const checks: ReadinessCheck[] = [
+    {
+      id: "installer-capacity",
+      label: "Fargate installer capacity (2 vCPU)",
+      passed: installerQuota !== undefined && installerQuota.value >= 2,
+      details:
+        installerQuota === undefined
+          ? "Applied Fargate quota unavailable. Verify capacity before the first bootstrap."
+          : installerQuota.value < 2
+            ? "Applied quota is below 2 vCPU. Request sufficient Fargate capacity before starting bootstrap."
+            : `Applied Fargate vCPU quota: ${installerQuota.value}. Live capacity is checked when starting the installer.`,
+    },
     {
       id: "vpc",
       label: "VPC",
@@ -303,7 +319,9 @@ export function validateAwsBaselineSelection(
   ];
   return {
     checks,
-    ready: checks.every((item) => item.passed),
+    ready: checks.every(
+      (item) => item.id === "installer-capacity" || item.passed,
+    ),
   };
 }
 
@@ -753,7 +771,12 @@ export function AwsDiscoveryPanel({
             : `${outstandingNamedResourceTypes.length} requested resource${outstandingNamedResourceTypes.length === 1 ? "" : "s"} must be created and verified by rediscovery`,
     };
     const checks = [...baseline.checks, fulfilment];
-    return { checks, ready: checks.every((item) => item.passed) };
+    return {
+      checks,
+      ready: checks.every(
+        (item) => item.id === "installer-capacity" || item.passed,
+      ),
+    };
   }, [
     result,
     selection,
@@ -1090,10 +1113,10 @@ export function AwsDiscoveryPanel({
               provisioning External ID.
             </p>
             <a
-              href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
+              href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
               download
             >
-              Download AWS administrator package v1.1.5
+              Download AWS administrator package v1.1.7
             </a>
           </section>
         )}
@@ -1637,7 +1660,7 @@ export function AwsDiscoveryPanel({
                     {setupChoice === "MANUAL" ? (
                       <div className="account-setup-next-step">
                         <strong>
-                          AWS administrator procedure · Bootstrap v1.1.5
+                          AWS administrator procedure · Bootstrap v1.1.7
                         </strong>
                         <p>
                           Intended tenant: customer <code>{customerId}</code>
@@ -1656,7 +1679,7 @@ export function AwsDiscoveryPanel({
                             <div>
                               <strong>Download and verify the tenant</strong>
                               <p>
-                                Use bootstrap v1.1.5. Authenticate with the
+                                Use bootstrap v1.1.7. Authenticate with the
                                 customer administrator profile and run{" "}
                                 <code>aws sts get-caller-identity</code> before
                                 Terraform.
@@ -1725,12 +1748,24 @@ export function AwsDiscoveryPanel({
                         </ol>
                         <a
                           className="button button-secondary account-setup-download"
-                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.5.zip"
+                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
                           download
                         >
                           <Download size={16} aria-hidden="true" />
-                          Download bootstrap v1.1.5
+                          Download bootstrap v1.1.7
                         </a>
+                        <a
+                          className="button button-secondary account-setup-download"
+                          href="/downloads/navigan-aws-fargate-installer-v1.0.0.zip"
+                          download
+                        >
+                          <Download size={16} aria-hidden="true" />
+                          Download AWS Fargate installer
+                        </a>
+                        <small>
+                          Install once per customer account and Region; reuse
+                          approved VPC networking.
+                        </small>
                         {missingResources.length > 0 && (
                           <Button
                             type="button"

@@ -107,7 +107,15 @@ const discovery = {
       ],
       eksClusters: [],
       ecrRepositories: [],
-      serviceQuotas: [],
+      serviceQuotas: [
+        {
+          serviceCode: "codebuild",
+          quotaCode: "L-9D07B6EF",
+          quotaName: "Concurrently running builds for Linux/Small environment",
+          value: 1,
+          adjustable: true,
+        },
+      ],
       ebsEncryptionByDefault: true,
     },
   ],

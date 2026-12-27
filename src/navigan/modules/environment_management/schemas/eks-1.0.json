@@ -362,6 +362,15 @@
       "type": "object",
       "title": "Private cluster connector installer",
       "properties": {
+        "executor": {
+          "type": "string",
+          "title": "Bootstrap executor",
+          "enum": [
+            "AUTO",
+            "FARGATE",
+            "CODEBUILD"
+          ]
+        },
         "projectName": {
           "type": "string",
           "title": "Customer installer project",
@@ -380,12 +389,32 @@
           "maxLength": 64
         }
       },
-      "required": [
-        "projectName",
-        "serviceRoleArn",
-        "securityGroupId"
-      ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "executor": {
+                "enum": [
+                  "AUTO",
+                  "FARGATE"
+                ]
+              }
+            },
+            "required": [
+              "executor"
+            ]
+          },
+          "then": {},
+          "else": {
+            "required": [
+              "projectName",
+              "serviceRoleArn",
+              "securityGroupId"
+            ]
+          }
+        }
+      ]
     },
     "tags": {
       "type": "object",

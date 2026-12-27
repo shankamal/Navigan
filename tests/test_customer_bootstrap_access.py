@@ -23,9 +23,9 @@ CREDS = dict(AccessKeyId="private-key", SecretAccessKey="private-secret", Sessio
 
 
 def test_package_exact_source_without_local_state():
-    source = Path("infrastructure/bootstrap/aws-customer-v1.1.5")
+    source = Path("infrastructure/bootstrap/aws-customer-v1.1.7")
     downloads = Path("frontend/public/downloads")
-    versioned = downloads / "navigan-aws-customer-bootstrap-v1.1.5.zip"
+    versioned = downloads / "navigan-aws-customer-bootstrap-v1.1.7.zip"
     assert versioned.read_bytes() == (downloads / "navigan-aws-customer-bootstrap.zip").read_bytes()
     with ZipFile(versioned) as archive:
         assert sorted(archive.namelist()) == [
@@ -234,3 +234,106 @@ def test_new_cluster_registers_initial_build_for_callback():
     execution = cluster["workflow"]["currentExecution"]
     assert (execution["mode"], execution["buildId"]) == ("plan", "project:fresh")
     assert "bootstrapAccess" not in cluster["workflow"]
+
+
+def test_installer_tag_scope_matches_runtime_and_customer_schema():
+    from fnmatch import fnmatchcase
+    import re
+
+    module = Path("infrastructure/bootstrap/aws-customer-v1.1.7")
+    body = (module / "main.tf").read_text().split(
+        'data "aws_iam_policy_document" "provisioning" {', 1
+    )[1]
+    statements = body.split("\n  statement {")[1:]
+    connector, poller, guard = statements[:3]
+
+    def actions(block, key):
+        bracket = re.search(rf"\b{key}\s*=\s*\[([^\]]*)\]", block)
+        return set(re.findall(r'"([^"]+)"', bracket[1]))
+
+    assert actions(connector, "not_actions") == {
+        "eks:DescribeCluster", "eks:DescribeAccessEntry", "eks:CreateAccessEntry",
+        "eks:TagResource", "eks:ListAssociatedAccessPolicies", "eks:AssociateAccessPolicy",
+        "ec2:DescribeSecurityGroups", "ec2:AuthorizeSecurityGroupIngress",
+        "secretsmanager:CreateSecret", "secretsmanager:TagResource", "secretsmanager:DeleteSecret",
+        "codebuild:StartBuild", "codebuild:BatchGetBuilds", "kms:GenerateDataKey",
+    }
+    assert actions(poller, "not_actions") == {"codebuild:BatchGetBuilds"}
+    for block, session in [(connector, "Connector"), (poller, "Status"), (guard, "Connector")]:
+        assert re.search(r'effect\s*=\s*"Deny"', block)
+        assert 'variable = "aws:userid"' in block and 'test     = "StringLike"' in block
+        assert actions(block, "values") == {f"*:Navigan{session}-*"}
+    assert actions(guard, "actions") == {"eks:TagResource"}
+    template, = actions(guard, "not_resources")
+    assert "eks:TagResource" in actions(statements[5], "actions")
+    for partition, region, account in [("aws", "ap-south-1", ACCOUNT), ("aws", "us-west-2", "222222222222")]:
+        pattern = (template.replace("${data.aws_partition.current.partition}", partition)
+                   .replace("${var.region}", region).replace("${var.customer_account_id}", account))
+        prefix = f"arn:{partition}:eks:{region}:{account}:"
+        entry = f"{prefix}access-entry/one/role/{account}/NaviganClusterInstallerRole/uuid"
+        assert fnmatchcase(entry, pattern)
+        assert fnmatchcase(entry.replace("/one/", "/two/"), pattern)
+        for wrong in (prefix + "cluster/one", prefix + "nodegroup/one/ng/id",
+                      entry.replace("ClusterInstallerRole", "OtherRole"),
+                      entry.replace("/role/", "/user/"), entry.replace(region, "eu-central-1"),
+                      entry.replace(account, "999999999999", 1),
+                      entry.replace(f"/{account}/", "/999999999999/")):
+            assert not fnmatchcase(wrong, pattern)
+
+    eks = MagicMock()
+    eks.exceptions.ResourceNotFoundException = KeyError
+    eks.describe_access_entry.side_effect = KeyError()
+    arn = f"arn:aws:iam::{ACCOUNT}:role/NaviganClusterInstallerRole"
+    ConnectorInstaller._ensure_cluster_access(eks, "sample", arn, "aws", "CLU-test")
+    eks.create_access_entry.assert_called_once_with(
+        clusterName="sample", principalArn=arn, type="STANDARD",
+        tags={"ManagedBy": "Navigan", "NaviganClusterId": "CLU-test"},
+    )
+
+
+def test_connector_key_scope_matches_create_secret_and_build_role():
+    from fnmatch import fnmatchcase
+    import ast
+    import re
+
+    body = Path("infrastructure/bootstrap/aws-customer-v1.1.7/main.tf").read_text().split(
+        'data "aws_iam_policy_document" "provisioning" {', 1
+    )[1]
+    blocks = body.split("\n  statement {")[1:]
+    rules = blocks[3:5]
+    assert len(rules) == 2
+    for rule in rules:
+        assert re.search(r'effect\s*=\s*"Deny"', rule)
+        assert re.search(r'actions\s*=\s*\["kms:GenerateDataKey"\]', rule)
+        assert re.search(r'resources\s*=\s*\["\*"\]', rule)
+        assert rule.count('condition {') == 2
+        assert 'variable = "aws:userid"' in rule and '"*:NaviganConnector-*"' in rule
+    assert 'test     = "StringNotEquals"' in rules[0] and 'variable = "kms:ViaService"' in rules[0]
+    assert 'test     = "StringNotLike"' in rules[1] and 'variable = "kms:EncryptionContext:SecretARN"' in rules[1]
+    assert 'kms:Decrypt' not in body and 'kms:GenerateDataKey*' not in body
+    for region, account in [("ap-south-1", ACCOUNT), ("us-east-2", "222222222222")]:
+        service, pattern = [
+            re.findall(r'values\s*=\s*\["([^"]+)"\]', rule)[-1]
+            .replace("${data.aws_partition.current.partition}", "aws")
+            .replace("${data.aws_partition.current.dns_suffix}", "amazonaws.com")
+            .replace("${var.region}", region).replace("${var.customer_account_id}", account)
+            for rule in rules
+        ]
+        assert service == f"secretsmanager.{region}.amazonaws.com"
+        secret = f"arn:aws:secretsmanager:{region}:{account}:secret:navigan/connectors/CLU-123/KCC-abc-abcdef"
+        assert fnmatchcase(secret, pattern)
+        assert fnmatchcase(secret.replace("123/KCC", "other/KCC"), pattern)
+        for bad in (secret.replace(region, "eu-west-2"), secret.replace(account, "999999999999"),
+                    secret.replace("connectors", "provisioning"), secret.replace("KCC-", "other-"), ""):
+            assert not fnmatchcase(bad, pattern)
+    mod = ast.parse(Path("src/navigan/modules/cluster_management/connector_installation.py").read_text())
+    calls = {node.func.attr: node for node in ast.walk(mod)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    assert calls["create_secret"].lineno < calls["start_build"].lineno
+    assert {kw.arg for kw in calls["create_secret"].keywords} == {"Name", "Description", "SecretString", "Tags"}
+    installer = Path("infrastructure/bootstrap/aws-connector-installer-v1.0.0")
+    build = (installer / "buildspec.yml").read_text()
+    assert "aws secretsmanager get-secret-value" in build and "aws secretsmanager delete-secret" in build
+    control = (installer / "main.tf").read_text()
+    for action in ("CreateSecret", "TagResource", "DeleteSecret", "GetSecretValue"):
+        assert f'"secretsmanager:{action}"' in control

@@ -3280,11 +3280,17 @@ export function ClusterRequestPage({ id }: { id: string }) {
     bootstrapFailed &&
     !installerId &&
     platformBootstrap.failureCode === "CONNECTOR_ROLE_ACCESS_DENIED";
+  const capacityExceeded =
+    bootstrapFailed &&
+    !installerId &&
+    platformBootstrap.failureCode === "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED";
   const bootstrapNextStep = roleDenied
     ? "Ask your cloud administrator to verify cross-account access before restarting platform bootstrap."
-    : installerId
-      ? "Ask the platform team to review the installer execution in the customer AWS account before retrying."
-      : "Ask the platform team to check the bootstrap logs before retrying.";
+    : capacityExceeded
+      ? "Check installer capacity in the customer AWS account and region. For Fargate, verify available on-demand vCPUs and subnet IPs. For legacy CodeBuild, verify concurrent build capacity."
+      : installerId
+        ? "Ask the platform team to review the installer execution in the customer AWS account before retrying."
+        : "Ask the platform team to check the bootstrap logs before retrying.";
   const missingBootstrapFact = bootstrapFailed ? "Not recorded" : "Pending";
   const connectorReported =
     platformComponents.data?.components.some(

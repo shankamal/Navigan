@@ -1,0 +1,3 @@
+# Customer Fargate bootstrap release checkpoint
+
+Approved customer-account regional Fargate executor for AWS platform bootstrap. Existing provisioning and migration execution paths are retained. Local Terraform validation and installer image smoke passed; live deployment and connector heartbeat have not been verified. Apply the separate installer module using an authorized customer administrator and the approved release inputs; do not recreate the cluster or edit its provisioning role. Follow the rollback and release verification workflow. First-time live customer onboarding and non-AWS executor adapters remain pending.
