@@ -160,3 +160,12 @@ def test_generated_runtime_is_exact_existing_install_body():
     expected = "\n".join(line[8:] if line.startswith("        ") else line for line in body.splitlines()) + "\n"
     assert path.read_text().endswith(expected)
     assert "bootstrap-migration-validator" not in path.read_text()
+
+
+def test_secret_and_chart_real_access_precede_first_kubernetes_mutation():
+    script = (Path(__file__).resolve().parents[1] / "platform/bootstrap-executor/install-connector.sh").read_text()
+    mutate = script.index("patch deployment coredns")
+    assert script.index("aws secretsmanager get-secret-value") < mutate
+    assert script.index("/tmp/helm repo update argo") < mutate
+    assert script.index("BOOTSTRAP_SECRET_AND_CHART_ACCESS_OK") < mutate
+    assert "jq -erj '.connectorToken | select" in script

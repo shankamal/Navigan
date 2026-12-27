@@ -6,6 +6,7 @@ from math import isfinite
 from navigan.shared.errors import ApiError
 from .bootstrap_access import connector_inventory
 from .onboarding_readiness import assess_onboarding, verify_discovery_identity
+from .onboarding_dependencies import vpc_dependency_evidence
 from .readiness import REQUIRED_CLUSTER_POLICIES, REQUIRED_NODE_POLICIES
 
 
@@ -221,6 +222,7 @@ def discover_aws(body, boto3_module=None):
             provisioning_secrets.append({"name": secret.get("Name", ""), "arn": secret.get("ARN", "")})
 
         discovered_regions = []
+        dependency_evidence = {}
         for region in body["regions"]:
             access_stage = f"read_network_inventory:{region}"
             ec2 = session.client("ec2", region_name=region)
@@ -252,12 +254,18 @@ def discover_aws(body, boto3_module=None):
                     "type": _route_profile(
                         explicit_routes.get(item["SubnetId"], main_routes.get(item["VpcId"], {}))
                     )[0],
+                    "egressRouteActive": any(
+                        route.get("DestinationCidrBlock") == "0.0.0.0/0"
+                        and route.get("State") == "active"
+                        for route in explicit_routes.get(item["SubnetId"], main_routes.get(item["VpcId"], {})).get("Routes", [])
+                    ),
                     "egressTarget": _route_profile(
                         explicit_routes.get(item["SubnetId"], main_routes.get(item["VpcId"], {}))
                     )[1],
                 }
                 for item in _items(ec2, "describe_subnets", "Subnets")
             ]
+            raw_groups = _items(ec2, "describe_security_groups", "SecurityGroups")
             groups = [
                 {
                     "securityGroupId": item["GroupId"],
@@ -265,7 +273,7 @@ def discover_aws(body, boto3_module=None):
                     "description": item.get("Description", ""),
                     "vpcId": item.get("VpcId"),
                 }
-                for item in _items(ec2, "describe_security_groups", "SecurityGroups")
+                for item in raw_groups
             ]
             zones = [
                 {"name": item["ZoneName"], "state": item.get("State", "unknown")}
@@ -273,6 +281,7 @@ def discover_aws(body, boto3_module=None):
                     Filters=[{"Name": "opt-in-status", "Values": ["opt-in-not-required", "opted-in"]}]
                 ).get("AvailabilityZones", [])
             ]
+            raw_endpoints = _items(ec2, "describe_vpc_endpoints", "VpcEndpoints")
             endpoints = [
                 {
                     "vpcEndpointId": item["VpcEndpointId"],
@@ -281,8 +290,16 @@ def discover_aws(body, boto3_module=None):
                     "state": item.get("State", "unknown"),
                     "privateDnsEnabled": item.get("PrivateDnsEnabled", False),
                 }
-                for item in _items(ec2, "describe_vpc_endpoints", "VpcEndpoints")
+                for item in raw_endpoints
             ]
+            for vpc in vpcs:
+                dependency_evidence[(region, vpc["vpcId"])] = vpc_dependency_evidence(
+                    vpc["vpcId"], region, body["accountId"], body["roleArn"].split(":")[1],
+                    raw_groups, raw_endpoints, subnets,
+                )
+            # The report uses a fixed evidence schema; do not persist raw rules or policy documents.
+            for subnet in subnets:
+                subnet.pop("egressRouteActive", None)
             nat_gateways = [
                 {
                     "natGatewayId": item["NatGatewayId"],
@@ -456,7 +473,7 @@ def discover_aws(body, boto3_module=None):
             "fetchedAt": datetime.now(timezone.utc).isoformat(),
         }
         result["onboardingReadiness"] = assess_onboarding(
-            result, role_inventory, session, body["customerId"]
+            result, role_inventory, session, body["customerId"], dependency_evidence=dependency_evidence
         )
         return result
     except ApiError:

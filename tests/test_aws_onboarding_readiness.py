@@ -208,6 +208,23 @@ def test_existing_discovery_contract_adds_report_with_same_customer_session(monk
     clients["iam"].list_roles.return_value = {"Roles": []}
     clients["ec2"].describe_availability_zones.return_value = {"AvailabilityZones": []}
     clients["ec2"].get_ebs_encryption_by_default.return_value = {"EbsEncryptionByDefault": False}
+    clients["ec2"].describe_vpcs.return_value = {"Vpcs": [{"VpcId": "vpc-test"}]}
+    clients["ec2"].describe_security_groups.return_value = {"SecurityGroups": [
+        {"GroupId": "sg-task", "VpcId": "vpc-test", "Tags": [
+            {"Key": "ManagedBy", "Value": "Navigan"},
+            {"Key": "Purpose", "Value": "PrivateClusterGitOpsBootstrap"},
+        ]},
+        {"GroupId": "sg-endpoint", "VpcId": "vpc-test", "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+             "UserIdGroupPairs": [{"GroupId": "sg-other"}]},
+        ]},
+    ]}
+    clients["ec2"].describe_vpc_endpoints.return_value = {"VpcEndpoints": [
+        {"VpcEndpointId": "vpce-test", "VpcId": "vpc-test",
+         "ServiceName": "com.amazonaws.ap-south-1.secretsmanager", "State": "available",
+         "PrivateDnsEnabled": True, "Groups": [{"GroupId": "sg-endpoint"}],
+         "PolicyDocument": '{"Statement":[],"Private":"NOT-FOR-UI"}'},
+    ]}
     clients["freetier"].get_account_plan_state.return_value = {
         "accountId": ACCOUNT,
         "accountPlanType": "FREE",
@@ -225,6 +242,12 @@ def test_existing_discovery_contract_adds_report_with_same_customer_session(monk
     assert response["regions"][0]["serviceQuotas"] == []
     assert report["status"] == "REVIEW_REQUIRED"
     assert findings(report)["ACCOUNT_PLAN", None]["status"] == "OBSERVED"
+    checks = findings(report)
+    assert checks["VPC_INSTALLER_GROUP", "ap-south-1", "vpc-test"]["status"] == "OBSERVED"
+    assert checks["VPC_SECRETS_ENDPOINT_INGRESS", "ap-south-1", "vpc-test"]["status"] == "UNKNOWN"
+    assert checks["VPC_SECRETS_ENDPOINT_POLICY", "ap-south-1", "vpc-test"]["status"] == "UNKNOWN"
+    assert "NOT-FOR-UI" not in json.dumps(response)
+    assert "IpPermissions" not in json.dumps(response)
     assert "sensitive-external-id" not in json.dumps(response)
     clients["freetier"].get_account_plan_state.assert_called_once_with()
     assert not any(call.args[0] == "freetier" for call in boto.client.call_args_list)
