@@ -131,7 +131,13 @@ const discoveredRegionSchema = z.object({
     }),
   ),
   vpcEndpoints: z.array(
-    z.object({ vpcEndpointId: z.string(), serviceName: z.string() }),
+    z.object({
+      vpcEndpointId: z.string(),
+      serviceName: z.string(),
+      vpcId: z.string().optional(),
+      state: z.string().optional(),
+      privateDnsEnabled: z.boolean().optional(),
+    }),
   ),
   natGateways: z.array(
     z.object({
@@ -193,6 +199,27 @@ const discoveredRegionSchema = z.object({
   ),
   ebsEncryptionByDefault: z.boolean(),
 });
+export const onboardingReadinessSchema = z.object({
+  schemaVersion: z.literal("1.0"),
+  customerId: z.string(),
+  accountId: z.string(),
+  roleArn: z.string(),
+  fetchedAt: z.string(),
+  status: z.enum(["BLOCKED", "REVIEW_REQUIRED"]),
+  checks: z.array(
+    z.object({
+      code: z.string(),
+      group: z.string(),
+      scope: z.enum(["ACCOUNT", "REGION", "VPC"]),
+      region: z.string().optional(),
+      vpcId: z.string().optional(),
+      status: z.enum(["VERIFIED", "OBSERVED", "BLOCKED", "UNKNOWN"]),
+      message: z.string(),
+      action: z.string(),
+    }),
+  ),
+});
+export type OnboardingReadiness = z.infer<typeof onboardingReadinessSchema>;
 export const awsDiscoverySchema = z.object({
   cloudProvider: z.literal("AWS"),
   kubernetesDistribution: z.literal("EKS"),
@@ -223,6 +250,7 @@ export const awsDiscoverySchema = z.object({
   provisioningSecrets: z.array(z.object({ name: z.string(), arn: z.string() })),
   counts: z.record(z.string(), z.number()),
   fetchedAt: z.string(),
+  onboardingReadiness: onboardingReadinessSchema.optional(),
 });
 export type AwsDiscovery = z.infer<typeof awsDiscoverySchema>;
 export const blueprintFindingSchema = z.object({

@@ -1,9 +1,11 @@
 """Bounded, read-only AWS inventory used to populate an Environment baseline."""
 
 from datetime import datetime, timezone
+from math import isfinite
 
 from navigan.shared.errors import ApiError
 from .bootstrap_access import connector_inventory
+from .onboarding_readiness import assess_onboarding, verify_discovery_identity
 from .readiness import REQUIRED_CLUSTER_POLICIES, REQUIRED_NODE_POLICIES
 
 
@@ -38,15 +40,15 @@ def _discover_service_quotas(quotas):
                 max_items=200 if service_code in {"codebuild", "fargate"} else 100,
             )
         except Exception:
-            # Fargate capacity is advisory. Some older accounts do not expose
-            # the service quota; preserve the rest of the discovery inventory.
-            if service_code != "fargate":
-                raise
+            # Each quota service is independent. The onboarding report marks
+            # unavailable evidence UNKNOWN; no failed read implies quota zero.
+            # Legacy CodeBuild capacity must not block Fargate onboarding.
             continue
         for item in items:
+            value = item.get("Value")
+            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+                continue
             if service_code in {"codebuild", "fargate"}:
-                if not isinstance(item.get("Value"), (int, float)):
-                    continue
                 if service_code == "codebuild" and item.get("QuotaCode") != "L-9D07B6EF":
                     continue
                 if service_code == "fargate" and item.get("QuotaName") != "Fargate On-Demand vCPU resource count":
@@ -55,7 +57,7 @@ def _discover_service_quotas(quotas):
                 "serviceCode": service_code,
                 "quotaCode": item.get("QuotaCode", ""),
                 "quotaName": item.get("QuotaName", ""),
-                "value": item.get("Value", 0),
+                "value": value,
                 "adjustable": item.get("Adjustable", False),
             })
     return service_quotas
@@ -110,10 +112,11 @@ def discover_aws(body, boto3_module=None):
         import boto3 as boto3_module
 
     access_stage = "assume_role"
+    session_name = f"navigan-{body['customerId']}"[:64]
     try:
         assumed = boto3_module.client("sts").assume_role(
             RoleArn=body["roleArn"],
-            RoleSessionName=f"navigan-{body['customerId']}"[:64],
+            RoleSessionName=session_name,
             ExternalId=body["externalId"],
             DurationSeconds=900,
         )
@@ -125,8 +128,7 @@ def discover_aws(body, boto3_module=None):
         )
         access_stage = "verify_assumed_identity"
         identity = session.client("sts").get_caller_identity()
-        if identity.get("Account") != body["accountId"]:
-            raise ApiError(422, "AWS_ACCOUNT_MISMATCH", "The discovery role resolved to another AWS account.")
+        verify_discovery_identity(body, identity, session_name)
 
         access_stage = "read_iam_inventory"
         iam = session.client("iam")
@@ -136,7 +138,8 @@ def discover_aws(body, boto3_module=None):
         # IAM-heavy enterprise accounts commonly exceed 100 roles. Scan up to
         # the default IAM account quota so eligible Navigan/EKS roles are not
         # silently omitted by alphabetical pagination.
-        for role in _items(iam, "list_roles", "Roles", max_items=1000):
+        role_inventory = _items(iam, "list_roles", "Roles", max_items=1000)
+        for role in role_inventory:
             name = role.get("RoleName", "")
             document = role.get("AssumeRolePolicyDocument", {})
             trust = str(document)
@@ -271,7 +274,13 @@ def discover_aws(body, boto3_module=None):
                 ).get("AvailabilityZones", [])
             ]
             endpoints = [
-                {"vpcEndpointId": item["VpcEndpointId"], "serviceName": item.get("ServiceName", "")}
+                {
+                    "vpcEndpointId": item["VpcEndpointId"],
+                    "serviceName": item.get("ServiceName", ""),
+                    "vpcId": item.get("VpcId", ""),
+                    "state": item.get("State", "unknown"),
+                    "privateDnsEnabled": item.get("PrivateDnsEnabled", False),
+                }
                 for item in _items(ec2, "describe_vpc_endpoints", "VpcEndpoints")
             ]
             nat_gateways = [
@@ -433,7 +442,7 @@ def discover_aws(body, boto3_module=None):
         counts["iamRoles"] = len(roles)
         counts["provisioningRoles"] = len(provisioning_roles)
         counts["provisioningSecrets"] = len(provisioning_secrets)
-        return {
+        result = {
             "cloudProvider": "AWS",
             "kubernetesDistribution": "EKS",
             "account": {"accountId": identity["Account"], "principalArn": identity.get("Arn", "")},
@@ -446,6 +455,10 @@ def discover_aws(body, boto3_module=None):
             "counts": counts,
             "fetchedAt": datetime.now(timezone.utc).isoformat(),
         }
+        result["onboardingReadiness"] = assess_onboarding(
+            result, role_inventory, session, body["customerId"]
+        )
+        return result
     except ApiError:
         raise
     except Exception as error:

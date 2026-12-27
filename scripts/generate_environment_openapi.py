@@ -19,6 +19,35 @@ components = {
 }
 for dist in ["EKS", "AKS", "GKE", "OKE"]:
     components[dist + "Configuration"] = schema(dist, "1.0")
+components["OnboardingReadiness"] = {
+    "type": "object",
+    "required": ["schemaVersion", "customerId", "accountId", "roleArn", "fetchedAt", "status", "checks"],
+    "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "customerId": {"type": "string"},
+        "accountId": {"type": "string"},
+        "roleArn": {"type": "string"},
+        "fetchedAt": {"type": "string", "format": "date-time"},
+        "status": {"enum": ["BLOCKED", "REVIEW_REQUIRED"]},
+        "checks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["code", "group", "scope", "status", "message", "action"],
+                "properties": {
+                    "code": {"type": "string"},
+                    "group": {"type": "string"},
+                    "scope": {"enum": ["ACCOUNT", "REGION", "VPC"]},
+                    "region": {"type": "string"},
+                    "vpcId": {"type": "string"},
+                    "status": {"enum": ["VERIFIED", "OBSERVED", "BLOCKED", "UNKNOWN"]},
+                    "message": {"type": "string"},
+                    "action": {"type": "string"},
+                },
+            },
+        },
+    },
+}
 components["Error"] = {
     "type": "object",
     "required": ["error"],
@@ -179,6 +208,11 @@ for method, suffix, model in operations:
         if not suffix or suffix.endswith(("versions", "status-history", "reviews", "audit-log"))
         else {"type": "object"}
     )
+    if suffix == "/discover/aws":
+        output = {
+            "type": "object",
+            "properties": {"onboardingReadiness": {"$ref": "#/components/schemas/OnboardingReadiness"}},
+        }
     op = {
         "operationId": method + "Environment" + "".join(w.title() for w in re.findall(r"\w+", suffix)),
         "summary": (
