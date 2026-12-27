@@ -57,6 +57,8 @@ def repository(tmp_path):
     ("migration_validation_worker/Dockerfile.dockerignore", set(), {"release-tooling"}),
     ("docs/openapi.json", set(), {"backend", "frontend", "api-contract"}),
     ("docs/design.md", set(), set()),
+    ("platform/bootstrap-executor/Dockerfile", set(), {"release-tooling"}),
+    ("platform/bootstrap-executor/install-connector.sh", set(), {"release-tooling"}),
     ("tests/test_customer.py", set(), {"backend"}),
     (".github/workflows/test.yml", set(), {"release-tooling"}),
 ])
