@@ -307,11 +307,12 @@ def record_reconciliation(db, connector, report, now, correlation):
 
 def complete_platform_bootstrap(db, connector, now, correlation):
     inventory = db.execute(
-        "SELECT status FROM cluster_management.cluster_namespace_inventories "
+        "SELECT status,connector_id FROM cluster_management.cluster_namespace_inventories "
         "WHERE cluster_id=%s",
         [connector["cluster_id"]],
     ).fetchone()
-    if not inventory or inventory["status"] != "READY":
+    if (not inventory or inventory["status"] != "READY"
+            or (inventory.get("connector_id") and inventory["connector_id"] != connector["connector_id"])):
         return
     namespace_count = db.execute(
         "SELECT count(*) AS namespace_count "
@@ -324,6 +325,9 @@ def complete_platform_bootstrap(db, connector, now, correlation):
         [connector["cluster_id"]],
     ).fetchone()
     if not cluster or cluster["status"] != "BOOTSTRAPPING":
+        return
+    attempt = (cluster.get("workflow") or {}).get("platformBootstrap") or {}
+    if attempt.get("connectorId") and attempt["connectorId"] != connector["connector_id"]:
         return
     configuration = cluster.get("configuration") or {}
     baseline = configuration.get("platformBaseline") or {}
@@ -344,6 +348,7 @@ def complete_platform_bootstrap(db, connector, now, correlation):
     workflow["platformBootstrap"] = {
         **workflow.get("platformBootstrap", {}),
         "status": "READY",
+        "failureCode": None,
         "connectorId": connector["connector_id"],
         "namespaceCount": namespace_count,
         "completedAt": now.isoformat(),

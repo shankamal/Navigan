@@ -843,12 +843,13 @@ class Repository:
         )
         now = datetime.now(timezone.utc)
         workflow = dict(cluster.get("workflow") or {})
+        start_unverified = execution.get("failureCode") == "BOOTSTRAP_EXECUTOR_START_UNVERIFIED"
         workflow["platformBootstrap"] = {
-            "status": "INSTALLING",
+            "status": "START_UNVERIFIED" if start_unverified else "INSTALLING",
             "connectorId": connector_id,
             "executionId": execution["executionId"],
             "startedAt": now.isoformat(),
-            "failureCode": None,
+            "failureCode": execution.get("failureCode") if start_unverified else None,
             "systemRepositoryCommit": commit["revision"],
         }
         next_version = cluster["version"] + 1
@@ -883,6 +884,7 @@ class Repository:
             "status": execution["status"],
             "executionId": execution["executionId"],
             "systemRepositoryCommit": commit["revision"],
+            **({"failureCode": "BOOTSTRAP_EXECUTOR_START_UNVERIFIED"} if start_unverified else {}),
             "version": next_version,
             "startedAt": now.isoformat(),
         }

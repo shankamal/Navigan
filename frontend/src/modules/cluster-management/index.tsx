@@ -2235,7 +2235,7 @@ export function ClusterAccessPage({
   const [error, setError] = useState<unknown>();
   const [connectorInstallation, setConnectorInstallation] = useState<{
     connectorId: string;
-    executionId: string;
+    executionId: string | null;
   }>();
   const access = useQuery({
     queryKey: ["cluster-access", clusterId],
@@ -2707,10 +2707,15 @@ export function ClusterAccessPage({
                       <div className="namespace-inventory-state">
                         {connectorInstallation ? (
                           <>
-                            <strong>Connector installation started</strong>
+                            <strong>
+                              {connectorInstallation.executionId
+                                ? "Connector installation started"
+                                : "Installer launch not yet verified"}
+                            </strong>
                             <span>
-                              Navigan is installing the connector through the
-                              customer-side private installer.
+                              {connectorInstallation.executionId
+                                ? "Navigan is installing the connector through the customer-side private installer."
+                                : "AWS may have accepted the installation. Check the recorded attempt in ECS; do not restart it."}
                             </span>
                             <dl className="connector-credentials">
                               <div>
@@ -2719,7 +2724,10 @@ export function ClusterAccessPage({
                               </div>
                               <div>
                                 <dt>Operation</dt>
-                                <dd>{connectorInstallation.executionId}</dd>
+                                <dd>
+                                  {connectorInstallation.executionId ||
+                                    "Launch unverified"}
+                                </dd>
                               </div>
                             </dl>
                           </>
@@ -3284,13 +3292,60 @@ export function ClusterRequestPage({ id }: { id: string }) {
     bootstrapFailed &&
     !installerId &&
     platformBootstrap.failureCode === "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED";
+  const startUnverified =
+    row.status === "BOOTSTRAPPING" &&
+    platformBootstrap.status === "START_UNVERIFIED";
+  const stageGuidance: Record<string, string> = {
+    BOOTSTRAP_EXECUTOR_START_DENIED:
+      "Verify permission to launch the approved Fargate task.",
+    BOOTSTRAP_CLUSTER_ACCESS_DENIED:
+      "Review customer EKS access-entry and security group permissions.",
+    BOOTSTRAP_SECRET_CREATE_DENIED:
+      "Check Secrets Manager creation and KMS encryption permissions.",
+    CONNECTOR_INSTALLER_NETWORK_NOT_CONFIGURED:
+      "Configure the approved private installer subnets.",
+    CONNECTOR_INSTALLER_SECURITY_GROUP_INVALID:
+      "Review the installer security group in the approved VPC.",
+    CONNECTOR_INSTALLER_NOT_CONFIGURED:
+      "Complete the customer account installer setup.",
+    BOOTSTRAP_EXECUTOR_ACCESS_DENIED:
+      "Verify the customer Fargate executor role and trust.",
+    BOOTSTRAP_EXECUTOR_INVALID: "Review the customer Fargate configuration.",
+    BOOTSTRAP_EKS_ACCESS_FAILED:
+      "Review private EKS endpoint connectivity and installer access.",
+    BOOTSTRAP_SYSTEM_NODES_NOT_READY:
+      "Verify the system worker nodes are ready.",
+    BOOTSTRAP_SECRET_ACCESS_FAILED:
+      "Check Secrets Manager endpoint connectivity, endpoint policy, IAM and KMS access.",
+    BOOTSTRAP_TOOL_DOWNLOAD_FAILED:
+      "Check installer access to the required tool downloads.",
+    BOOTSTRAP_CHART_ACCESS_FAILED:
+      "Check outbound access to the Helm chart repository.",
+    BOOTSTRAP_PLATFORM_INSTALL_FAILED:
+      "Review the platform Helm and GitOps installation logs.",
+    BOOTSTRAP_CONNECTOR_ROLLOUT_FAILED:
+      "Check connector image pull permissions, registry connectivity and pod events.",
+    BOOTSTRAP_SECRET_CLEANUP_FAILED:
+      "Ask the cloud administrator to verify removal of the attempt's temporary secret.",
+    BOOTSTRAP_EXECUTOR_IMAGE_PULL_FAILED:
+      "Check the Fargate execution role, image repository and registry network access.",
+    BOOTSTRAP_EXECUTOR_INITIALIZATION_FAILED:
+      "Check the task subnet, execution role and AWS service endpoints.",
+    BOOTSTRAP_EXECUTOR_START_FAILED:
+      "Review the stopped ECS task and its initialization status.",
+  };
+  const failureCode = textValue(platformBootstrap.failureCode, "");
+  const stageMessage = Object.hasOwn(stageGuidance, failureCode)
+    ? stageGuidance[failureCode]
+    : "";
   const bootstrapNextStep = roleDenied
     ? "Ask your cloud administrator to verify cross-account access before restarting platform bootstrap."
     : capacityExceeded
       ? "Check installer capacity in the customer AWS account and region. For Fargate, verify available on-demand vCPUs and subnet IPs. For legacy CodeBuild, verify concurrent build capacity."
-      : installerId
-        ? "Ask the platform team to review the installer execution in the customer AWS account before retrying."
-        : "Ask the platform team to check the bootstrap logs before retrying.";
+      : stageMessage ||
+        (installerId
+          ? "Ask the platform team to review the installer execution in the customer AWS account before retrying."
+          : "Ask the platform team to check the bootstrap logs before retrying.");
   const missingBootstrapFact = bootstrapFailed ? "Not recorded" : "Pending";
   const connectorReported =
     platformComponents.data?.components.some(
@@ -5625,37 +5680,43 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 <div>
                   <span className="eyebrow">PLATFORM BOOTSTRAP</span>
                   <h2>
-                    {roleDenied
-                      ? "AWS denied access to the customer provisioning role"
-                      : bootstrapFailed
-                        ? "Platform service installation failed"
-                        : row.status === "ACTIVE"
-                          ? "Platform services"
-                          : "Installing platform services"}
+                    {startUnverified
+                      ? "Installer launch not yet verified"
+                      : roleDenied
+                        ? "AWS denied access to the customer provisioning role"
+                        : bootstrapFailed
+                          ? "Platform service installation failed"
+                          : row.status === "ACTIVE"
+                            ? "Platform services"
+                            : "Installing platform services"}
                   </h2>
                   <p className="muted">
-                    {bootstrapFailed
-                      ? roleDenied
-                        ? "Cluster infrastructure is in place. The installer did not start."
-                        : installerId
-                          ? "Cluster infrastructure is in place. Platform installation did not finish."
-                          : "Cluster infrastructure is in place. No installer execution was recorded."
-                      : row.status === "ACTIVE"
-                        ? "Cluster infrastructure is in place. Review the reported platform health below."
-                        : "Navigan is installing the connector and checking platform health."}
+                    {startUnverified
+                      ? "AWS may have accepted the installation. Ask the cloud administrator to find the ECS task using the recorded connector ID. Do not restart this attempt."
+                      : bootstrapFailed
+                        ? roleDenied
+                          ? "Cluster infrastructure is in place. The installer did not start."
+                          : installerId
+                            ? "Cluster infrastructure is in place. Platform installation did not finish."
+                            : "Cluster infrastructure is in place. No installer execution was recorded."
+                        : row.status === "ACTIVE"
+                          ? "Cluster infrastructure is in place. Review the reported platform health below."
+                          : "Navigan is installing the connector and checking platform health."}
                   </p>
                 </div>
                 <span
                   className={`execution-state ${bootstrapFailed ? "failed" : row.status === "ACTIVE" ? "complete" : "running"}`}
                 >
                   <span aria-hidden="true" />
-                  {bootstrapFailed
-                    ? "Installation failed"
-                    : row.status === "ACTIVE"
-                      ? "Active"
-                      : connectorReported
-                        ? "Live · verifying platform health"
-                        : "Live · awaiting connector"}
+                  {startUnverified
+                    ? "Launch unverified"
+                    : bootstrapFailed
+                      ? "Installation failed"
+                      : row.status === "ACTIVE"
+                        ? "Active"
+                        : connectorReported
+                          ? "Live · verifying platform health"
+                          : "Live · awaiting connector"}
                 </span>
               </header>
               <dl
@@ -5746,9 +5807,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 >
                   <span aria-hidden="true" />
                   <strong>
-                    {bootstrapFailed
-                      ? "Platform health unverified"
-                      : "Platform health verified"}
+                    {row.status === "ACTIVE"
+                      ? "Platform health verified"
+                      : "Platform health unverified"}
                   </strong>
                 </div>
               </div>
@@ -5784,8 +5845,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 )}
               {installerId && (
                 <p className="notice">
-                  Use the installer execution ID above to review CodeBuild
-                  events in the customer AWS account.
+                  {installerId.includes(":ecs:")
+                    ? "Use the installer execution ID above to review ECS task logs in the customer AWS account."
+                    : "Use the installer execution ID above to review CodeBuild events in the customer AWS account."}
                 </p>
               )}
             </section>

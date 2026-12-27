@@ -1,5 +1,17 @@
 # Navigan active task
 
+## 27 December 2026 — ONB-03/04 merged; ONB-05 publication candidate
+
+PR #110 merged into main at `5c6a5ac82f80949ff4f8659c1430a5e631392519` after all five current-head workflows passed. GitHub compare verified zero tree differences from the approved head `2d1f8ff601e8821dbd72216a7e829e35838dcc35`. ONB-05 exact tested source at local `bd5afca7faf707f912893873cbca57a46165ca7c` is the publication candidate; only continuity notes change since local tests. Publish against the merged base, verify CI and await separate merge approval. Existing and new account live onboarding, PROD release and Keystone changes remain unexecuted. No customer or AWS writes.
+
+## 27 December 2026 — ONB-02 merged / ONB-03/04 CI green / ONB-05 local review
+
+PR #109 merged into main at `6dd4b92fc19eb1d46039871c84b36f4dd8617fc4`. Combined ONB-03/04 is [PR #110](https://github.com/shankamal/Navigan/pull/110), corrected head `2d1f8ff601e8821dbd72216a7e829e35838dcc35`. Initial CI failures (old preflight assertions and stale inline buildspec) were fixed and the related 32 tests passed. All five corrected-head GitHub workflows passed: 52094408706, 52094413990, 52094414087, 52094414078, 52094414042. No merge of PR #110 yet.
+
+ONB-05 local candidate strengthens the existing automatic Terraform success callback and restart path: persist uncertain Fargate launch attempts without guessing an ARN, avoid blind retry, record safe failure stages, guard current-attempt connector completion, scope and bound temporary secret cleanup, correct ECS log guidance. No new route, database migration, service or permission. Targeted 453 backend tests; full local disposable PostgreSQL backend 3,837 passed / 13 skipped (container-isolated runtime checks); complete frontend 885 tests in 86 files passed; TypeScript, changed-file formatting, inline transport, shell syntax and fatal Python lint passed. No actual OCI/image build, GitHub CI for ONB-05, AWS calls, PROD deployment, customer writes or restart.
+
+See [onboarding handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md) for implementation, remaining limitations and consolidated release/validation checklist. Next: obtain approval to merge PR #110 and publish ONB-05; reconcile against exact remote tree and run CI. A separate release approval is required after merged-source builds and exact live preview. Validate first authorized fresh account and second cluster in same account later; do not restart/delete Keystone. ONB-00 formal runtime/cleanup closure and actual cloud dependency verification remain pending.
+
 ## 27 December 2026 — ONB-01 merged / ONB-02 CI passed / ONB-03 and ONB-04 combined candidate
 
 Approved ONB-01 merge completed: PR #108 merged to main `4b1a91307475068609d10f0bc1a9128991dc14df`. ONB-02 is published as [PR #109](https://github.com/shankamal/Navigan/pull/109), exact head `60a9033f381490f20af00e7b7df065c5a4654997`. All seven workflows successful (3 push + 4 PR), mergeable, no recorded human reviews or review threads; not merged. ONB-03/04 combined local increment extends candidate VPC dependency observations, orders real secret and chart preflight before Kubernetes mutations, and adds exact pinned-image, repository role-grant and planned/attached identity-policy review to the guided setup preview. 223 targeted backend/planner tests passed; shell syntax, fatal Python lint, exact generated runtime and ZIP checks passed.

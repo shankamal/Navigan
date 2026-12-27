@@ -1615,3 +1615,36 @@ def test_manual_bootstrap_lock_and_replay(monkeypatch, state, version, replay, c
         cache.idempotency_get.assert_not_called()
     if expected == 202 and replay:
         assert result["headers"]["Idempotency-Replayed"] == "true"
+
+
+def test_apply_callback_retains_unverified_fargate_attempt(monkeypatch):
+    from io import BytesIO
+    from navigan.modules.cluster_management import status_handler
+
+    cluster = row("APPLYING")
+    cluster["workflow"] = {"currentExecution": {"mode": "apply"}}
+    cluster["execution_artifact_prefix"] = "executions/fixture"
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = cluster
+    monkeypatch.setattr(status_handler, "transaction", lambda: nullcontext(db))
+    s3 = MagicMock()
+    s3.get_object.return_value = {"Body": BytesIO(b'{"success":true,"mode":"apply"}')}
+    monkeypatch.setattr(status_handler, "s3", s3)
+    monkeypatch.setenv("TERRAFORM_ARTIFACT_BUCKET", "fixture-bucket")
+    repo = MagicMock()
+    repo.return_value.request_connector_install.return_value = {
+        "connectorId": "KCC-current", "executionId": None,
+        "status": "REQUESTED", "failureCode": "BOOTSTRAP_EXECUTOR_START_UNVERIFIED",
+        "systemRepositoryCommit": "reviewed-commit",
+    }
+    monkeypatch.setattr(status_handler, "Repository", repo)
+    monkeypatch.setattr(status_handler, "ConnectorInstaller", MagicMock())
+    result = status_handler.lambda_handler({
+        "detail": {"build-id": "fixture:build", "build-status": "SUCCEEDED"},
+    }, None)
+    assert result["status"] == "BOOTSTRAPPING"
+    workflows = [json.loads(call.args[1][0]) for call in db.execute.call_args_list
+                 if "SET workflow=%s::jsonb,updated_at" in call.args[0]]
+    assert workflows[-1]["platformBootstrap"]["status"] == "START_UNVERIFIED"
+    assert workflows[-1]["platformBootstrap"]["executionId"] is None
+    assert workflows[-1]["platformBootstrap"]["systemRepositoryCommit"] == "reviewed-commit"

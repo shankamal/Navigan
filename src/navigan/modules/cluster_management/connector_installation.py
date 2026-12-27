@@ -1,5 +1,6 @@
 """Server-side orchestration for private-cluster connector installation."""
 import json
+import logging
 import os
 import re
 
@@ -9,6 +10,8 @@ from botocore.exceptions import ClientError
 
 from navigan.shared.errors import ApiError
 from . import fargate_executor
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectorInstaller:
@@ -152,19 +155,25 @@ class ConnectorInstaller:
         customer_codebuild = None if fargate else self.client_factory("codebuild", **options)
         customer_eks = self.client_factory("eks", **options)
         customer_ec2 = self.client_factory("ec2", **options)
-        installer_group = self._ensure_cluster_network(
-            customer_eks,
-            customer_ec2,
-            cluster["cluster_name"],
-            installer.get("securityGroupId"),
-        )
-        self._ensure_cluster_access(
-            customer_eks,
-            cluster["cluster_name"],
-            service_role_arn,
-            partition,
-            cluster["cluster_id"],
-        )
+        try:
+            installer_group = self._ensure_cluster_network(
+                customer_eks,
+                customer_ec2,
+                cluster["cluster_name"],
+                installer.get("securityGroupId"),
+            )
+            self._ensure_cluster_access(
+                customer_eks,
+                cluster["cluster_name"],
+                service_role_arn,
+                partition,
+                cluster["cluster_id"],
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}:
+                raise ApiError(409, "BOOTSTRAP_CLUSTER_ACCESS_DENIED",
+                               "AWS denied the approved EKS access or installer network setup.") from None
+            raise
         secret_name = (
             f"navigan/connectors/{cluster['cluster_id']}/{connector_id}"
         )
@@ -173,18 +182,24 @@ class ConnectorInstaller:
             "githubToken": system_repository["token"],
             "githubTokenExpiresAt": system_repository.get("tokenExpiresAt"),
         }
-        secret = customer_secrets.create_secret(
-            Name=secret_name,
-            Description="Navigan private cluster connector credential",
-            SecretString=json.dumps(
-                bootstrap_credentials, sort_keys=True, separators=(",", ":")
-            ),
-            Tags=[
-                {"Key": "ManagedBy", "Value": "Navigan"},
-                {"Key": "NaviganClusterId", "Value": cluster["cluster_id"]},
-                {"Key": "NaviganConnectorId", "Value": connector_id},
-            ],
-        )
+        try:
+            secret = customer_secrets.create_secret(
+                Name=secret_name,
+                Description="Navigan private cluster connector credential",
+                SecretString=json.dumps(
+                    bootstrap_credentials, sort_keys=True, separators=(",", ":")
+                ),
+                Tags=[
+                    {"Key": "ManagedBy", "Value": "Navigan"},
+                    {"Key": "NaviganClusterId", "Value": cluster["cluster_id"]},
+                    {"Key": "NaviganConnectorId", "Value": connector_id},
+                ],
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in {"AccessDenied", "AccessDeniedException", "DecryptionFailure", "EncryptionFailure", "KMSAccessDeniedException"}:
+                raise ApiError(409, "BOOTSTRAP_SECRET_CREATE_DENIED",
+                               "AWS rejected connector secret creation or encryption. Review customer Secrets Manager and KMS permissions.") from None
+            raise
         payload = {
             "schemaVersion": "1.0",
             "clusterId": cluster["cluster_id"],
@@ -203,17 +218,35 @@ class ConnectorInstaller:
             ecs, binding, definition, subnets = fargate
             try:
                 execution_id = fargate_executor.run(ecs, binding, definition, subnets, installer_group, payload)
-            except (ApiError, ClientError) as error:
-                # Only remove a secret on a definitive rejection. A timeout or
-                # server error can mean ECS accepted the task.
-                if isinstance(error, ApiError) or error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 500) < 500:
+            except Exception as error:
+                # AWS can accept RunTask before a timeout/malformed response.
+                # Only explicit non-launch responses are safe to clean up and retry.
+                code = error.response.get("Error", {}).get("Code") if isinstance(error, ClientError) else None
+                definitive = isinstance(error, ApiError) or code in {
+                    "AccessDeniedException", "AccessDenied", "ClientException", "LimitExceededException",
+                    "PlatformTaskDefinitionIncompatibilityException", "ClusterNotFoundException",
+                    "InvalidParameterException",
+                }
+                if not definitive:
+                    # The existing repository persists REQUESTED with this exact
+                    # connector/secret and no guessed ARN. BOOTSTRAPPING fences
+                    # duplicate starts. Human reconciliation is required if no
+                    # authenticated connector report ever arrives.
+                    return {"executionId": None, "secretArn": secret["ARN"], "status": "REQUESTED",
+                            "failureCode": fargate_executor.START_UNVERIFIED}
+                try:
                     customer_secrets.delete_secret(SecretId=secret["ARN"], ForceDeleteWithoutRecovery=True)
-                if isinstance(error, ClientError):
-                    code = error.response.get("Error", {}).get("Code")
-                    if code in {"ClientException", "LimitExceededException", "PlatformTaskDefinitionIncompatibilityException", "ClusterNotFoundException"}:
-                        raise ApiError(409, "BOOTSTRAP_EXECUTOR_START_FAILED",
-                                       "AWS rejected the Fargate installer start. Review the customer ECS task configuration and capacity.") from None
-                raise
+                except Exception:
+                    logger.warning("Rejected Fargate launch credential cleanup could not be verified.")
+                    raise ApiError(409, "BOOTSTRAP_SECRET_CLEANUP_FAILED",
+                                   "AWS rejected the task and temporary credential cleanup is unverified. Review the attempt in the customer account.") from None
+                if isinstance(error, ApiError):
+                    raise
+                if code in {"AccessDenied", "AccessDeniedException"}:
+                    raise ApiError(409, "BOOTSTRAP_EXECUTOR_START_DENIED",
+                                   "AWS denied Fargate task launch. Review the customer controller permissions.") from None
+                raise ApiError(409, "BOOTSTRAP_EXECUTOR_START_FAILED",
+                               "AWS rejected the Fargate installer start. Review the customer ECS task configuration and capacity.") from None
             return {"executionId": execution_id, "secretArn": secret["ARN"], "status": "RUNNING"}
         try:
             build = customer_codebuild.start_build(
