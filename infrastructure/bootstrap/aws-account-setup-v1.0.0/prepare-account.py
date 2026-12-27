@@ -463,7 +463,8 @@ def registry_review(image, role, registry_aws):
         r"([0-9]{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com/([a-z0-9][a-z0-9/_.-]*)@(sha256:[a-f0-9]{64})",
         image or "",
     )
-    if not match or not role:
+    role_match = re.fullmatch(r"arn:aws:iam::([0-9]{12}):role/[A-Za-z0-9+=,.@_/-]+", role or "")
+    if not match or not role_match:
         # Never echo arbitrary user input (e.g. accidentally pasted credentials).
         return {
             "status": "UNKNOWN",
@@ -498,7 +499,8 @@ def registry_review(image, role, registry_aws):
         result["digestObserved"] = any(x.get("imageDigest") == digest for x in images.get("imageDetails", []))
     except (ReviewError, ValueError, KeyError, TypeError):
         result["digestObserved"] = False
-    if role.split(":")[4] == account:
+    consumer_account = role_match.group(1)
+    if consumer_account == account:
         result["action"] = "Review same-account identity pull permissions and verify a real image pull."
         return result
     try:
@@ -513,16 +515,25 @@ def registry_review(image, role, registry_aws):
         for statement in statements:
             if (
                 statement.get("Effect") == "Deny"
-                or statement.get("Condition")
                 or any(k in statement for k in ("NotAction", "NotPrincipal", "NotResource"))
             ):
                 complex_policy = True
                 continue
             principal = statement.get("Principal")
-            if (
-                statement.get("Effect") == "Allow"
-                and isinstance(principal, dict)
-                and role in as_list(principal.get("AWS"))
+            principals = as_list(principal.get("AWS")) if isinstance(principal, dict) else []
+            condition = statement.get("Condition")
+            exact_principal_condition = (
+                condition in (
+                    {"ArnEquals": {"aws:PrincipalArn": role}},
+                    {"StringEquals": {"aws:PrincipalArn": role}},
+                )
+                and any(p in (consumer_account, f"arn:aws:iam::{consumer_account}:root") for p in principals)
+            )
+            if condition and not exact_principal_condition:
+                complex_policy = True
+                continue
+            if statement.get("Effect") == "Allow" and (
+                role in principals or exact_principal_condition
             ):
                 resource = statement.get("Resource")
                 expected = f"arn:aws:ecr:{region}:{account}:repository/{repo}"

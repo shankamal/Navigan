@@ -62,6 +62,7 @@ const discovery = {
           routeTableId: "rtb-b",
           type: "PRIVATE",
           egressTarget: "nat-b",
+          egressRouteActive: true,
         },
         {
           subnetId: "subnet-c",
@@ -73,6 +74,7 @@ const discovery = {
           routeTableId: "rtb-c",
           type: "PRIVATE",
           egressTarget: "nat-b",
+          egressRouteActive: true,
         },
       ],
       securityGroups: [
@@ -184,7 +186,9 @@ async function connect() {
   fireEvent.change(screen.getByLabelText(/^External ID/), {
     target: { value: "fixture-external-id" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Fetch AWS inventory" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check account readiness" }),
+  );
   await screen.findByText(/AWS account 123456789012 connected/);
 }
 beforeEach(() => {
@@ -226,8 +230,8 @@ describe("Environment setup studio preserves workflow", () => {
       "The preview does not apply changes.",
     );
     expect(
-      screen.getByRole("button", { name: "Review and Submit" }),
-    ).toBeDisabled();
+      screen.queryByRole("button", { name: "Review and Submit" }),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save as Draft" }));
     await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
     expect(environments.create).toHaveBeenCalledWith(
@@ -270,6 +274,7 @@ describe("Environment setup studio preserves workflow", () => {
       screen.getByRole("heading", { name: "Consolidated account readiness" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Applied quota insufficient")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     fireEvent.change(screen.getByLabelText(/^External ID/), {
       target: { value: "changed-external-id" },
     });
@@ -287,30 +292,47 @@ describe("Environment setup studio preserves workflow", () => {
         regions: ["ap-south-1"],
       }),
     );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select infrastructure" }),
+    );
     const panel = container.querySelector<HTMLDetailsElement>(
-      ".environment-studio-infrastructure",
+      "details.environment-studio-infrastructure",
     )!;
     expect(panel.open).toBe(true);
     expect(
-      screen.getByRole("button", { name: "Review and Submit" }),
+      screen.getByRole("button", { name: "Apply selected baseline" }),
     ).toBeDisabled();
     const vpc = screen.getByLabelText("VPC *");
-    fireEvent.click(within(panel).getByText("Infrastructure baseline"));
-    fireEvent.click(within(panel).getByText("Infrastructure baseline"));
-    expect(vpc).toHaveValue("vpc-ready");
+    expect(vpc).toHaveValue("");
+    fireEvent.change(vpc, { target: { value: "vpc-ready" } });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Select suggested NAT-routed subnets",
+      }),
+    );
+    const clusterGroup = screen.getByLabelText(
+      "Add Cluster security groups *",
+      {
+        selector: "select",
+      },
+    );
+    const nodeGroup = screen.getByLabelText("Add Node security groups *", {
+      selector: "select",
+    });
+    fireEvent.change(clusterGroup, { target: { value: "sg-cluster" } });
+    fireEvent.change(nodeGroup, { target: { value: "sg-node" } });
+    expect(
+      screen.getByRole("button", { name: "Apply selected baseline" }),
+    ).toBeEnabled();
     fireEvent.click(
       screen.getByRole("button", { name: "Apply selected baseline" }),
     );
-    expect(
-      screen.getByRole("button", { name: "Review and Submit" }),
-    ).toBeEnabled();
     expect(environments.create).not.toHaveBeenCalled();
     expect(environments.action).not.toHaveBeenCalled();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       value: vi.fn(),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Review and Submit" }));
     expect(
       screen.getByRole("heading", { name: "Confirm the environment baseline" }),
     ).toBeInTheDocument();
@@ -340,12 +362,12 @@ describe("Environment setup studio preserves workflow", () => {
       target: { value: "fixture-external-id" },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Fetch AWS inventory" }),
+      screen.getByRole("button", { name: "Check account readiness" }),
     );
     await screen.findByText("Read-only discovery unavailable");
     expect(
-      screen.getByRole("button", { name: "Review and Submit" }),
-    ).toBeDisabled();
+      screen.queryByRole("button", { name: "Review and Submit" }),
+    ).not.toBeInTheDocument();
     expect(environments.create).not.toHaveBeenCalled();
   });
 });
@@ -366,6 +388,7 @@ it("shows both deployed callers for administrator review and clears stale accoun
   });
   mount();
   await connect();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
   const review = screen.getByLabelText("Installer trust review");
   expect(review).toHaveTextContent("Not listed");
   expect(review).toHaveTextContent("Listed in trust");

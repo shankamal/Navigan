@@ -320,6 +320,7 @@ NODE = f"arn:aws:iam::{ACCOUNT}:role/ApprovedNode"
     ("exact", "OBSERVED"), ("absent", "UNKNOWN"), ("wrong_role", "UNKNOWN"),
     ("deny", "UNKNOWN"), ("wrong_digest", "UNKNOWN"), ("wrong_account", "UNKNOWN"),
     ("denied_read", "UNKNOWN"), ("conditional", "UNKNOWN"),
+    ("exact_condition", "OBSERVED"), ("extra_condition", "UNKNOWN"), ("other_condition", "UNKNOWN"),
 ])
 def test_registry_review_exact_owner_digest_and_consumer_role(case, expected):
     calls = []
@@ -344,6 +345,13 @@ def test_registry_review_exact_owner_digest_and_consumer_role(case, expected):
                 statements.append({"Effect": "Deny", "Action": "*"})
             if case == "conditional":
                 statements[0]["Condition"] = {"StringEquals": {"aws:SourceVpc": "vpc-other"}}
+            if case in {"exact_condition", "extra_condition", "other_condition"}:
+                statements[0]["Principal"] = {"AWS": f"arn:aws:iam::{ACCOUNT}:root"}
+                statements[0]["Condition"] = {
+                    "ArnEquals": {"aws:PrincipalArn": NODE + ("Other" if case == "other_condition" else "")}
+                }
+                if case == "extra_condition":
+                    statements[0]["Condition"]["StringEquals"] = {"aws:SourceVpc": "vpc-other"}
             return {"policyText": json.dumps({"Statement": statements})}
         pytest.fail("Unexpected write or unrelated call")
 
@@ -353,6 +361,8 @@ def test_registry_review_exact_owner_digest_and_consumer_role(case, expected):
     if case in {"absent", "wrong_role", "conditional"}:
         assert report["proposedStatement"]["Principal"] == {"AWS": NODE}
         assert set(report["proposedStatement"]["Action"]) == set(setup.PULL_ACTIONS)
+    if case == "exact_condition":
+        assert "proposedStatement" not in report
     if case == "wrong_account":
         assert calls == [("sts", "get-caller-identity")]
 

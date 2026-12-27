@@ -86,14 +86,18 @@ def _subnet_routes(route_tables):
 
 
 def _route_profile(table):
-    default = next(
-        (
-            route
-            for route in (table or {}).get("Routes", [])
-            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
-            or route.get("DestinationIpv6CidrBlock") == "::/0"
-        ),
-        {},
+    routes = (table or {}).get("Routes", [])
+    defaults = [
+        route
+        for route in routes
+        if route.get("DestinationCidrBlock") == "0.0.0.0/0" or route.get("DestinationIpv6CidrBlock") == "::/0"
+    ]
+    # Any direct internet gateway default makes the subnet unsuitable for
+    # the private baseline. Prefer IPv4 when describing the selected egress.
+    public = next((route for route in defaults if route.get("GatewayId", "").startswith("igw-")), None)
+    default = public or next(
+        (route for route in defaults if route.get("DestinationCidrBlock") == "0.0.0.0/0"),
+        defaults[0] if defaults else {},
     )
     target = next(
         (
@@ -297,9 +301,7 @@ def discover_aws(body, boto3_module=None):
                     vpc["vpcId"], region, body["accountId"], body["roleArn"].split(":")[1],
                     raw_groups, raw_endpoints, subnets,
                 )
-            # The report uses a fixed evidence schema; do not persist raw rules or policy documents.
-            for subnet in subnets:
-                subnet.pop("egressRouteActive", None)
+            # Expose only the route observation boolean, never raw rules or policy documents.
             nat_gateways = [
                 {
                     "natGatewayId": item["NatGatewayId"],
