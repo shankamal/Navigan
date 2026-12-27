@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 27 December 2026 — ONB-00 baseline reconciliation / ONB-01 first increment
+
+AWS-first seamless onboarding is now the priority. Keep Keystone Active and preserve the working Fargate executor, private cluster access and existing customer workflows. The approved design uses existing Environments/Discovery API, a consolidated assessment, one guided customer-approved setup plan, reusable account-region setup, create or adopt cluster, and automated platform bootstrap. Do not add a separate service or CodeBuild dependency.
+
+Local candidate against verified GitHub main `44541b5df8ee24d4983b652964af02d81c579b7b`: additive discovery evidence contract and UI, with focused regression tests passed. See [onboarding handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md). ONB-00 source checkpoint reconciled; outstanding live closure evidence remains tracked. ONB-01 is partially implemented and not published or deployed. Next: review the exact candidate, obtain separate publication approval, run full CI and record evidence; do not merge or deploy without separate approval. Complete independent core inventory/effective-permission and runtime-path evidence in subsequent readiness increment, then ONB-02 guided setup planning. No new customer account, cluster creation, Terraform apply, IAM or PROD mutation is authorized by this checkpoint.
+
 ## 25 December 2026 — Verify the three PR #100 corrections in GitHub CI
 
 The fixes and regression tests passed locally on top of `65af393`. Publish just the reviewed changes to the existing `fix/eks-node-launch-eligibility` branch. Verify the published tree, push checks and PR checks including the isolated backend tests. Record the resulting commit and workflow evidence before a separate merge decision.

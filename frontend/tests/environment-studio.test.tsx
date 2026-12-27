@@ -232,6 +232,42 @@ describe("Environment setup studio preserves workflow", () => {
     expect(environments.discoverAws).not.toHaveBeenCalled();
     expect(environments.action).not.toHaveBeenCalled();
   });
+  it("renders readiness from the same account discovery and hides stale evidence after changing the connection", async () => {
+    vi.mocked(environments.discoverAws).mockResolvedValue({
+      ...discovery,
+      onboardingReadiness: {
+        schemaVersion: "1.0",
+        customerId: customer.customerId,
+        accountId: discovery.account.accountId,
+        roleArn: discovery.roleArn,
+        fetchedAt: discovery.fetchedAt,
+        status: "BLOCKED",
+        checks: [
+          {
+            code: "FARGATE_ON_DEMAND_QUOTA",
+            group: "Account plan & quotas",
+            scope: "REGION",
+            region: "ap-south-1",
+            status: "BLOCKED",
+            message: "Applied quota insufficient",
+            action: "Verify Fargate quota",
+          },
+        ],
+      },
+    });
+    mount();
+    await connect();
+    expect(
+      screen.getByRole("heading", { name: "Consolidated account readiness" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Applied quota insufficient")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^External ID/), {
+      target: { value: "changed-external-id" },
+    });
+    expect(
+      screen.queryByRole("heading", { name: "Consolidated account readiness" }),
+    ).not.toBeInTheDocument();
+  });
   it("opens discovered infrastructure, keeps selections on collapse, and only enables review after applying", async () => {
     const { container } = mount();
     await connect();

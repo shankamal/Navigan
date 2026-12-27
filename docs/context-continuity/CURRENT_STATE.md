@@ -1,5 +1,15 @@
 # Navigan current state
 
+## 27 December 2026 — AWS onboarding ONB-00 / ONB-01 local checkpoint
+
+The operator approved the AWS-first seamless account onboarding design and initial implementation, keeping Keystone Active and deferring creation of another cluster. GitHub `main` was verified at `44541b5df8ee24d4983b652964af02d81c579b7b`. Its continuity documents still described the 25 December recovery; subsequent operator runtime evidence is reconciled in [AWS onboarding handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md). Source fingerprints for every existing changed file match that remote baseline; the local isolated worktree has a separate history. Direct Git access was unavailable; no remote publication or live AWS access occurred.
+
+Keystone functional recovery is verified by the 27 December 14:28 IST operator screenshots: Active, platform health verified, 2/2 nodes, 22/22 pods, 44/44 replicas, 58 inventory objects. Operator release evidence confirms PROD frontend task revision 122 and customer Fargate setup. ONB-00 source recovery is complete locally; formal live evidence closure (exact successful ECS task exit, current heartbeat, secret cleanup, preserved CMP endpoint access and removal of the temporary setup grant) remains pending. Do not restart or delete the working cluster.
+
+ONB-01 first increment: existing AWS discovery response gains an additive, evidence-based onboarding readiness report; existing Environments panel renders grouped findings. No new route, service, database schema, permission grant, customer write or installer change. Exact discovery identity, independently collected quota results, observed roles, bounded account-plan read and VPC/endpoint observations are reported; effective access and execution-path checks remain UNKNOWN until real evidence. CodeBuild capacity is not a Fargate prerequisite. Existing discovery and authorization gates are preserved; the new report is advisory and does not certify an account Ready. The existing core inventory failure behavior and final setup gate are not yet changed.
+
+Local regression: 122 targeted backend/planner tests and 39 targeted frontend tests passed; TypeScript and fatal Python lint passed. Full CI, publication, merge, deployment, fresh-customer and live-path validations are pending and separately authorized. See the handoff for remaining scope and exact next action.
+
 ## 25 December 2026 — PR #100 corrections tested locally
 
 Approval covers the three review findings, regression tests and updating the existing PR for GitHub CI. The local branch `fix/pr100-recovery-review` starts at the published `65af393`. Historical local checkpoints are preserved. No merge, deployment, live cloud operation, Terraform execution or state edit.

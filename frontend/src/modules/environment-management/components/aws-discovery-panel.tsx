@@ -24,7 +24,96 @@ import type {
   AwsDiscovery,
   AwsDiscoveryInput,
   JsonValue,
+  OnboardingReadiness,
 } from "../model/types";
+
+const readinessLabels = {
+  BLOCKED: "Blocked",
+  UNKNOWN: "Needs verification",
+  OBSERVED: "Observed",
+  VERIFIED: "Verified",
+} as const;
+
+export function AccountReadinessReport({
+  report,
+  selectedVpc,
+}: {
+  report: OnboardingReadiness;
+  selectedVpc: string;
+}) {
+  const checks = report.checks.filter(
+    (check) => check.scope !== "VPC" || check.vpcId === selectedVpc,
+  );
+  const blocked = checks.filter((check) => check.status === "BLOCKED");
+  const unknown = checks.filter((check) => check.status === "UNKNOWN");
+  const observed = checks.filter(
+    (check) => check.status === "VERIFIED" || check.status === "OBSERVED",
+  );
+  const sorted = [...blocked, ...unknown, ...observed];
+  return (
+    <section
+      className="discovery-selection"
+      aria-labelledby="account-readiness-heading"
+    >
+      <div className="environment-section-heading">
+        <div>
+          <h3 id="account-readiness-heading">Consolidated account readiness</h3>
+          <p className="muted">
+            {report.accountId} · {selectedVpc || "VPC not selected"} ·{" "}
+            {formatDate(report.fetchedAt)}
+          </p>
+        </div>
+        <span className="security-chip">
+          {report.status === "BLOCKED" ? "Blockers found" : "Review required"}
+        </span>
+      </div>
+      <p>
+        {blocked.length} blocked · {unknown.length} need verification ·{" "}
+        {observed.length} observed or verified. Discovery is not setup approval
+        or live bootstrap proof.
+      </p>
+      <details open>
+        <summary>Readiness findings and required actions</summary>
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Dependency</th>
+                <th scope="col">Evidence</th>
+                <th scope="col">Required action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((check) => (
+                <tr
+                  key={
+                    check.code +
+                    ":" +
+                    (check.region ?? "account") +
+                    ":" +
+                    (check.vpcId ?? "")
+                  }
+                >
+                  <td>
+                    <strong>{check.group}</strong>
+                    <br />
+                    {check.vpcId ?? check.region ?? "Account"}
+                  </td>
+                  <td>
+                    <strong>{readinessLabels[check.status]}</strong>
+                    <br />
+                    {check.message}
+                  </td>
+                  <td>{check.action}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  );
+}
 
 export interface AwsBaselineSelection {
   vpcId: string;
@@ -590,6 +679,8 @@ export function AwsDiscoveryPanel({
     regions: ["ap-south-1"],
   });
   const [result, setResult] = useState<AwsDiscovery>();
+  const [connectionRevision, setConnectionRevision] = useState(0);
+  const [evidenceRevision, setEvidenceRevision] = useState(-1);
   const [selection, setSelection] = useState<AwsBaselineSelection>();
   const [applied, setApplied] = useState(false);
   const [infrastructureOpen, setInfrastructureOpen] = useState(false);
@@ -603,9 +694,11 @@ export function AwsDiscoveryPanel({
     Partial<Record<ManagedResourceType, string>>
   >({});
   const mutation = useMutation({
-    mutationFn: () => environments.discoverAws({ ...input, customerId }),
-    onSuccess: (value) => {
+    mutationFn: (_revision: number) =>
+      environments.discoverAws({ ...input, customerId }),
+    onSuccess: (value, revision) => {
       setResult(value);
+      setEvidenceRevision(revision);
       const next = defaultAwsBaselineSelection(value);
       if (resourceStrategy === "DEDICATED") {
         next.clusterRoleArn =
@@ -789,6 +882,7 @@ export function AwsDiscoveryPanel({
     : 0;
   const set = (key: keyof AwsDiscoveryInput, value: string | string[]) => {
     setInput((current) => ({ ...current, [key]: value }));
+    setConnectionRevision((current) => current + 1);
     setApplied(false);
   };
   const select = (change: Partial<AwsBaselineSelection>) => {
@@ -1053,7 +1147,7 @@ export function AwsDiscoveryPanel({
               (resourceStrategy === "DEDICATED" &&
                 namedResourceTypes.length !== managedResourceDefinitions.length)
             }
-            onClick={() => mutation.mutate()}
+            onClick={() => mutation.mutate(connectionRevision)}
           >
             {mutation.isPending ? (
               <RefreshCw className="animate-spin" size={17} />
@@ -1174,7 +1268,7 @@ export function AwsDiscoveryPanel({
         {mutation.error && (
           <ErrorNotice
             error={mutation.error}
-            onRetry={() => mutation.mutate()}
+            onRetry={() => mutation.mutate(connectionRevision)}
           />
         )}
       </section>
@@ -1223,6 +1317,20 @@ export function AwsDiscoveryPanel({
                   Fetched {formatDate(result.fetchedAt)}
                 </span>
               </div>
+              {result.onboardingReadiness &&
+                evidenceRevision === connectionRevision &&
+                !mutation.isPending &&
+                !mutation.error &&
+                result.onboardingReadiness.customerId === customerId &&
+                result.onboardingReadiness.accountId === input.accountId &&
+                result.onboardingReadiness.roleArn === input.roleArn &&
+                result.onboardingReadiness.fetchedAt === result.fetchedAt &&
+                region.region === input.regions[0] && (
+                  <AccountReadinessReport
+                    report={result.onboardingReadiness}
+                    selectedVpc={selection.vpcId}
+                  />
+                )}
               <div className="discovery-summary-grid">
                 <article>
                   <Network size={20} />
