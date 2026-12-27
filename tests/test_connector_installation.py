@@ -93,7 +93,8 @@ def test_installation_requires_platform_deployment_artifacts(monkeypatch):
     assert error.value.code == "CONNECTOR_INSTALLER_NOT_CONFIGURED"
 
 
-def test_token_is_written_to_customer_secret_and_not_build_metadata(monkeypatch):
+@pytest.mark.parametrize("start_error", [None, "AccountLimitExceededException", "AccessDeniedException"])
+def test_token_is_written_to_customer_secret_and_not_build_metadata(monkeypatch, start_error):
     monkeypatch.setenv(
         "CONNECTOR_IMAGE_URI",
         "123456789012.dkr.ecr.ap-south-1.amazonaws.com/connector@sha256:abc",
@@ -157,22 +158,42 @@ def test_token_is_written_to_customer_secret_and_not_build_metadata(monkeypatch)
             "ec2": ec2,
         }[name]
 
-    result = ConnectorInstaller(
-        sts=sts, secrets=platform_secrets, client_factory=clients
-    ).start(
-        cluster(),
-        snapshot(),
-        "KCC-test",
-        "one-time-secret",
-        {
-            "url": "https://github.com/customer/system",
-            "revision": "main",
-            "commit": "abc",
-            "token": "github-token",
-            "tokenExpiresAt": "2026-09-19T12:00:00Z",
-        },
-    )
+    if start_error:
+        from botocore.exceptions import ClientError
+        codebuild.start_build.side_effect = ClientError(
+            {"Error": {"Code": start_error, "Message": "private-provider-detail"}}, "StartBuild"
+        )
 
+    def start():
+        return ConnectorInstaller(
+            sts=sts, secrets=platform_secrets, client_factory=clients
+        ).start(
+            cluster(),
+            snapshot(),
+            "KCC-test",
+            "one-time-secret",
+            {
+                "url": "https://github.com/customer/system",
+                "revision": "main",
+                "commit": "abc",
+                "token": "github-token",
+                "tokenExpiresAt": "2026-09-19T12:00:00Z",
+            },
+        )
+
+    if start_error:
+        with pytest.raises(ApiError if start_error == "AccountLimitExceededException" else ClientError) as caught:
+            start()
+        customer_secrets.delete_secret.assert_called_once_with(
+            SecretId=customer_secrets.create_secret.return_value["ARN"],
+            ForceDeleteWithoutRecovery=True,
+        )
+        if start_error == "AccountLimitExceededException":
+            assert caught.value.code == "CONNECTOR_INSTALLER_CAPACITY_EXCEEDED"
+            assert caught.value.status == 409
+            assert "private-provider-detail" not in json.dumps(caught.value.payload("test"))
+        return
+    result = start()
     assert result["executionId"] == "build:123"
     secret_value = json.loads(
         customer_secrets.create_secret.call_args.kwargs["SecretString"]

@@ -28,6 +28,39 @@ def _items(client, operation, result_key, *, max_items=100, **kwargs):
         raise
 
 
+def _discover_service_quotas(quotas):
+    service_quotas = []
+    for service_code in ["eks", "ec2", "codebuild", "fargate"]:
+        try:
+            items = _items(
+                quotas, "list_service_quotas", "Quotas",
+                ServiceCode=service_code,
+                max_items=200 if service_code in {"codebuild", "fargate"} else 100,
+            )
+        except Exception:
+            # Fargate capacity is advisory. Some older accounts do not expose
+            # the service quota; preserve the rest of the discovery inventory.
+            if service_code != "fargate":
+                raise
+            continue
+        for item in items:
+            if service_code in {"codebuild", "fargate"}:
+                if not isinstance(item.get("Value"), (int, float)):
+                    continue
+                if service_code == "codebuild" and item.get("QuotaCode") != "L-9D07B6EF":
+                    continue
+                if service_code == "fargate" and item.get("QuotaName") != "Fargate On-Demand vCPU resource count":
+                    continue
+            service_quotas.append({
+                "serviceCode": service_code,
+                "quotaCode": item.get("QuotaCode", ""),
+                "quotaName": item.get("QuotaName", ""),
+                "value": item.get("Value", 0),
+                "adjustable": item.get("Adjustable", False),
+            })
+    return service_quotas
+
+
 def _name(tags):
     return next((tag.get("Value", "") for tag in tags or [] if tag.get("Key") == "Name"), "")
 
@@ -362,23 +395,7 @@ def discover_aws(body, boto3_module=None):
             ]
             access_stage = f"read_service_quotas:{region}"
             quotas = session.client("service-quotas", region_name=region)
-            service_quotas = []
-            for service_code in ["eks", "ec2"]:
-                service_quotas.extend(
-                    {
-                        "serviceCode": service_code,
-                        "quotaCode": item.get("QuotaCode", ""),
-                        "quotaName": item.get("QuotaName", ""),
-                        "value": item.get("Value", 0),
-                        "adjustable": item.get("Adjustable", False),
-                    }
-                    for item in _items(
-                        quotas,
-                        "list_service_quotas",
-                        "Quotas",
-                        ServiceCode=service_code,
-                    )
-                )
+            service_quotas = _discover_service_quotas(quotas)
             access_stage = f"read_ebs_encryption:{region}"
             ebs_encryption = ec2.get_ebs_encryption_by_default().get("EbsEncryptionByDefault", False)
             discovered_regions.append(
@@ -456,7 +473,7 @@ def discover_aws(body, boto3_module=None):
                 "read_kms_inventory": "The discovery role cannot read customer-managed KMS key inventory.",
                 "read_eks_inventory": "The discovery role cannot read EKS versions or clusters.",
                 "read_ecr_inventory": "The discovery role cannot read ECR repository inventory.",
-                "read_service_quotas": "The discovery role cannot read EKS and EC2 service quotas.",
+                "read_service_quotas": "The discovery role cannot read EKS, EC2 and installer service quotas.",
                 "read_ebs_encryption": "The discovery role cannot read the EBS encryption default.",
             }
             raise ApiError(
