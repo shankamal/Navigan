@@ -1,0 +1,30 @@
+# Navigan guided AWS account setup — preview 1.0.0
+
+Prepare one combined review of the existing, separate customer bootstrap v1.1.7 and regional Fargate installer v1.0.0 modules. No Terraform source or runtime permission is changed. The helper does **not** apply, import, change a trust/policy, request quota, start an ECS task, or mark the account ready. A Terraform plan may take a normal state lock and initialize local provider files; it is not infrastructure application.
+
+## 1. Configure once
+
+Use an authorized customer administrator CLI profile (non-root), Python 3, AWS CLI v2 supporting `configure export-credentials`, and the existing approved Terraform installation. For a new account, extract this ZIP to a private WSL/Linux directory; configure `base/terraform.tfvars` and `executor/terraform.tfvars` using their existing examples. Supply exact approved platform role ARNs, pinned executor image, customer account, customer ID and region. The provisioning External ID and two runtime role ARNs must match across both modules. Discovery uses its own External ID. Existing resources are referenced using the original module's approved values. Include a VPC in `vpc_ids` only when it has no approved installer security group.
+
+For an existing customer, do not initialize a replacement state or overwrite files in the original setup. Point to the two **original** configured state directories and selected workspaces, including their existing customer-specific values. If the executor has not been installed, use the extracted executor directory, configured separately. If resources exist without the authoritative state, stop for administrator ownership reconciliation. Never auto-import, copy state, or add a second installer group. Customers using newer/custom modules or nonstandard backends remain on their existing reviewed workflow until explicitly supported.
+
+Use distinct states, preferably customer-managed encrypted S3 backend with locking. Local or S3 state separation is checked; other backend types require separate review. The helper uses the profile's temporary credentials only in child memory. No root credential, new IAM user, broad permission grant, or credential output is required. Use an already authorized setup administrator. If reads or plans are denied, the report identifies the affected scope; no grants are created by this tool.
+
+## 2. Run one consolidated plan review
+
+From the extracted package:
+
+```bash
+python3 prepare-account.py --account YOUR_12_DIGIT_ACCOUNT --region ap-south-1 \
+  --customer YOUR_NAVIGAN_CUSTOMER_ID --profile YOUR_CUSTOMER_ADMIN_PROFILE
+```
+
+For existing states, add `--base-dir /path/to/original/base --executor-dir /path/to/original/executor`. Do not set global TF workspace, variable, data-directory or command-line overrides. Select the original workspace in each original directory using its established workflow. The helper never migrates state or selects a different workspace.
+
+A private review folder under your home contains `base.tfplan`, `executor.tfplan`, private Terraform review logs and a redacted `review.json` when the corresponding plans succeed. Both plans must be complete, bound to the same account/customer/region, with matching runtime identity and provisioning External ID. Existing no-op resources are reused; permitted creates or updates are listed. Deletes, replacements, imports, out-of-scope addresses, detached state and colliding planned names are rejected. Separate permission and dependency findings are aggregated where evidence is available, rather than reporting only one denial. A successful result is **REVIEW_REQUIRED**, not account readiness or approval. Never share the saved plans, logs, state or tfvars publicly; send only approved/redacted summary fields.
+
+## 3. Customer approval and verification
+
+Review both full saved Terraform plans locally, including trust, exact policy changes, KMS and role scopes and permitted customer requirements. Verify the plan SHA-256 values in `review.json`. After explicit customer approval, apply the exact saved plans via the existing customer Terraform workflow from their original directories (base first, executor second). Do not apply a blocked/incomplete review or re-plan automatically. If a plan or application fails, preserve the original state, inspect the actual result and prepare a fresh review before another application. Remove any separately approved temporary setup grants after successful setup. No automatic apply is implemented in this preview.
+
+Return to Navigan Environments and refresh inventory. Effective IAM/SCP permissions, service-linked roles, current regional available capacity, private endpoint SG/policy, KMS/secret path, ECR repository policy and actual runtime connectivity still need verified evidence. The helper cannot prove these from a plan. ONB-03/04/05 cover the network/registry/bootstrap gates; do not label account ready from this preview alone. No new CodeBuild dependency.

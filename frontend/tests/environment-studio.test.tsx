@@ -217,6 +217,15 @@ describe("Environment setup studio preserves workflow", () => {
     ).toHaveAttribute("href", "/environments");
     await identityFields();
     expect(
+      screen.getByRole("link", { name: "Download guided AWS account setup" }),
+    ).toHaveAttribute(
+      "href",
+      "/downloads/navigan-aws-account-setup-v1.0.0.zip",
+    );
+    expect(screen.getByLabelText("Guided AWS account setup")).toHaveTextContent(
+      "The preview does not apply changes.",
+    );
+    expect(
       screen.getByRole("button", { name: "Review and Submit" }),
     ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Save as Draft" }));
