@@ -1,5 +1,11 @@
 # Navigan active task
 
+## 27 December 2026 — Review ONB-01 PR and ONB-02 guided preview
+
+ONB-01 first increment published with verified exact diff as [PR #108](https://github.com/shankamal/Navigan/pull/108), head `a07a665490e85b01d9cd6b1beb1976388bc477d5`. All push and PR CI passed; no human review recorded yet. ONB-02 local candidate adds one standard-package plan review and existing Environments download; 200 backend/planner and 39 frontend tests passed. No separate infrastructure service or IAM grants. See [handoff](docs/NAVIGAN_AWS_ONBOARDING_2026_12_27.md#onb-01-publication-and-ci--onb-02-preview).
+
+Next: obtain authorization to publish ONB-02 as a separate candidate stacked on ONB-01 (or on merged ONB-01 only after approved merge), validate exact preimages/CI and independent review. Complete consolidated effective permission/remaining inventory evidence and scoped setup authorization review; validate actual new/existing account plans under customer authorization. Advance network/secret and registry readiness ONB-03/04, followed by automatic platform bootstrap ONB-05. Preserve old states, Keystone and current PROD. No merge, deployment or AWS execution without separate approval. No requirement for the operator to run a WSL script now.
+
 ## 27 December 2026 — ONB-00 baseline reconciliation / ONB-01 first increment
 
 AWS-first seamless onboarding is now the priority. Keep Keystone Active and preserve the working Fargate executor, private cluster access and existing customer workflows. The approved design uses existing Environments/Discovery API, a consolidated assessment, one guided customer-approved setup plan, reusable account-region setup, create or adopt cluster, and automated platform bootstrap. Do not add a separate service or CodeBuild dependency.

@@ -1167,6 +1167,26 @@ export function AwsDiscoveryPanel({
             reference in Navigan.
           </span>
         </div>
+        {customerId && (
+          <section
+            className="account-setup-next-step"
+            aria-label="Guided AWS account setup"
+          >
+            <a
+              className="button button-secondary account-setup-download"
+              href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+              download
+            >
+              <Download size={16} aria-hidden="true" />
+              Download guided AWS account setup
+            </a>
+            <p>
+              Review the base and regional Fargate plans together. Existing
+              accounts must reuse their original states. The preview does not
+              apply changes.
+            </p>
+          </section>
+        )}
         {currentTrust && !mutation.isPending && (
           <section
             className="account-setup-next-step"
