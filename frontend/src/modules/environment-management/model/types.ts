@@ -120,6 +120,7 @@ const discoveredRegionSchema = z.object({
       routeTableId: z.string(),
       type: z.enum(["PRIVATE", "PUBLIC"]),
       egressTarget: z.string(),
+      egressRouteActive: z.boolean().optional(),
     }),
   ),
   securityGroups: z.array(

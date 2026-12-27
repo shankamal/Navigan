@@ -10,10 +10,7 @@ import {
   ArrowLeft,
   Building2,
   CheckCircle2,
-  Circle,
-  ChevronDown,
-  Tag,
-  ClipboardList,
+  ChevronRight,
   Eye,
   GitBranch,
   Save,
@@ -40,6 +37,7 @@ import {
   type AwsDiscovery,
   type Environment,
   type EnvironmentInput,
+  type JsonValue,
   type Provider,
 } from "../model/types";
 import { cleanConfiguration } from "./configuration-fields";
@@ -149,6 +147,12 @@ const containerPlatformCatalogue = [
   },
 ] as const;
 
+function record(value: unknown): Record<string, JsonValue> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, JsonValue>)
+    : {};
+}
+
 function configurationCostCenter(
   configuration: EnvironmentInput["configuration"],
 ) {
@@ -210,11 +214,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     environment ? configurationCostCenter(environment.configuration) : "",
   );
   const [search, setSearch] = useState("");
-  const [hasDiscovery, setHasDiscovery] = useState(
-    Boolean(environment && Object.keys(environment.configuration).length),
-  );
+  const [hasDiscovery, setHasDiscovery] = useState(false);
   const [discovery, setDiscovery] = useState<AwsDiscovery>();
-  const [reviewing, setReviewing] = useState(false);
+  const [currentStep, setCurrentStep] = useState(0);
+  const reviewing = currentStep === 3;
   const form = useRef<HTMLFormElement>(null);
   const [customerPage, setCustomerPage] = useState(0);
   const customers = useQuery({
@@ -291,15 +294,48 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     costCenter.trim() &&
     isEks,
   );
-  const currentStep = reviewing
-    ? 4
-    : hasDiscovery
-      ? 3
-      : discovery
-        ? 2
-        : identityComplete
-          ? 1
-          : 0;
+  const canSave = Boolean(
+    !mutation.isPending &&
+    schema.data &&
+    metadata.data &&
+    input.customerId &&
+    input.environmentName.trim() &&
+    input.environmentType &&
+    providers.length &&
+    isEks,
+  );
+  const invalidateBaseline = (connectionChanged = false) => {
+    setHasDiscovery(false);
+    if (connectionChanged) setDiscovery(undefined);
+    setInput((current) => {
+      const configuration = { ...current.configuration };
+      // Do not leave references from a changed account or selection on the draft.
+      for (const key of [
+        "account",
+        "location",
+        "network",
+        "security",
+        "iam",
+        "encryption",
+        "connectivity",
+      ])
+        delete configuration[key];
+      const extensions = { ...record(configuration.extensions) };
+      delete extensions.discovery;
+      delete extensions.provisioningContract;
+      if (Object.keys(extensions).length) configuration.extensions = extensions;
+      else delete configuration.extensions;
+      return { ...current, configuration };
+    });
+  };
+  const moveTo = (step: number) => {
+    setCurrentStep(step);
+    requestAnimationFrame(() =>
+      document
+        .querySelector(".environment-stepper")
+        ?.scrollIntoView?.({ block: "start" }),
+    );
+  };
   const canEdit = identity?.roles.some((r) => r === "CLOUD_ENGINEER");
   if (!canEdit)
     return (
@@ -324,6 +360,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     value: EnvironmentInput[K],
   ) => setInput((v) => ({ ...v, [key]: value }));
   const changeCostCenter = (value: string) => {
+    if (hasDiscovery) invalidateBaseline();
     setCostCenter(value);
     setInput((current) => {
       const existingTags = current.configuration.tags;
@@ -392,45 +429,51 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             : "Environment profile creation progress"
         }
       >
-        {[
-          "Identity",
-          "Cloud connection",
-          "Infrastructure",
-          "Configuration",
-          "Review",
-        ].map((label, index) => (
-          <li
-            key={label}
-            className={index <= currentStep ? "active" : ""}
-            aria-current={index === currentStep ? "step" : undefined}
-          >
-            <span>{index + 1}</span>
-            <strong>{label}</strong>
-            <small>
-              {
-                [
-                  "Customer and details",
-                  "Account and access",
-                  "Discover and select",
-                  "Settings and tags",
-                  "Validate and submit",
-                ][index]
+        {["Connect", "Readiness", "Infrastructure", "Review & submit"].map(
+          (label, index) => (
+            <li
+              key={label}
+              className={
+                index === currentStep
+                  ? "active current"
+                  : index < currentStep
+                    ? "visited"
+                    : ""
               }
-            </small>
-          </li>
-        ))}
+              aria-current={index === currentStep ? "step" : undefined}
+            >
+              <span>
+                {index < currentStep && index !== 1 ? (
+                  <CheckCircle2 size={16} />
+                ) : (
+                  index + 1
+                )}
+              </span>
+              <strong>{label}</strong>
+            </li>
+          ),
+        )}
       </ol>
       <div className="environment-creation-layout">
         <form
           ref={form}
-          className="environment-form"
+          className={`environment-form onboard-wizard onboard-step-${currentStep}`}
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            mutation.mutate({ submitAfterSave: reviewing });
+            if (
+              reviewing &&
+              canSave &&
+              identityComplete &&
+              hasDiscovery &&
+              discovery
+            )
+              mutation.mutate({ submitAfterSave: true });
           }}
         >
           <fieldset
             disabled={mutation.isPending}
+            hidden={currentStep !== 0}
             className="panel environment-fieldset"
           >
             <legend className="sr-only">Environment identity</legend>
@@ -474,6 +517,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                       customer?.cloudProviders.filter(
                         (p) => p in distributions,
                       ) || [];
+                    invalidateBaseline(true);
                     setProviders(allowed);
                     const provider = (
                       allowed.includes("AWS") ? "AWS" : allowed[0] || "AWS"
@@ -483,7 +527,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                       customerId: e.target.value,
                       cloudProvider: provider,
                       kubernetesDistribution: distributions[provider],
-                      configuration: {},
+                      configuration: { tags: { CostCenter: costCenter } },
                     }));
                   }}
                 >
@@ -532,11 +576,12 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   value={`${input.cloudProvider}/${input.kubernetesDistribution}`}
                   onChange={(e) => {
                     if (e.target.value !== "AWS/EKS") return;
+                    invalidateBaseline(true);
                     setInput((v) => ({
                       ...v,
                       cloudProvider: "AWS",
                       kubernetesDistribution: "EKS",
-                      configuration: {},
+                      configuration: { tags: { CostCenter: costCenter } },
                     }));
                   }}
                 >
@@ -578,7 +623,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                 <select
                   required
                   value={input.environmentType}
-                  onChange={(e) => change("environmentType", e.target.value)}
+                  onChange={(e) => {
+                    if (hasDiscovery) invalidateBaseline();
+                    change("environmentType", e.target.value);
+                  }}
                 >
                   <option value="">Select type</option>
                   {metadata.data?.environmentTypes.map((v) => (
@@ -617,6 +665,11 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
           )}
           {isEks && identity?.roles.includes("CLOUD_ENGINEER") && (
             <AwsDiscoveryPanel
+              key={input.customerId + ":" + input.cloudProvider}
+              stage={currentStep}
+              identityComplete={identityComplete}
+              onStage={moveTo}
+              onInvalidate={invalidateBaseline}
               customerId={input.customerId}
               environmentType={input.environmentType}
               owner={identity.displayName}
@@ -630,56 +683,21 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   configuration: {
                     ...current.configuration,
                     ...configuration,
+                    tags: {
+                      ...record(current.configuration.tags),
+                      ...record(configuration.tags),
+                    },
+                    extensions: {
+                      ...record(current.configuration.extensions),
+                      ...record(configuration.extensions),
+                    },
                   },
                 }));
               }}
               onDiscovered={setDiscovery}
             />
           )}
-          {isEks ? (
-            <>
-              <details className="panel environment-studio-configuration">
-                <summary className="environment-studio-section-toggle">
-                  <Tag size={19} aria-hidden="true" />
-                  <strong>Configuration</strong>
-                  <span className="muted">
-                    Baseline settings and tags for this environment.
-                  </span>
-                  <small className="environment-section-status">
-                    {hasDiscovery ? "Attached to draft" : "Not started"}
-                  </small>
-                  <ChevronDown size={16} aria-hidden="true" />
-                </summary>
-                <div className="environment-studio-section-body environment-config-summary">
-                  <h3>EKS environment profile baseline</h3>
-                  <p className="muted">
-                    {hasDiscovery
-                      ? "The validated AWS baseline above is attached to this draft. Save the draft to continue its review and approval workflow."
-                      : "Connect the AWS account, review eligible resources and apply the selected baseline. Raw schema fields are intentionally hidden from this guided flow."}
-                  </p>
-                  <span
-                    className={
-                      hasDiscovery
-                        ? "security-chip"
-                        : "security-chip needs-review"
-                    }
-                  >
-                    {hasDiscovery ? "Baseline applied" : "Baseline not applied"}
-                  </span>
-                  <dl className="details-grid">
-                    <div>
-                      <dt>Environment type</dt>
-                      <dd>{input.environmentType || "Not selected"}</dd>
-                    </div>
-                    <div>
-                      <dt>Cost center</dt>
-                      <dd>{costCenter || "Not provided"}</dd>
-                    </div>
-                  </dl>
-                </div>
-              </details>
-            </>
-          ) : (
+          {!isEks && currentStep === 0 && (
             <section className="panel panel-padding environment-config">
               <h2>Container distribution not yet available</h2>
               <p className="muted">
@@ -757,87 +775,97 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   </dd>
                 </div>
                 <div>
+                  <dt>VPC</dt>
+                  <dd>
+                    {String(
+                      record(record(input.configuration.network).vpc).vpcId ||
+                        "Not selected",
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Selected private subnets</dt>
+                  <dd>
+                    {Array.isArray(
+                      record(input.configuration.network).clusterSubnets,
+                    )
+                      ? (
+                          record(input.configuration.network)
+                            .clusterSubnets as unknown[]
+                        )
+                          .map((subnet) =>
+                            String(
+                              record(subnet).name || record(subnet).subnetId,
+                            ),
+                          )
+                          .join(", ")
+                      : "Not selected"}
+                  </dd>
+                </div>
+                <div>
                   <dt>Baseline</dt>
                   <dd>
-                    {hasDiscovery ? "Verified and attached" : "Not applied"}
+                    {hasDiscovery
+                      ? "Selected and attached for review"
+                      : "Not applied"}
                   </dd>
                 </div>
               </dl>
             </section>
           )}
-          <section
-            className="panel environment-form-context environment-studio-summary"
-            aria-label="Environment context"
-          >
-            <div className="environment-summary-heading">
-              <ClipboardList size={20} aria-hidden="true" />
-              <div>
-                <h2>Environment summary</h2>
-                <p className="muted">
-                  Review the key details and completion status.
-                </p>
-              </div>
-            </div>
-            <div>
-              <small>Customer</small>
-              <strong>
-                {environment?.customerName ||
-                  customers.data?.items.find(
-                    (c) => c.customerId === input.customerId,
-                  )?.name ||
-                  "Select customer"}
-              </strong>
-            </div>
-            <div>
-              <small>Cloud / Distribution</small>
-              <strong>
-                <ProviderBadges codes={[input.cloudProvider]} compact /> /{" "}
-                {isEks && (
-                  <img
-                    src="/logos/amazoneks.svg"
-                    width={20}
-                    height={20}
-                    alt=""
-                  />
-                )}
-                {input.kubernetesDistribution}
-              </strong>
-            </div>
-            <div>
-              <small>AWS account</small>
-              <strong>{discovery?.account.accountId || "Not connected"}</strong>
-            </div>
-            <div>
-              <small>Region</small>
-              <strong>
-                {discovery?.regions[0]?.region || "Not discovered"}
-              </strong>
-            </div>
-            <div>
-              <small>Environment version</small>
-              <strong>v{environment?.version || 1} · Draft</strong>
-            </div>
-            <div className="environment-completion">
-              <h3>Completion status</h3>
-              <ul aria-label="Environment completion status">
-                {[
-                  { label: "Identity", complete: identityComplete },
-                  { label: "Cloud connection", complete: Boolean(discovery) },
-                  { label: "Infrastructure", complete: hasDiscovery },
-                ].map(({ label, complete }) => (
-                  <li key={label}>
-                    {complete ? (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    ) : (
-                      <Circle size={14} aria-hidden="true" />
-                    )}
-                    <span>{label}</span>
-                    <small>{complete ? "Complete" : "Pending"}</small>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </section>
+          {reviewing && (
+            <section className="panel panel-padding onboarding-review-plan">
+              <h2>Setup plan</h2>
+              <p>
+                Review the approved resource selections and outstanding account
+                dependencies together.
+              </p>
+              <dl className="details-grid">
+                <div>
+                  <dt>Customer</dt>
+                  <dd>
+                    {environment?.customerName ||
+                      customers.data?.items.find(
+                        (c) => c.customerId === input.customerId,
+                      )?.name ||
+                      input.customerId}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Region</dt>
+                  <dd>{discovery?.regions[0]?.region || "Not discovered"}</dd>
+                </div>
+                <div>
+                  <dt>IAM & trust</dt>
+                  <dd>Verify effective role access</dd>
+                </div>
+                <div>
+                  <dt>Network & endpoints</dt>
+                  <dd>Verify selected path and policies</dd>
+                </div>
+                <div>
+                  <dt>Fargate executor</dt>
+                  <dd>Review regional setup and capacity</dd>
+                </div>
+                <div>
+                  <dt>Registry & GitOps</dt>
+                  <dd>Verify image pulls and repository access</dd>
+                </div>
+              </dl>
+              <a
+                className="button button-secondary"
+                href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+                download
+              >
+                Download guided AWS account setup
+              </a>
+              <p className="notice">
+                Submitting requests Platform Architect review only. Outstanding
+                verification must be resolved before provisioning; no Terraform
+                apply is initiated here.
+              </p>
+            </section>
+          )}
           <div className="environment-actions environment-save-bar">
             <div>
               <strong>
@@ -854,15 +882,14 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               </p>
             </div>
             <div className="environment-save-buttons">
-              {reviewing && (
+              {currentStep > 0 && (
                 <Button
                   type="button"
                   variant="secondary"
                   disabled={mutation.isPending}
-                  onClick={() => setReviewing(false)}
+                  onClick={() => moveTo(currentStep - 1)}
                 >
-                  <ArrowLeft size={17} aria-hidden="true" />
-                  Back to edit
+                  <ArrowLeft size={17} /> Back
                 </Button>
               )}
               <Link
@@ -875,65 +902,56 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               >
                 Cancel
               </Link>
-              {!reviewing && (
-                <>
-                  <Button
-                    type="button"
-                    disabled={
-                      mutation.isPending ||
-                      !schema.data ||
-                      !metadata.data ||
-                      !input.customerId ||
-                      !input.environmentName ||
-                      !input.environmentType ||
-                      !providers.length ||
-                      !isEks
-                    }
-                    onClick={() => mutation.mutate({ submitAfterSave: false })}
-                  >
-                    <Save size={17} aria-hidden="true" />
-                    {mutation.isPending
-                      ? "Saving…"
-                      : environment
-                        ? "Save revision"
-                        : "Save as Draft"}
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={
-                      mutation.isPending ||
-                      !schema.data ||
-                      !metadata.data ||
-                      !input.customerId ||
-                      !input.environmentName ||
-                      !input.environmentType ||
-                      !costCenter.trim() ||
-                      !hasDiscovery ||
-                      !providers.length ||
-                      !isEks
-                    }
-                    onClick={() => {
-                      if (form.current?.reportValidity()) {
-                        setReviewing(true);
-                        requestAnimationFrame(() =>
-                          document
-                            .querySelector(".environment-review-panel")
-                            ?.scrollIntoView({
-                              behavior: "smooth",
-                              block: "center",
-                            }),
-                        );
-                      }
-                    }}
-                  >
-                    <Eye size={17} aria-hidden="true" />
-                    Review and Submit
-                  </Button>
-                </>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={!canSave}
+                onClick={() => mutation.mutate({ submitAfterSave: false })}
+              >
+                <Save size={17} />
+                {mutation.isPending
+                  ? "Saving…"
+                  : environment
+                    ? "Save revision"
+                    : "Save as Draft"}
+              </Button>
+              {currentStep === 0 && discovery && (
+                <Button
+                  type="button"
+                  disabled={!identityComplete}
+                  onClick={() => moveTo(1)}
+                >
+                  Review readiness <ChevronRight size={16} />
+                </Button>
+              )}
+              {currentStep === 1 && (
+                <Button
+                  type="button"
+                  disabled={!discovery || !identityComplete}
+                  onClick={() => moveTo(2)}
+                >
+                  Select infrastructure <ChevronRight size={16} />
+                </Button>
+              )}
+              {currentStep === 2 && (
+                <Button
+                  type="button"
+                  disabled={
+                    !canSave || !identityComplete || !hasDiscovery || !discovery
+                  }
+                  onClick={() => moveTo(3)}
+                >
+                  Review and Submit <ChevronRight size={16} />
+                </Button>
               )}
               {reviewing && (
-                <Button type="submit" disabled={mutation.isPending}>
-                  <Send size={17} aria-hidden="true" />
+                <Button
+                  type="submit"
+                  disabled={
+                    !canSave || !identityComplete || !hasDiscovery || !discovery
+                  }
+                >
+                  <Send size={17} />
                   {mutation.isPending ? "Submitting…" : "Submit for Review"}
                 </Button>
               )}

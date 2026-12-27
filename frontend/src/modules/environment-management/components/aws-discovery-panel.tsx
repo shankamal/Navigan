@@ -1,8 +1,8 @@
 "use client";
 
 import { EnvironmentRing } from "./environment-metrics";
-import { useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMemo, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -24,6 +24,7 @@ import type {
   AwsDiscovery,
   AwsDiscoveryInput,
   JsonValue,
+  Environment,
   OnboardingReadiness,
 } from "../model/types";
 
@@ -42,75 +43,113 @@ export function AccountReadinessReport({
   selectedVpc: string;
 }) {
   const checks = report.checks.filter(
-    (check) => check.scope !== "VPC" || check.vpcId === selectedVpc,
+    (check) =>
+      check.scope !== "VPC" || !selectedVpc || check.vpcId === selectedVpc,
   );
   const blocked = checks.filter((check) => check.status === "BLOCKED");
   const unknown = checks.filter((check) => check.status === "UNKNOWN");
   const observed = checks.filter(
     (check) => check.status === "VERIFIED" || check.status === "OBSERVED",
   );
-  const sorted = [...blocked, ...unknown, ...observed];
+  const pending = [...blocked, ...unknown];
+  const groups = [...new Set(pending.map((check) => check.group))];
+  const renderFindings = (findings: typeof checks) =>
+    findings.map((check) => (
+      <article
+        className="onboarding-finding"
+        key={
+          check.code +
+          ":" +
+          (check.region ?? "account") +
+          ":" +
+          (check.vpcId ?? "")
+        }
+      >
+        <strong>
+          {readinessLabels[check.status]} ·{" "}
+          {check.vpcId ?? check.region ?? "Account"}
+        </strong>
+        <p>{check.message}</p>
+        <small>{check.action}</small>
+      </article>
+    ));
   return (
     <section
-      className="discovery-selection"
+      className="discovery-selection onboarding-readiness"
       aria-labelledby="account-readiness-heading"
     >
       <div className="environment-section-heading">
         <div>
           <h3 id="account-readiness-heading">Consolidated account readiness</h3>
           <p className="muted">
-            {report.accountId} · {selectedVpc || "VPC not selected"} ·{" "}
+            {report.accountId} · {selectedVpc || "All candidate VPCs"} ·{" "}
             {formatDate(report.fetchedAt)}
           </p>
         </div>
-        <span className="security-chip">
-          {report.status === "BLOCKED" ? "Blockers found" : "Review required"}
+        <span className="security-chip needs-review">
+          {blocked.length ? "Blockers found" : "Review required"}
         </span>
       </div>
-      <p>
-        {blocked.length} blocked · {unknown.length} need verification ·{" "}
-        {observed.length} observed or verified. Discovery is not setup approval
-        or live bootstrap proof.
+      <div className="onboarding-readiness-metrics">
+        <article>
+          <strong>{observed.length}</strong>
+          <span>Observed or verified</span>
+        </article>
+        <article className="needs-review">
+          <strong>{unknown.length}</strong>
+          <span>Need verification</span>
+        </article>
+        <article className={blocked.length ? "needs-review" : ""}>
+          <strong>{blocked.length}</strong>
+          <span>Blocked</span>
+        </article>
+      </div>
+      <p className="muted">
+        Discovery is not setup approval or live bootstrap proof.
       </p>
-      <details open>
-        <summary>Readiness findings and required actions</summary>
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Dependency</th>
-                <th scope="col">Evidence</th>
-                <th scope="col">Required action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((check) => (
-                <tr
-                  key={
-                    check.code +
-                    ":" +
-                    (check.region ?? "account") +
-                    ":" +
-                    (check.vpcId ?? "")
-                  }
-                >
-                  <td>
-                    <strong>{check.group}</strong>
-                    <br />
-                    {check.vpcId ?? check.region ?? "Account"}
-                  </td>
-                  <td>
-                    <strong>{readinessLabels[check.status]}</strong>
-                    <br />
-                    {check.message}
-                  </td>
-                  <td>{check.action}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="onboarding-readiness-layout">
+        <div>
+          <h4>Readiness findings and required actions</h4>
+          {groups.map((group) => (
+            <details key={group} className="onboarding-finding-group">
+              <summary>
+                <strong>{group}</strong>
+                <span>
+                  {pending.filter((check) => check.group === group).length} to
+                  review
+                </span>
+                <ChevronDown size={16} />
+              </summary>
+              {renderFindings(pending.filter((check) => check.group === group))}
+            </details>
+          ))}
+          <details className="onboarding-finding-group">
+            <summary>
+              Observed details ({observed.length}) <ChevronDown size={16} />
+            </summary>
+            {renderFindings(observed)}
+          </details>
         </div>
-      </details>
+        <aside className="onboarding-next-steps">
+          <h4>Required next steps</h4>
+          <ul>
+            {groups.map((group) => (
+              <li key={group}>{group} — review open findings</li>
+            ))}
+          </ul>
+          <a
+            className="button button-secondary"
+            href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+            download
+          >
+            Review guided setup plan <Download size={16} />
+          </a>
+          <p className="muted">
+            Review both original Terraform states and the scoped network and
+            registry changes together. No automatic apply.
+          </p>
+        </aside>
+      </div>
     </section>
   );
 }
@@ -215,9 +254,35 @@ function privateSubnetsForVpc(discovery: AwsDiscovery, vpcId: string) {
   );
 }
 
-function preferredSubnets(discovery: AwsDiscovery, vpcId: string) {
-  const byZone = new Map<string, (typeof discovery.regions)[0]["subnets"][0]>();
-  for (const subnet of privateSubnetsForVpc(discovery, vpcId)) {
+type Region = AwsDiscovery["regions"][number];
+function availableNatForSubnet(
+  region: Region,
+  subnet: Region["subnets"][number],
+) {
+  return (
+    subnet.egressRouteActive === true &&
+    region.natGateways.some(
+      (nat) =>
+        nat.vpcId === subnet.vpcId &&
+        nat.state === "available" &&
+        nat.natGatewayId === subnet.egressTarget,
+    )
+  );
+}
+
+export function recommendedPrivateSubnets(
+  discovery: AwsDiscovery,
+  vpcId: string,
+) {
+  const region = discovery.regions[0];
+  const byZone = new Map<string, Region["subnets"][number]>();
+  const eligible = privateSubnetsForVpc(discovery, vpcId).filter(
+    (subnet) =>
+      !subnet.mapPublicIpOnLaunch &&
+      subnet.availableIpAddressCount > 0 &&
+      availableNatForSubnet(region, subnet),
+  );
+  for (const subnet of eligible) {
     const current = byZone.get(subnet.availabilityZone);
     if (
       !current ||
@@ -230,60 +295,102 @@ function preferredSubnets(discovery: AwsDiscovery, vpcId: string) {
     .slice(0, 3);
 }
 
+function eligibleEgress(region: Region, vpcId: string) {
+  const endpoints = region.vpcEndpoints.filter(
+    (item) => item.vpcId === vpcId && item.state === "available",
+  );
+  const has = (service: string) =>
+    endpoints.some(
+      (item) =>
+        item.serviceName === `com.amazonaws.${region.region}.${service}` &&
+        (service === "s3" || item.privateDnsEnabled === true),
+    );
+  return {
+    nat: region.natGateways.some(
+      (item) => item.vpcId === vpcId && item.state === "available",
+    ),
+    endpoints: ["ecr.api", "ecr.dkr", "s3", "sts", "secretsmanager"].every(has),
+  };
+}
+
 export function defaultAwsBaselineSelection(
   discovery: AwsDiscovery,
 ): AwsBaselineSelection {
   const region = discovery.regions[0];
-  const rankedVpcs = region.vpcs
-    .map((vpc) => ({
-      vpc,
-      zones: new Set(
-        privateSubnetsForVpc(discovery, vpc.vpcId).map(
-          (item) => item.availabilityZone,
-        ),
-      ).size,
-      addresses: privateSubnetsForVpc(discovery, vpc.vpcId).reduce(
-        (sum, item) => sum + item.availableIpAddressCount,
-        0,
-      ),
-    }))
-    .sort(
-      (a, b) =>
-        Number(b.zones >= 2) - Number(a.zones >= 2) ||
-        b.zones - a.zones ||
-        b.addresses - a.addresses ||
-        Number(a.vpc.isDefault) - Number(b.vpc.isDefault),
-    );
-  const vpcId = rankedVpcs[0]?.vpc.vpcId || "";
-  const groups = region.securityGroups.filter((item) => item.vpcId === vpcId);
-  const clusterRole = discovery.iamRoles.find(
+  const clusterRoles = discovery.iamRoles.filter(
     (item) => item.roleType === "CLUSTER" && item.eligibility === "READY",
   );
-  const nodeRole = discovery.iamRoles.find(
+  const nodeRoles = discovery.iamRoles.filter(
     (item) => item.roleType === "NODE" && item.eligibility === "READY",
   );
-  const hasNat = region.natGateways.some(
-    (item) => item.vpcId === vpcId && item.state === "available",
-  );
+  const keys = region.kmsKeys.filter((item) => item.eligibility === "READY");
   return {
-    vpcId,
-    subnetIds: preferredSubnets(discovery, vpcId).map((item) => item.subnetId),
-    clusterSecurityGroupIds: groups[0] ? [groups[0].securityGroupId] : [],
-    nodeSecurityGroupIds: groups[1]
-      ? [groups[1].securityGroupId]
-      : groups[0]
-        ? [groups[0].securityGroupId]
-        : [],
-    clusterRoleArn: clusterRole?.roleArn || "",
-    nodeRoleArn: nodeRole?.roleArn || "",
-    kmsKeyArn:
-      region.kmsKeys.find((item) => item.eligibility === "READY")?.keyArn || "",
-    egressMode: hasNat
-      ? "NAT"
-      : region.vpcEndpoints.length >= 3
-        ? "PRIVATE_ENDPOINTS"
-        : "",
+    vpcId: region.vpcs.length === 1 ? region.vpcs[0].vpcId : "",
+    subnetIds: [],
+    clusterSecurityGroupIds: [],
+    nodeSecurityGroupIds: [],
+    clusterRoleArn: clusterRoles.length === 1 ? clusterRoles[0].roleArn : "",
+    nodeRoleArn: nodeRoles.length === 1 ? nodeRoles[0].roleArn : "",
+    kmsKeyArn: keys.length === 1 ? keys[0].keyArn : "",
+    egressMode: "",
   };
+}
+
+// Reuse only the exact active approved revision in the same tenant, account and
+// region. Revalidate every selected reference against fresh discovery, never copy
+// credentials, provisioning references, tags or arbitrary configuration.
+export function reusableAwsBaseline(
+  environment: Environment,
+  discovery: AwsDiscovery,
+  customerId: string,
+): AwsBaselineSelection | undefined {
+  if (
+    environment.customerId !== customerId ||
+    environment.status !== "ACTIVE" ||
+    environment.approvedStatus !== "ACTIVE" ||
+    environment.approvedVersion !== environment.version ||
+    environment.cloudProvider !== "AWS" ||
+    environment.kubernetesDistribution !== "EKS"
+  )
+    return;
+  const record = (v: unknown): Record<string, unknown> =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : {};
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const ids = (v: unknown, key: string) =>
+    Array.isArray(v) ? v.map((item) => str(record(item)[key])) : [];
+  const c = environment.configuration;
+  const network = record(c.network),
+    security = record(c.security),
+    iam = record(c.iam);
+  if (
+    record(c.account).accountId !== discovery.account.accountId ||
+    record(c.location).region !== discovery.regions[0].region
+  )
+    return;
+  const cluster = ids(network.clusterSubnets, "subnetId"),
+    nodes = ids(network.nodeSubnets, "subnetId");
+  if (JSON.stringify([...cluster].sort()) !== JSON.stringify([...nodes].sort()))
+    return;
+  const mode = record(c.connectivity).egressMode;
+  if (mode !== "NAT" && mode !== "PRIVATE_ENDPOINTS") return;
+  const selection: AwsBaselineSelection = {
+    vpcId: str(record(network.vpc).vpcId),
+    subnetIds: cluster,
+    clusterSecurityGroupIds: ids(
+      security.clusterSecurityGroups,
+      "securityGroupId",
+    ),
+    nodeSecurityGroupIds: ids(security.nodeSecurityGroups, "securityGroupId"),
+    clusterRoleArn: str(record(iam.clusterRole).roleArn),
+    nodeRoleArn: str(record(iam.nodeRole).roleArn),
+    kmsKeyArn: str(record(record(c.encryption).nodeVolumeKmsKey).keyArn),
+    egressMode: mode,
+  };
+  return validateAwsBaselineSelection(discovery, selection, "review").ready
+    ? selection
+    : undefined;
 }
 
 export function validateAwsBaselineSelection(
@@ -299,7 +406,11 @@ export function validateAwsBaselineSelection(
     selectedSubnets.map((item) => item.availabilityZone),
   );
   const allPrivate = selectedSubnets.every(
-    (item) => item.type === "PRIVATE" && item.vpcId === selection.vpcId,
+    (item) =>
+      item.type === "PRIVATE" &&
+      item.vpcId === selection.vpcId &&
+      !item.mapPublicIpOnLaunch &&
+      item.availableIpAddressCount > 0,
   );
   const clusterGroupsValid = selection.clusterSecurityGroupIds.every((id) =>
     region.securityGroups.some(
@@ -356,7 +467,10 @@ export function validateAwsBaselineSelection(
       id: "subnets",
       label: "Private subnets",
       passed:
-        selectedSubnets.length >= 2 && selectedZones.size >= 2 && allPrivate,
+        selectedSubnets.length >= 2 &&
+        selectedSubnets.length === selection.subnetIds.length &&
+        selectedZones.size >= 2 &&
+        allPrivate,
       details: `${selectedSubnets.length} selected across ${selectedZones.size} availability zones`,
     },
     {
@@ -389,12 +503,19 @@ export function validateAwsBaselineSelection(
     {
       id: "egress",
       label: "Private connectivity",
-      passed: Boolean(selection.egressMode),
+      passed:
+        selection.egressMode === "NAT"
+          ? selectedSubnets.length >= 2 &&
+            selectedSubnets.every((subnet) =>
+              availableNatForSubnet(region, subnet),
+            )
+          : selection.egressMode === "PRIVATE_ENDPOINTS" &&
+            eligibleEgress(region, selection.vpcId).endpoints,
       details:
         selection.egressMode === "NAT"
-          ? "Outbound access through an available NAT gateway"
+          ? "Selected subnets must have an observed active route to an available NAT gateway in this VPC; live access still requires verification"
           : selection.egressMode === "PRIVATE_ENDPOINTS"
-            ? "Outbound access through VPC endpoints"
+            ? "Required available endpoints in selected VPC observed; verify endpoint policies, DNS and GitOps access"
             : "No eligible egress option discovered",
     },
     {
@@ -474,11 +595,23 @@ export function baselineFrom(
         roleArn: discovery.roleArn,
         selectedVpcEndpointServices:
           selection.egressMode === "PRIVATE_ENDPOINTS"
-            ? region.vpcEndpoints.map((item) => item.serviceName)
+            ? region.vpcEndpoints
+                .filter(
+                  (item) =>
+                    item.vpcId === selection.vpcId &&
+                    item.state === "available",
+                )
+                .map((item) => item.serviceName)
             : [],
         selectedNatGatewayIds:
           selection.egressMode === "NAT"
-            ? selectedNatGateways.map((item) => item.natGatewayId)
+            ? selectedNatGateways
+                .filter((item) =>
+                  subnets.some(
+                    (subnet) => subnet.egressTarget === item.natGatewayId,
+                  ),
+                )
+                .map((item) => item.natGatewayId)
             : [],
       },
       provisioningContract: {
@@ -661,6 +794,10 @@ export function AwsDiscoveryPanel({
   baselineApplied = false,
   onApply,
   onDiscovered,
+  stage = 0,
+  onInvalidate,
+  identityComplete = true,
+  onStage,
 }: {
   customerId: string;
   environmentType: string;
@@ -670,6 +807,10 @@ export function AwsDiscoveryPanel({
   baselineApplied?: boolean;
   onApply: (configuration: Record<string, JsonValue>) => void;
   onDiscovered?: (discovery: AwsDiscovery) => void;
+  stage?: number;
+  onInvalidate?: (connectionChanged?: boolean) => void;
+  identityComplete?: boolean;
+  onStage?: (stage: number) => void;
 }) {
   const [input, setInput] = useState<AwsDiscoveryInput>({
     customerId,
@@ -684,6 +825,27 @@ export function AwsDiscoveryPanel({
   const [selection, setSelection] = useState<AwsBaselineSelection>();
   const [applied, setApplied] = useState(false);
   const [infrastructureOpen, setInfrastructureOpen] = useState(false);
+  const revisionRef = useRef(0);
+  const selectionRevision = useRef(0);
+  const [reuseOpen, setReuseOpen] = useState(false);
+  const [reuseError, setReuseError] = useState("");
+  const [reuseId, setReuseId] = useState("");
+  const [accountReuseOpen, setAccountReuseOpen] = useState(false);
+  const [accountReuseId, setAccountReuseId] = useState("");
+  const [accountReuseError, setAccountReuseError] = useState("");
+  const approved = useQuery({
+    queryKey: ["onboarding-approved-baselines", customerId],
+    queryFn: () =>
+      environments.list({
+        customerId,
+        status: "ACTIVE",
+        cloudProvider: "AWS",
+        page: 0,
+        pageSize: 50,
+        sort: "environmentName,asc",
+      }),
+    enabled: (reuseOpen || accountReuseOpen) && Boolean(customerId),
+  });
   const [resourceStrategy, setResourceStrategy] =
     useState<ResourceStrategy>("EXISTING");
   const [setupChoice, setSetupChoice] = useState<"MANUAL" | "PLATFORM">(
@@ -694,9 +856,22 @@ export function AwsDiscoveryPanel({
     Partial<Record<ManagedResourceType, string>>
   >({});
   const mutation = useMutation({
-    mutationFn: (_revision: number) =>
-      environments.discoverAws({ ...input, customerId }),
+    mutationFn: async (_revision: number) => {
+      const requested = { ...input, customerId };
+      const value = await environments.discoverAws(requested);
+      if (
+        value.account.accountId !== requested.accountId ||
+        value.roleArn !== requested.roleArn ||
+        value.regions[0]?.region !== requested.regions[0]
+      ) {
+        throw new Error(
+          "Discovery returned a different account, role or region. Reconnect before continuing.",
+        );
+      }
+      return value;
+    },
     onSuccess: (value, revision) => {
+      if (revision !== revisionRef.current) return;
       setResult(value);
       setEvidenceRevision(revision);
       const next = defaultAwsBaselineSelection(value);
@@ -726,8 +901,24 @@ export function AwsDiscoveryPanel({
       setApplied(false);
       setInfrastructureOpen(true);
       onDiscovered?.(value);
+      onStage?.(1);
     },
   });
+  const currentEvidence =
+    !!result &&
+    evidenceRevision === connectionRevision &&
+    !mutation.isPending &&
+    !mutation.error &&
+    result.account.accountId === input.accountId &&
+    result.roleArn === input.roleArn &&
+    result.regions[0]?.region === input.regions[0];
+  const refreshDiscovery = () => {
+    revisionRef.current += 1;
+    setConnectionRevision(revisionRef.current);
+    setApplied(false);
+    onInvalidate?.(true);
+    mutation.mutate(revisionRef.current);
+  };
   const region = result?.regions[0];
   const readyClusterRoles =
     result?.iamRoles.filter(
@@ -882,19 +1073,31 @@ export function AwsDiscoveryPanel({
     : 0;
   const set = (key: keyof AwsDiscoveryInput, value: string | string[]) => {
     setInput((current) => ({ ...current, [key]: value }));
-    setConnectionRevision((current) => current + 1);
+    revisionRef.current += 1;
+    setConnectionRevision(revisionRef.current);
     setApplied(false);
+    onInvalidate?.(true);
   };
   const select = (change: Partial<AwsBaselineSelection>) => {
+    selectionRevision.current += 1;
     setSelection((current) => (current ? { ...current, ...change } : current));
     setApplied(false);
+    onInvalidate?.();
   };
   const apply = () => {
-    if (!result || !selection || !readiness?.ready) return;
+    if (
+      !currentEvidence ||
+      !result ||
+      !selection ||
+      !readiness?.ready ||
+      !identityComplete
+    )
+      return;
     onApply(
       baselineFrom(result, selection, environmentType, owner, costCenter),
     );
     setApplied(true);
+    onStage?.(3);
   };
   const chooseResourceStrategy = (strategy: ResourceStrategy) => {
     setResourceStrategy(strategy);
@@ -904,10 +1107,14 @@ export function AwsDiscoveryPanel({
         : {},
     );
     setAutomaticSetupConfirmed(false);
+    revisionRef.current += 1;
+    setConnectionRevision(revisionRef.current);
     setApplied(false);
+    onInvalidate?.(true);
   };
   const trust = result?.connectorTrust;
   const currentTrust =
+    currentEvidence &&
     trust &&
     trust.customerId === customerId &&
     trust.accountId === input.accountId &&
@@ -934,17 +1141,89 @@ export function AwsDiscoveryPanel({
   };
   const availableEgress =
     region && selection
-      ? {
-          nat: region.natGateways.some(
-            (item) =>
-              item.vpcId === selection.vpcId && item.state === "available",
-          ),
-          endpoints: region.vpcEndpoints.length >= 3,
-        }
+      ? eligibleEgress(region, selection.vpcId)
       : { nat: false, endpoints: false };
+  const accountReuseMutation = useMutation({
+    mutationFn: async ({ id }: { id: string; revision: number }) =>
+      environments.get(id),
+    onSuccess: (value, request) => {
+      if (request.revision !== revisionRef.current) return;
+      const record = (v: unknown): Record<string, unknown> =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? (v as Record<string, unknown>)
+          : {};
+      const accountId = record(value.configuration.account).accountId;
+      const region = record(value.configuration.location).region;
+      const role = record(
+        record(value.configuration.extensions).discovery,
+      ).roleArn;
+      if (
+        value.customerId !== customerId ||
+        value.status !== "ACTIVE" ||
+        value.approvedStatus !== "ACTIVE" ||
+        value.approvedVersion !== value.version ||
+        value.cloudProvider !== "AWS" ||
+        value.kubernetesDistribution !== "EKS" ||
+        typeof accountId !== "string" ||
+        !/^[0-9]{12}$/.test(accountId) ||
+        typeof region !== "string" ||
+        ![
+          "ap-south-1",
+          "ap-southeast-1",
+          "eu-west-1",
+          "us-east-1",
+          "us-west-2",
+        ].includes(region) ||
+        typeof role !== "string" ||
+        !role.startsWith(`arn:aws:iam::${accountId}:role/`)
+      ) {
+        setAccountReuseError(
+          "The selected environment has no matching approved AWS connection. Enter the authorized account details manually.",
+        );
+        return;
+      }
+      revisionRef.current += 1;
+      setConnectionRevision(revisionRef.current);
+      setInput({
+        customerId,
+        accountId,
+        regions: [region],
+        roleArn: role,
+        externalId: "",
+      });
+      setApplied(false);
+      onInvalidate?.(true);
+      setAccountReuseError("");
+    },
+  });
+  const reuseMutation = useMutation({
+    mutationFn: async ({
+      id,
+    }: {
+      id: string;
+      revision: number;
+      selectionRevision: number;
+    }) => environments.get(id),
+    onSuccess: (value, request) => {
+      if (request.revision !== revisionRef.current) return;
+      if (request.selectionRevision !== selectionRevision.current) return;
+      const reused =
+        currentEvidence &&
+        result &&
+        reusableAwsBaseline(value, result, customerId);
+      if (!reused || resourceStrategy !== "EXISTING") {
+        setReuseError(
+          "The approved baseline no longer matches the current account, region or discovered resources. Select resources explicitly.",
+        );
+        return;
+      }
+      select(reused);
+      setReuseError("");
+    },
+  });
   return (
-    <div className="environment-discovery-layout">
-      <section className="panel aws-discovery-panel">
+    <div className={`environment-discovery-layout onboarding-stage-${stage}`}>
+      <section className="panel aws-discovery-panel" hidden={stage !== 0}>
         <div className="environment-section-heading">
           <div className="environment-cloud-logos" aria-hidden="true">
             <img
@@ -965,6 +1244,73 @@ export function AwsDiscoveryPanel({
             <LockKeyhole size={15} /> STS temporary access
           </span>
         </div>
+        <div className="onboarding-reuse-options">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setAccountReuseOpen(true)}
+          >
+            Use existing account
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setAccountReuseOpen(false);
+              setAccountReuseId("");
+              setAccountReuseError("");
+            }}
+          >
+            Connect account manually
+          </Button>
+        </div>
+        {accountReuseOpen && (
+          <div className="account-setup-next-step">
+            <label className="field">
+              Existing approved environment
+              <select
+                value={accountReuseId}
+                onChange={(event) => setAccountReuseId(event.target.value)}
+              >
+                <option value="">Select existing environment</option>
+                {approved.data?.items
+                  .filter(
+                    (item) =>
+                      item.customerId === customerId &&
+                      item.status === "ACTIVE" &&
+                      item.approvedStatus === "ACTIVE" &&
+                      item.approvedVersion === item.version,
+                  )
+                  .map((item) => (
+                    <option key={item.environmentId} value={item.environmentId}>
+                      {item.environmentName} · v{item.version}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {approved.error && <ErrorNotice error={approved.error} />}
+            {accountReuseMutation.error && (
+              <ErrorNotice error={accountReuseMutation.error} />
+            )}
+            <Button
+              type="button"
+              disabled={!accountReuseId || accountReuseMutation.isPending}
+              onClick={() =>
+                accountReuseMutation.mutate({
+                  id: accountReuseId,
+                  revision: revisionRef.current,
+                })
+              }
+            >
+              Use connection reference
+            </Button>
+            {accountReuseError && <p role="alert">{accountReuseError}</p>}
+            <p className="muted">
+              Re-enter the authorized External ID to refresh discovery. No
+              secret is copied or displayed.
+            </p>
+          </div>
+        )}
         <div className="environment-identity-grid discovery-connection-grid">
           <label className="field">
             AWS account ID *
@@ -1104,12 +1450,16 @@ export function AwsDiscoveryPanel({
                       value={desiredResources[resource.type] || ""}
                       readOnly={resource.type === "PROVISIONING_ROLE"}
                       placeholder={resource.placeholder}
-                      onChange={(event) =>
+                      onChange={(event) => {
                         setDesiredResources((current) => ({
                           ...current,
                           [resource.type]: event.target.value,
-                        }))
-                      }
+                        }));
+                        revisionRef.current += 1;
+                        setConnectionRevision(revisionRef.current);
+                        setApplied(false);
+                        onInvalidate?.(true);
+                      }}
                     />
                     {resource.type === "PROVISIONING_ROLE" && (
                       <small>
@@ -1140,14 +1490,15 @@ export function AwsDiscoveryPanel({
             disabled={
               disabled ||
               mutation.isPending ||
+              !identityComplete ||
               !customerId ||
-              !input.accountId ||
+              !/^[0-9]{12}$/.test(input.accountId) ||
               !input.roleArn ||
               !input.externalId ||
               (resourceStrategy === "DEDICATED" &&
                 namedResourceTypes.length !== managedResourceDefinitions.length)
             }
-            onClick={() => mutation.mutate(connectionRevision)}
+            onClick={refreshDiscovery}
           >
             {mutation.isPending ? (
               <RefreshCw className="animate-spin" size={17} />
@@ -1160,7 +1511,7 @@ export function AwsDiscoveryPanel({
                 ? "Refresh inventory"
                 : resourceStrategy === "DEDICATED"
                   ? "Fetch details and validate names"
-                  : "Fetch AWS inventory"}
+                  : "Check account readiness"}
           </Button>
           <span className="muted">
             Discovery reads customer resources and may register a provisioning
@@ -1188,11 +1539,11 @@ export function AwsDiscoveryPanel({
           </section>
         )}
         {currentTrust && !mutation.isPending && (
-          <section
+          <details
             className="account-setup-next-step"
             aria-label="Installer trust review"
           >
-            <strong>Platform installation access</strong>
+            <summary>Platform installation access · technical details</summary>
             <p>
               Account {currentTrust.accountId} · Exact IAM principals only.
               Recheck role assumption in cluster Operations.
@@ -1232,7 +1583,7 @@ export function AwsDiscoveryPanel({
             >
               Download AWS administrator package v1.1.7
             </a>
-          </section>
+          </details>
         )}
         {(mutation.isPending || remediationMutation.isPending) && (
           <section className="environment-operation" aria-live="polite">
@@ -1286,71 +1637,158 @@ export function AwsDiscoveryPanel({
           </section>
         )}
         {mutation.error && (
-          <ErrorNotice
-            error={mutation.error}
-            onRetry={() => mutation.mutate(connectionRevision)}
-          />
+          <ErrorNotice error={mutation.error} onRetry={refreshDiscovery} />
+        )}
+      </section>
+      <section
+        className="panel environment-studio-infrastructure onboarding-readiness-stage"
+        hidden={stage !== 1}
+      >
+        {currentEvidence && result && region && selection ? (
+          <>
+            <div className="notice notice-success discovery-success">
+              <CheckCircle2 size={22} />
+              <div>
+                <strong>
+                  AWS account {result.account.accountId} connected
+                </strong>
+                <p>
+                  {count} references discovered · {region.region}
+                </p>
+              </div>
+              <span className="metadata">
+                Fetched {formatDate(result.fetchedAt)}
+              </span>
+            </div>
+            {result.onboardingReadiness &&
+            result.onboardingReadiness.customerId === customerId &&
+            result.onboardingReadiness.accountId === input.accountId &&
+            result.onboardingReadiness.roleArn === input.roleArn &&
+            result.onboardingReadiness.fetchedAt === result.fetchedAt ? (
+              <AccountReadinessReport
+                report={result.onboardingReadiness}
+                selectedVpc={selection.vpcId}
+              />
+            ) : (
+              <p className="notice">
+                Consolidated readiness evidence is unavailable. Review current
+                dependencies with the account administrator.
+              </p>
+            )}
+            {currentTrust && (
+              <details className="onboarding-finding-group">
+                <summary>Platform installation access</summary>
+                <p>
+                  Automatic installation: {currentTrust.automatic} · Restart and
+                  status: {currentTrust.manual}. Listed trust is not effective
+                  access proof.
+                </p>
+              </details>
+            )}
+          </>
+        ) : (
+          <p>
+            Return to Connect and refresh the account inventory before
+            continuing.
+          </p>
         )}
       </section>
       <details
         className="panel environment-studio-infrastructure"
+        hidden={stage !== 2}
         open={infrastructureOpen}
         onToggle={(event) => setInfrastructureOpen(event.currentTarget.open)}
       >
         <summary className="environment-studio-section-toggle">
-          <Layers3 size={19} aria-hidden="true" />
+          <Layers3 size={19} />
           <strong>Infrastructure baseline</strong>
           <span className="muted">
-            Review discovered resources and apply the selected baseline.
+            Select approved resources and review the setup plan.
           </span>
-          <small className="environment-section-status">
-            {applied || baselineApplied
-              ? "Applied to draft"
-              : result
-                ? "Select resources"
-                : "Not applied"}
-          </small>
-          <ChevronDown size={16} aria-hidden="true" />
+          <ChevronDown size={16} />
         </summary>
         <div className="environment-studio-section-body">
-          {!result && (
-            <p className="muted">
-              Fetch AWS inventory above to review eligible resources and select
-              the infrastructure baseline. Discovery makes no changes in AWS.
-            </p>
-          )}
-          {result && region && selection && readiness && (
-            <div className="discovery-results" aria-live="polite">
-              <div className="notice notice-success discovery-success">
-                <CheckCircle2 size={22} aria-hidden="true" />
-                <div>
-                  <strong>
-                    AWS account {result.account.accountId} connected
-                  </strong>
-                  <p>
-                    {count} references discovered ·{" "}
-                    {readiness.checks.filter((item) => item.passed).length}/
-                    {readiness.checks.length} baseline checks passed
-                  </p>
-                </div>
-                <span className="metadata">
-                  Fetched {formatDate(result.fetchedAt)}
-                </span>
-              </div>
-              {result.onboardingReadiness &&
-                evidenceRevision === connectionRevision &&
-                !mutation.isPending &&
-                !mutation.error &&
-                result.onboardingReadiness.customerId === customerId &&
-                result.onboardingReadiness.accountId === input.accountId &&
-                result.onboardingReadiness.roleArn === input.roleArn &&
-                result.onboardingReadiness.fetchedAt === result.fetchedAt &&
-                region.region === input.regions[0] && (
-                  <AccountReadinessReport
-                    report={result.onboardingReadiness}
-                    selectedVpc={selection.vpcId}
-                  />
-                )}
+          {currentEvidence && result && region && selection && readiness ? (
+            <div className="discovery-results">
+              {resourceStrategy === "EXISTING" && (
+                <section className="discovery-selection onboarding-reuse">
+                  <h3>Choose infrastructure baseline</h3>
+                  <div className="onboarding-reuse-options">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setReuseOpen(true)}
+                    >
+                      Reuse approved baseline
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setReuseOpen(false);
+                        select(defaultAwsBaselineSelection(result));
+                      }}
+                    >
+                      Choose resources manually
+                    </Button>
+                  </div>
+                  {reuseOpen && (
+                    <div>
+                      <p className="muted">
+                        Only the exact active approved revision in this account
+                        and region can be reused. A fresh inventory check is
+                        required.
+                      </p>
+                      {approved.error && <ErrorNotice error={approved.error} />}
+                      <label className="field">
+                        Approved environment
+                        <select
+                          value={reuseId}
+                          onChange={(event) => {
+                            setReuseId(event.target.value);
+                            setReuseError("");
+                          }}
+                        >
+                          <option value="">Select existing environment</option>
+                          {approved.data?.items
+                            .filter(
+                              (item) =>
+                                item.customerId === customerId &&
+                                item.status === "ACTIVE" &&
+                                item.approvedStatus === "ACTIVE" &&
+                                item.approvedVersion === item.version,
+                            )
+                            .map((item) => (
+                              <option
+                                key={item.environmentId}
+                                value={item.environmentId}
+                              >
+                                {item.environmentName} · v{item.version}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <Button
+                        type="button"
+                        disabled={!reuseId || reuseMutation.isPending}
+                        onClick={() =>
+                          reuseMutation.mutate({
+                            id: reuseId,
+                            revision: revisionRef.current,
+                            selectionRevision: selectionRevision.current,
+                          })
+                        }
+                      >
+                        Check and select approved resources
+                      </Button>
+                      {reuseMutation.error && (
+                        <ErrorNotice error={reuseMutation.error} />
+                      )}
+                      {reuseError && <p role="alert">{reuseError}</p>}
+                    </div>
+                  )}
+                </section>
+              )}
               <div className="discovery-summary-grid">
                 <article>
                   <Network size={20} />
@@ -1380,7 +1818,9 @@ export function AwsDiscoveryPanel({
                   )}
                   <span>Selected baseline</span>
                   <strong>
-                    {readiness.ready ? "Ready to apply" : "Selection required"}
+                    {readiness.ready
+                      ? "Selection complete"
+                      : "Selection required"}
                   </strong>
                 </article>
               </div>
@@ -1412,7 +1852,7 @@ export function AwsDiscoveryPanel({
                     ) : (
                       <AlertTriangle size={15} />
                     )}
-                    {readiness.ready ? "Baseline ready" : "Review required"}
+                    {readiness.ready ? "Selection complete" : "Review required"}
                   </span>
                 </div>
                 <div className="baseline-group">
@@ -1432,34 +1872,16 @@ export function AwsDiscoveryPanel({
                       value={selection.vpcId}
                       onChange={(event) => {
                         const vpcId = event.target.value;
-                        const groups = region.securityGroups.filter(
-                          (item) => item.vpcId === vpcId,
-                        );
-                        const nat = region.natGateways.some(
-                          (item) =>
-                            item.vpcId === vpcId && item.state === "available",
-                        );
                         select({
                           vpcId,
-                          subnetIds: preferredSubnets(result, vpcId).map(
-                            (item) => item.subnetId,
-                          ),
-                          clusterSecurityGroupIds: groups[0]
-                            ? [groups[0].securityGroupId]
-                            : [],
-                          nodeSecurityGroupIds: groups[1]
-                            ? [groups[1].securityGroupId]
-                            : groups[0]
-                              ? [groups[0].securityGroupId]
-                              : [],
-                          egressMode: nat
-                            ? "NAT"
-                            : region.vpcEndpoints.length >= 3
-                              ? "PRIVATE_ENDPOINTS"
-                              : "",
+                          subnetIds: [],
+                          clusterSecurityGroupIds: [],
+                          nodeSecurityGroupIds: [],
+                          egressMode: "",
                         });
                       }}
                     >
+                      <option value="">Select approved VPC</option>
                       {region.vpcs.map((item) => (
                         <option key={item.vpcId} value={item.vpcId}>
                           {item.name || item.vpcId} · {item.vpcId} ·{" "}
@@ -1478,6 +1900,24 @@ export function AwsDiscoveryPanel({
                       </div>
                     )}
                   </label>
+                  {recommendedPrivateSubnets(result, selection.vpcId).length >=
+                    2 && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        select({
+                          subnetIds: recommendedPrivateSubnets(
+                            result,
+                            selection.vpcId,
+                          ).map((subnet) => subnet.subnetId),
+                          egressMode: "NAT",
+                        })
+                      }
+                    >
+                      Select suggested NAT-routed subnets
+                    </Button>
+                  )}
                   <ChoiceList
                     legend="Approved private subnets *"
                     help="Select at least two subnets in different availability zones. Public subnets are excluded."
@@ -1485,7 +1925,7 @@ export function AwsDiscoveryPanel({
                       (item) => ({
                         id: item.subnetId,
                         name: item.name || item.subnetId,
-                        metadata: `${item.subnetId} · ${item.availabilityZone} · ${item.cidrBlock || "CIDR unavailable"} · ${item.availableIpAddressCount} IPs`,
+                        metadata: `${item.subnetId} · ${item.availabilityZone} · ${item.cidrBlock || "CIDR unavailable"} · ${item.availableIpAddressCount} IPs · ${item.egressRouteActive === true ? "Active default route observed" : "Route not verified"}`,
                       }),
                     )}
                     selected={selection.subnetIds}
@@ -1988,8 +2428,9 @@ export function AwsDiscoveryPanel({
                   <div>
                     <h4>Provisioning readiness</h4>
                     <p className="muted">
-                      Resolve every failed check before applying this baseline
-                      to the draft.
+                      Complete the required selections before applying this
+                      baseline to the draft. Live capacity and authorization
+                      remain separate checks.
                     </p>
                   </div>
                   <div className="baseline-checks">
@@ -2022,7 +2463,12 @@ export function AwsDiscoveryPanel({
                     )}
                     <Button
                       type="button"
-                      disabled={disabled || !readiness.ready}
+                      disabled={
+                        disabled ||
+                        !currentEvidence ||
+                        !readiness.ready ||
+                        !identityComplete
+                      }
                       onClick={apply}
                     >
                       {applied
@@ -2032,16 +2478,18 @@ export function AwsDiscoveryPanel({
                   </div>
                   {readiness.ready && !applied && (
                     <p className="baseline-next-instruction">
-                      All checks passed. Apply the selected baseline, then
-                      choose <strong>Save as Draft</strong> or{" "}
+                      Required baseline selections are complete. Apply the
+                      selected baseline, then choose{" "}
+                      <strong>Save as Draft</strong> or{" "}
                       <strong>Review and Submit</strong> at the bottom of the
                       page.
                     </p>
                   )}
                   {applied && (
                     <p className="baseline-next-instruction success">
-                      The verified baseline is attached. Continue to the bottom
-                      of the page and choose <strong>Save as Draft</strong> or{" "}
+                      The selected baseline is attached for review. Continue to
+                      the bottom of the page and choose{" "}
+                      <strong>Save as Draft</strong> or{" "}
                       <strong>Review and Submit</strong>.
                     </p>
                   )}
@@ -2116,6 +2564,10 @@ export function AwsDiscoveryPanel({
                 </div>
               </details>
             </div>
+          ) : (
+            <p>
+              Connect the account and refresh the inventory to select resources.
+            </p>
           )}
         </div>
       </details>

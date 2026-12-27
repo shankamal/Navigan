@@ -452,3 +452,112 @@ main#main-content .environment-studio .environment-save-bar p {
     position: static;
   }
 }
+
+/* Guided onboarding: keep controls mounted across steps but only present the
+   current task. No second navigation system inside the existing workspace. */
+.onboard-wizard [hidden] {
+  display: none !important;
+}
+.environment-stepper {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.environment-stepper li.visited span {
+  background: var(--accent, #30652d);
+  color: white;
+}
+.onboard-wizard.onboard-step-0 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.onboard-step-0 .environment-fieldset,
+.onboard-step-0 .environment-discovery-layout {
+  grid-column: auto;
+  min-width: 0;
+}
+.onboard-step-0 .environment-save-bar,
+.onboard-step-0 > .notice {
+  grid-column: 1 / -1;
+}
+.onboard-step-0 .environment-identity-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.onboard-step-3 .environment-discovery-layout {
+  display: none;
+}
+.onboarding-readiness-stage {
+  padding: 18px;
+}
+.onboarding-readiness-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.onboarding-readiness-metrics article {
+  border: 1px solid #dce2e5;
+  border-radius: 8px;
+  padding: 16px;
+  display: grid;
+  gap: 4px;
+}
+.onboarding-readiness-metrics strong {
+  font-size: 26px;
+  color: #30652d;
+}
+.onboarding-readiness-metrics article.needs-review strong {
+  color: #92620a;
+}
+.onboarding-readiness-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+.onboarding-finding-group {
+  border: 1px solid #dce2e5;
+  border-radius: 7px;
+  margin: 8px 0;
+}
+.onboarding-finding-group summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  cursor: pointer;
+  padding: 12px;
+}
+.onboarding-finding {
+  border-top: 1px solid #dce2e5;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.onboarding-finding p {
+  margin: 5px 0;
+}
+.onboarding-next-steps {
+  padding: 16px;
+  border: 1px solid #dce2e5;
+  border-radius: 8px;
+  align-self: start;
+}
+.onboarding-next-steps ul {
+  padding-left: 20px;
+  margin: 12px 0;
+}
+.onboarding-reuse-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+.onboarding-review-plan .notice {
+  margin-top: 16px;
+}
+@media (max-width: 950px) {
+  .onboard-wizard.onboard-step-0,
+  .onboarding-readiness-layout {
+    grid-template-columns: 1fr;
+  }
+}

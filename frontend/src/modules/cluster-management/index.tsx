@@ -2948,8 +2948,8 @@ function InstallerAccess({ id, version }: { id: string; version: number }) {
     >
       <h2>Installer role access</h2>
       <p>
-        Check the restart and status roles without launching a build. Automatic
-        access is recorded during planning.
+        Check the restart and status roles without launching the installer.
+        Automatic access is recorded during planning.
       </p>
       <Button
         type="button"
@@ -5847,7 +5847,10 @@ export function ClusterRequestPage({ id }: { id: string }) {
                 <p className="notice">
                   {installerId.includes(":ecs:")
                     ? "Use the installer execution ID above to review ECS task logs in the customer AWS account."
-                    : "Use the installer execution ID above to review CodeBuild events in the customer AWS account."}
+                    : installerId.includes(":codebuild:") ||
+                        /^[^:]+:[^:]+$/.test(installerId)
+                      ? "Use the installer execution ID above to review CodeBuild events in the customer AWS account."
+                      : "Review the installer execution in the customer cloud account."}
                 </p>
               )}
             </section>

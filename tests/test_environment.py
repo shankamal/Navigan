@@ -154,6 +154,14 @@ def test_route_table_classification_uses_effective_default_route():
     explicit, main = _subnet_routes(tables)
     assert _route_profile(main["vpc-1"]) == ("PRIVATE", "nat-1")
     assert _route_profile(explicit["subnet-public"]) == ("PUBLIC", "igw-1")
+    assert _route_profile({"Routes": [
+        {"DestinationIpv6CidrBlock": "::/0", "GatewayId": "eigw-1"},
+        {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-1"},
+    ]}) == ("PRIVATE", "nat-1")
+    assert _route_profile({"Routes": [
+        {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-1"},
+        {"DestinationIpv6CidrBlock": "::/0", "GatewayId": "igw-1"},
+    ]}) == ("PUBLIC", "igw-1")
 
 
 @pytest.mark.parametrize(

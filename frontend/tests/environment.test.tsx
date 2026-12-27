@@ -12,6 +12,8 @@ import {
   baselineFrom,
   defaultAwsBaselineSelection,
   requestedResourceVariables,
+  recommendedPrivateSubnets,
+  reusableAwsBaseline,
   validateAwsBaselineSelection,
 } from "@/modules/environment-management/components/aws-discovery-panel";
 import { allowedActions } from "@/modules/environment-management/model/policy";
@@ -57,6 +59,7 @@ describe("Environment module", () => {
             routeTableId: "rtb-b",
             type: "PRIVATE",
             egressTarget: "nat-b",
+            egressRouteActive: true,
           },
           {
             subnetId: "subnet-c",
@@ -68,6 +71,7 @@ describe("Environment module", () => {
             routeTableId: "rtb-c",
             type: "PRIVATE",
             egressTarget: "nat-b",
+            egressRouteActive: true,
           },
         ],
         securityGroups: [
@@ -138,6 +142,71 @@ describe("Environment module", () => {
     fetchedAt: "2026-09-09T12:00:00Z",
   } as AwsDiscovery;
 
+  const approvedSelection = (snapshot: AwsDiscovery = discovery) => ({
+    ...defaultAwsBaselineSelection(snapshot),
+    vpcId: "vpc-ready",
+    subnetIds: ["subnet-b", "subnet-c"],
+    clusterSecurityGroupIds: ["sg-cluster"],
+    nodeSecurityGroupIds: ["sg-node"],
+    egressMode: "NAT" as const,
+  });
+  it("does not preselect arbitrary VPC, subnets or security groups", () => {
+    const selected = defaultAwsBaselineSelection(discovery);
+    expect(selected.vpcId).toBe("");
+    expect(selected.subnetIds).toEqual([]);
+    expect(selected.clusterSecurityGroupIds).toEqual([]);
+    expect(selected.nodeSecurityGroupIds).toEqual([]);
+    expect(
+      recommendedPrivateSubnets(discovery, "vpc-ready").map((s) => s.subnetId),
+    ).toEqual(["subnet-b", "subnet-c"]);
+    expect(
+      validateAwsBaselineSelection(discovery, selected, "CC-123").ready,
+    ).toBe(false);
+  });
+  it("rejects a blackhole or mismatched NAT instead of selecting merely an available NAT", () => {
+    const snapshot = structuredClone(discovery);
+    snapshot.regions[0].subnets[1].egressRouteActive = false;
+    expect(recommendedPrivateSubnets(snapshot, "vpc-ready")).toHaveLength(1);
+    expect(
+      validateAwsBaselineSelection(snapshot, approvedSelection(), "CC-123")
+        .ready,
+    ).toBe(false);
+  });
+  it("reuses only exact active approved revision and rejects cross-tenant or stale references", () => {
+    const env = {
+      customerId: "CUS-test",
+      status: "ACTIVE",
+      approvedStatus: "ACTIVE",
+      version: 2,
+      approvedVersion: 2,
+      cloudProvider: "AWS",
+      kubernetesDistribution: "EKS",
+      configuration: baselineFrom(
+        discovery,
+        approvedSelection(),
+        "DEV",
+        "owner",
+        "CC-123",
+      ),
+    } as unknown as Environment;
+    expect(reusableAwsBaseline(env, discovery, "CUS-test")).toEqual(
+      approvedSelection(),
+    );
+    expect(
+      reusableAwsBaseline(
+        { ...env, approvedVersion: 1 },
+        discovery,
+        "CUS-test",
+      ),
+    ).toBeUndefined();
+    expect(reusableAwsBaseline(env, discovery, "OTHER")).toBeUndefined();
+    const drift = structuredClone(discovery);
+    drift.regions[0].securityGroups = drift.regions[0].securityGroups.filter(
+      (s) => s.securityGroupId !== "sg-node",
+    );
+    expect(reusableAwsBaseline(env, drift, "CUS-test")).toBeUndefined();
+  });
+
   it("requests ACTIVE customers without excluding customers that already have environments", () => {
     expect(activeCustomerParams("bank", 2)).toEqual({
       search: "bank",
@@ -148,8 +217,8 @@ describe("Environment module", () => {
     });
   });
 
-  it("prefers an EKS-ready VPC and private subnets across availability zones", () => {
-    const selected = defaultAwsBaselineSelection(discovery);
+  it("validates explicitly selected EKS resources across availability zones", () => {
+    const selected = approvedSelection();
     expect(selected.vpcId).toBe("vpc-ready");
     expect(selected.subnetIds).toEqual(["subnet-b", "subnet-c"]);
     expect(
@@ -158,7 +227,7 @@ describe("Environment module", () => {
   });
 
   it("blocks a baseline that selects private subnets in only one availability zone", () => {
-    const selected = defaultAwsBaselineSelection(discovery);
+    const selected = approvedSelection();
     const readiness = validateAwsBaselineSelection(
       discovery,
       {
@@ -198,7 +267,7 @@ describe("Environment module", () => {
       };
       const readiness = validateAwsBaselineSelection(
         testDiscovery,
-        defaultAwsBaselineSelection(testDiscovery),
+        approvedSelection(testDiscovery),
         "CC-123",
       );
       expect(readiness.ready).toBe(true);
@@ -210,7 +279,7 @@ describe("Environment module", () => {
   );
 
   it("requires a cost center before an AWS baseline can be applied", () => {
-    const selected = defaultAwsBaselineSelection(discovery);
+    const selected = approvedSelection();
     const readiness = validateAwsBaselineSelection(discovery, selected, "");
     expect(readiness.ready).toBe(false);
     expect(readiness.checks.find((item) => item.id === "tags")?.passed).toBe(
@@ -328,7 +397,7 @@ describe("Environment module", () => {
     } as AwsDiscovery;
     const baseline = baselineFrom(
       largeDiscovery,
-      defaultAwsBaselineSelection(largeDiscovery),
+      approvedSelection(largeDiscovery),
       "DEV",
       "Cloud Engineer",
       "CC-123",

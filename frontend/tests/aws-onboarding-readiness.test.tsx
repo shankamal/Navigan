@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AccountReadinessReport } from "@/modules/environment-management/components/aws-discovery-panel";
 import {
@@ -63,11 +63,8 @@ describe("AWS consolidated account readiness", () => {
       screen.getByRole("heading", { name: "Consolidated account readiness" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Blockers found")).toBeInTheDocument();
-    const table = screen.getByRole("table");
-    const rows = within(table).getAllByRole("row");
-    expect(rows).toHaveLength(4);
-    expect(within(rows[1]).getByText("Blocked")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("Needs verification")).toBeInTheDocument();
+    expect(screen.getByText("Blocked · ap-south-1")).toBeInTheDocument();
+    expect(screen.getByText("Needs verification · vpc-a")).toBeInTheDocument();
     expect(
       screen.getByText("Verify task and endpoint policy"),
     ).toBeInTheDocument();
