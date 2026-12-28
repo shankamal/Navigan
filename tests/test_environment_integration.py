@@ -334,6 +334,9 @@ def test_pending_adoption_preserves_registration_and_reuses_authorized_discovery
     aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
         "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{customer}"
     }
+    aws.Session.return_value.client.return_value.get_account_plan_state.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, "GetAccountPlanState"
+    )
     monkeypatch.setattr(boto3, "client", aws.client)
     monkeypatch.setattr(boto3, "Session", aws.Session)
     monkeypatch.setenv("NAVIGAN_DISCOVERY_PRINCIPAL_ARN", "arn:aws:iam::111111111111:role/discovery")
@@ -381,7 +384,14 @@ def test_pending_adoption_preserves_registration_and_reuses_authorized_discovery
         assert after["external_id_secret_arn"] != first_arn
         assert stored[after["external_id_secret_arn"]] == original
         assert [entry["action"] for entry in history] == ["REGISTER", "ADOPT_PENDING"]
-        assert history[-1]["evidence"] == {"status": "VERIFIED", "previousStatus": "PENDING"}
+        plan = verified["accountPlan"]
+        assert plan["type"] == "UNVERIFIED" and plan["status"] == "UNVERIFIED"
+        assert set(plan) == {"type", "status", "observedAt"}
+        from datetime import datetime
+        assert datetime.fromisoformat(plan["observedAt"]).tzinfo is not None
+        assert history[-1]["evidence"] == {
+            "status": "VERIFIED", "previousStatus": "PENDING", "accountPlan": plan,
+        }
     assert call("POST", "/cloud-connections", adopt)[1] == verified
     assert len(stored) == 3
     captured = []
