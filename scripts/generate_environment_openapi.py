@@ -277,6 +277,17 @@ paths["/api/v1/environments/discover/aws"]["post"]["requestBody"]["content"]["ap
     "oneOf": [{"$ref": "#/components/schemas/AwsDiscoveryRequest"},
               {"$ref": "#/components/schemas/RegisteredAwsDiscoveryRequest"}]
 }
+components["AwsAccountPlan"] = {
+    "type": "object", "required": ["type", "status"],
+    "properties": {
+        "type": {"enum": ["FREE", "PAID", "UNVERIFIED"]},
+        "status": {"enum": ["ACTIVE", "EXPIRED", "NOT_STARTED", "UNVERIFIED"]},
+        "observedAt": {"type": "string", "format": "date-time"},
+        "expiresAt": {"type": "string", "format": "date-time"},
+        "acknowledgedBy": {"type": "string"},
+        "acknowledgedAt": {"type": ["string", "null"], "format": "date-time"},
+    },
+}
 components["CloudConnection"] = {
     "type": "object",
     "required": ["connectionId", "customerId", "cloudProvider", "accountId", "roleArn", "defaultRegion", "status", "verifiedAt"],
@@ -286,6 +297,7 @@ components["CloudConnection"] = {
         "status": {"enum": ["PENDING", "VERIFIED", "OFFBOARD_REQUESTED", "OFFBOARDING", "OFFBOARDED"]},
         "verifiedAt": {"type": ["string", "null"]},
         "offboarding": {"type": "object"},
+        "accountPlan": {"$ref": "#/components/schemas/AwsAccountPlan"},
     },
 }
 for method, suffix, model, result in [

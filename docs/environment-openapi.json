@@ -3836,6 +3836,11 @@
             "title": "Region",
             "type": "string"
           },
+          "acknowledgeFreePlan": {
+            "default": false,
+            "title": "Acknowledgefreeplan",
+            "type": "boolean"
+          },
           "mode": {
             "enum": [
               "GUIDED",
@@ -3873,6 +3878,11 @@
       "VerifyCloudConnection": {
         "additionalProperties": false,
         "properties": {
+          "acknowledgeFreePlan": {
+            "default": false,
+            "title": "Acknowledgefreeplan",
+            "type": "boolean"
+          },
           "customerId": {
             "maxLength": 50,
             "pattern": "^CUS-[A-Za-z0-9-]+$",
@@ -5719,6 +5729,48 @@
           }
         }
       },
+      "AwsAccountPlan": {
+        "type": "object",
+        "required": [
+          "type",
+          "status"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "FREE",
+              "PAID",
+              "UNVERIFIED"
+            ]
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "EXPIRED",
+              "NOT_STARTED",
+              "UNVERIFIED"
+            ]
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "acknowledgedBy": {
+            "type": "string"
+          },
+          "acknowledgedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "CloudConnection": {
         "type": "object",
         "required": [
@@ -5767,6 +5819,9 @@
           },
           "offboarding": {
             "type": "object"
+          },
+          "accountPlan": {
+            "$ref": "#/components/schemas/AwsAccountPlan"
           }
         }
       }

@@ -21,7 +21,23 @@ const offboardPlanSchema = z.object({
     .optional(),
 });
 export type OffboardPlan = z.infer<typeof offboardPlanSchema>;
+export const accountPlanSchema = z.object({
+  type: z.enum(["FREE", "PAID", "UNVERIFIED"]),
+  status: z.enum(["ACTIVE", "EXPIRED", "NOT_STARTED", "UNVERIFIED"]),
+  observedAt: z.string().optional(),
+  expiresAt: z.string().optional(),
+  acknowledgedBy: z.string().optional(),
+  acknowledgedAt: z.string().nullable().optional(),
+});
+export type AccountPlan = z.infer<typeof accountPlanSchema>;
+export type CapacityEligibility = {
+  status: "OBSERVED" | "UNVERIFIED";
+  accountPlan: AccountPlan;
+  eligibleInstanceTypes: string[];
+  availabilityZones?: string[];
+};
 const connectionSchema = z.object({
+  accountPlan: accountPlanSchema.optional(),
   connectionId: z.string(),
   customerId: z.string(),
   cloudProvider: z.literal("AWS"),
@@ -84,6 +100,7 @@ export const cloudConnections = {
     region: string;
     mode: "GUIDED" | "ADOPT";
     externalId?: string;
+    acknowledgeFreePlan?: boolean;
   }) => parseResponse(setupSchema, (await apiClient.post(base, input)).data),
   offboard: async (
     customerId: string,
@@ -107,11 +124,19 @@ export const cloudConnections = {
         })
       ).data,
     ),
-  verify: async (customerId: string, connectionId: string) =>
+  verify: async (
+    customerId: string,
+    connectionId: string,
+    acknowledgeFreePlan = false,
+  ) =>
     parseResponse(
       connectionSchema,
-      (await apiClient.post(`${base}/${connectionId}/verify`, { customerId }))
-        .data,
+      (
+        await apiClient.post(`${base}/${connectionId}/verify`, {
+          customerId,
+          ...(acknowledgeFreePlan ? { acknowledgeFreePlan } : {}),
+        })
+      ).data,
     ),
 };
 export const awsRegions = [

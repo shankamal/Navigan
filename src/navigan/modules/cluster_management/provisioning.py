@@ -79,6 +79,26 @@ class Provisioner:
                 "Terraform state availability could not be verified.",
             ) from error
 
+    def prove_initial_plan_finished(self, cluster):
+        """Prove the previous plan is terminal and there is no state or lock."""
+        state = self.state_binding(cluster)
+        build_id = cluster["provider_execution_id"]
+        try:
+            result = self.codebuild.batch_get_builds(ids=[build_id])
+            builds = result.get("builds", [])
+            if (result.get("buildsNotFound") or len(builds) != 1
+                    or builds[0].get("id") != build_id
+                    or builds[0].get("projectName") != self.project
+                    or builds[0].get("buildStatus") not in {"FAILED", "FAULT", "STOPPED", "TIMED_OUT", "SUCCEEDED"}
+                    or builds[0].get("buildComplete") is not True):
+                raise ValueError("Previous execution is not proven terminal")
+            objects = self.s3.list_objects_v2(Bucket=state["bucket"], Prefix=state["key"], MaxKeys=1)
+            if objects.get("Contents") or objects.get("IsTruncated"):
+                raise ValueError("State or lock exists")
+        except Exception:
+            raise ApiError(409, "INITIAL_CORRECTION_STATE_UNVERIFIED",
+                           "Cannot prove the previous plan is complete and its state is absent. Use the existing recovery workflow.") from None
+
     def start(self, mode, cluster, environment_snapshot):
         if not self.bucket or not self.project:
             raise ApiError(503, "PROVISIONER_NOT_CONFIGURED", "Terraform runner is not configured.")

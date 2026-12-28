@@ -30,6 +30,8 @@ import {
   PageHeading,
   formatDateTime,
 } from "@/shared/components/ui";
+import { cloudConnections } from "../services/cloud-connections";
+import { AccountPlanNotice } from "./account-plan-notice";
 import { useEnvironment } from "../hooks/queries";
 import { allowedActions, labels } from "../model/policy";
 import { environments } from "../services/environments";
@@ -69,6 +71,16 @@ export function EnvironmentDetails({ id }: { id: string }) {
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState<number | null>(null);
   const attempt = useRef<{ body: string; key: string } | null>(null);
+  const planAccounts = useQuery({
+    queryKey: [
+      "customer-cloud-connections",
+      query.data?.customerId,
+      "plan-view",
+    ],
+    queryFn: () => cloudConnections.list(query.data!.customerId),
+    enabled: query.data?.cloudProvider === "AWS",
+    retry: false,
+  });
   const records = useQuery({
     queryKey: ["environment-records", id, tab, page, query.data?.version],
     queryFn: () => environments.records(id, tab as HistoryKind, page),
@@ -186,6 +198,21 @@ export function EnvironmentDetails({ id }: { id: string }) {
         }
       />
       <EnvironmentContext env={env} />
+      {env.cloudProvider === "AWS" && (
+        <AccountPlanNotice
+          plan={
+            planAccounts.data?.find(
+              (item) =>
+                item.accountId ===
+                (
+                  env.configuration.account as
+                    { accountId?: string } | undefined
+                )?.accountId,
+            )?.accountPlan
+          }
+        />
+      )}
+
       <nav
         className={`environment-tabs ${styles.tabs}`}
         aria-label="Environment records"

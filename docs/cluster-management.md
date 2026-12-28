@@ -215,3 +215,22 @@ Rebuild the versioned and default downloads with
 `python scripts/package-customer-bootstrap.py`. The package excludes state,
 local variable files and secrets. Check both archives against the source using
 `tests/test_customer_bootstrap_access.py`.
+
+## Failed initial plan: controlled correction
+
+The existing cluster update endpoint accepts `version`, `correctionInstanceType`,
+`environmentApprovedVersion`, and `changeReason` for a CLOUD_ENGINEER correction action.
+Only never-applied failed initial plans with the environment-default single managed SYSTEM
+pool qualify. Verify the previous execution is terminal, no Terraform state/lock or
+physical cluster exists, the pinned tenant role/secret is approved, and the selected
+type is currently eligible in the approved account and worker AZs. The same request ID
+returns to DRAFT with a new version, preserving history but discarding the old execution
+binding, certification and approval. Resubmit, independently review/approve and generate
+a new certified plan. Rebinding to a current approved environment version is allowed
+only for catalogue-only changes (plus discovery observation metadata); other changes
+require a separately reviewed request. Existing apply-failure recovery is unchanged.
+
+The existing environment provisioning-options endpoint adds `capacityEligibility` and
+`environmentApprovedVersion` for the exact approved snapshot. AWS plan evidence and
+eligible instance type offerings are read-only observations, not a reservation or a
+guarantee of zero cost. Unknown plan state is not treated as PAID.

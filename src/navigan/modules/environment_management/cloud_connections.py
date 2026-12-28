@@ -8,6 +8,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from navigan.shared.errors import ApiError
 from .onboarding_readiness import verify_discovery_identity
+from navigan.shared.aws_account_plan import read_account_plan, eligibility
 from .cloud_offboarding import account_lock, assert_account_available, audit, offboard
 
 AWS_CONFIG = Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2})
@@ -23,6 +24,7 @@ def public(row):
         "defaultRegion": row["default_region"],
         "status": row["status"],
         "verifiedAt": row["verified_at"],
+        **({"accountPlan": row["account_plan"]} if row.get("account_plan") else {}),
         **({"offboarding": row["offboarding"]} if row.get("offboarding") else {}),
     }
 
@@ -44,8 +46,11 @@ class CloudConnections:
 
     def _get(self, customer, connection):
         row = self.db.execute(
-            "SELECT * FROM environment_management.cloud_connections "
-            "WHERE customer_id=%s AND connection_id=%s FOR UPDATE",
+            "SELECT c.*, (SELECT h.evidence->'accountPlan' FROM environment_management.cloud_connection_history h "
+            "WHERE h.connection_id=c.connection_id AND h.evidence ? 'accountPlan' "
+            "ORDER BY h.occurred_at DESC,h.event_id DESC LIMIT 1) AS account_plan "
+            "FROM environment_management.cloud_connections c "
+            "WHERE customer_id=%s AND connection_id=%s FOR UPDATE OF c",
             [customer, connection],
         ).fetchone()
         if not row:
@@ -69,6 +74,94 @@ class CloudConnections:
             return value
         except Exception:
             raise ApiError(409, "CLOUD_CONNECTION_SECRET_UNAVAILABLE", "Ask the administrator to review this connection.") from None
+
+    def _approved_plan_session(self, customer, account, configuration):
+        """Reuse only an explicitly approved customer-scoped provisioning binding.
+        No discovery credential is exchanged or substituted.
+        """
+        if not isinstance(configuration, dict):
+            return None
+        extensions = configuration.get("extensions") or {}
+        contract = extensions.get("provisioningContract", {}) if isinstance(extensions, dict) else {}
+        if not isinstance(contract, dict):
+            return None
+        role = f"arn:aws:iam::{account}:role/NaviganProvisioningRole"
+        name = f"navigan/provisioning/{customer}/{account}/external-id"
+        legacy = "provisioningSecrets" not in contract
+        if legacy:
+            blueprints = [item for item in configuration.get("clusters", []) if isinstance(item, dict)]
+            defaults = [item for item in blueprints if item.get("isDefault") is True
+                        or str(item.get("name", "")).lower() == "default"]
+            chosen = defaults[0] if len(defaults) == 1 else (
+                blueprints[0] if not defaults and len(blueprints) == 1 else None
+            )
+            pinned = (chosen or {}).get("provisioning") or {}
+            if not isinstance(pinned, dict):
+                return None
+            role, arn = pinned.get("roleArn"), pinned.get("externalIdSecretArn")
+        else:
+            if role not in {r.get("roleArn") for r in contract.get("provisioningRoles", []) if isinstance(r, dict)}:
+                return None
+            references = {r.get("arn") for r in contract.get("provisioningSecrets", [])
+                          if isinstance(r, dict) and r.get("name") == name}
+            if len(references) != 1:
+                return None
+            arn = next(iter(references))
+        if not isinstance(role, str) or not re.fullmatch(
+            rf"arn:aws:iam::{account}:role/(?:[A-Za-z0-9_+=,.@/-]+)", role
+        ):
+            return None
+        if not isinstance(arn, str):
+            return None
+        try:
+            sts = self.aws.client("sts", config=AWS_CONFIG)
+            platform = sts.get_caller_identity()["Account"]
+            prefix = f"arn:aws:secretsmanager:{os.environ.get('AWS_REGION', '')}:{platform}:secret:navigan/provisioning/"
+            if not arn.startswith(prefix):
+                return None
+            path = arn.removeprefix(prefix)
+            scoped = re.fullmatch(re.escape(f"{customer}/{account}/external-id") + r"-[A-Za-z0-9]{6}", path)
+            same_account_legacy = legacy and platform == account and re.fullmatch(r"[A-Za-z0-9_+=.@-]+", path)
+            if not (scoped or same_account_legacy):
+                return None
+            external = self.aws.client("secretsmanager", config=AWS_CONFIG).get_secret_value(SecretId=arn)["SecretString"]
+            session_name = f"NaviganAccountPlan-{customer}"[:64]
+            creds = sts.assume_role(RoleArn=role, RoleSessionName=session_name,
+                                   ExternalId=external, DurationSeconds=900)["Credentials"]
+            session = self.aws.Session(aws_access_key_id=creds["AccessKeyId"],
+                                       aws_secret_access_key=creds["SecretAccessKey"],
+                                       aws_session_token=creds["SessionToken"])
+            identity = session.client("sts", config=AWS_CONFIG).get_caller_identity()
+            if identity.get("Account") == account and identity.get("Arn") == (
+                f"arn:aws:sts::{account}:assumed-role/{role.rsplit('/', 1)[-1]}/{session_name}"
+            ):
+                return session
+        except Exception:
+            pass
+        return None
+
+    def _effective_plan(self, session, customer, account, configuration=None):
+        plan = read_account_plan(session, account)
+        if plan["type"] != "UNVERIFIED":
+            return plan
+        if configuration is None:
+            # Existing previously approved account only. Do not trust a draft or
+            # retrieve a secret on a different customer's behalf.
+            record = self.db.execute(
+                "SELECT v.snapshot->'configuration' AS configuration "
+                "FROM environment_management.environments e "
+                "JOIN environment_management.environment_versions v "
+                "ON v.environment_id=e.environment_id AND v.version=e.approved_version "
+                "WHERE e.customer_id=%s AND e.provider_code='AWS' AND e.approved_status='ACTIVE' "
+                "AND v.snapshot#>>'{configuration,account,accountId}'=%s "
+                "ORDER BY e.environment_id LIMIT 1", [customer, account],
+            ).fetchone()
+            configuration = (record or {}).get("configuration")
+        if configuration:
+            approved = self._approved_plan_session(customer, account, configuration)
+            if approved:
+                plan = read_account_plan(approved, account)
+        return plan
 
     def _verify(self, body):
         session_name = f"navigan-{body['customerId']}"[:64]
@@ -94,11 +187,34 @@ class CloudConnections:
                     raise
                 raise ApiError(422, "CLOUD_CONNECTION_EXTERNAL_ID_NOT_ENFORCED",
                                "The discovery role permits access without the authorized External ID. Ask the customer administrator to correct the trust.")
+            return self._effective_plan(session, body["customerId"], body["accountId"])
         except ApiError:
             raise
         except Exception:
             raise ApiError(422, "CLOUD_CONNECTION_NOT_AUTHORIZED",
                            "AWS did not authorize the discovery role. Ask the customer administrator to review trust and External ID.") from None
+
+    @staticmethod
+    def _consent(plan, acknowledged, previous=None):
+        plan = plan if isinstance(plan, dict) else {"type": "UNVERIFIED", "status": "UNVERIFIED"}
+        previous = previous or {}
+        if plan.get("type") == "FREE":
+            if not acknowledged and not (previous.get("type") == "FREE" and previous.get("acknowledgedBy")):
+                raise ApiError(409, "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED",
+                               "This AWS Free Plan has restricted resource eligibility. Confirm to continue.",
+                               {"accountPlan": plan})
+            if not acknowledged:
+                plan = {**plan, "acknowledgedBy": previous["acknowledgedBy"],
+                        "acknowledgedAt": previous.get("acknowledgedAt")}
+        return plan
+
+    def _plan_evidence(self, plan, acknowledged, previous=None):
+        plan = self._consent(plan, acknowledged, previous)
+        if acknowledged and plan.get("type") == "FREE":
+            from datetime import datetime, timezone
+            plan = {**plan, "acknowledgedBy": self.principal.user_id,
+                    "acknowledgedAt": datetime.now(timezone.utc).isoformat()}
+        return plan
 
     def _reserve_verified_account(self, customer, account):
         # Serialize only verified account claims. Pending registrations cannot
@@ -122,7 +238,10 @@ class CloudConnections:
         role = "PLATFORM_ARCHITECT" if "PLATFORM_ARCHITECT" in self.principal.roles else "CLOUD_ENGINEER"
         self._parent(customer, role=role)
         items = [public(row) for row in self.db.execute(
-            "SELECT * FROM environment_management.cloud_connections WHERE customer_id=%s ORDER BY account_id",
+            "SELECT c.*, (SELECT h.evidence->'accountPlan' FROM environment_management.cloud_connection_history h "
+            "WHERE h.connection_id=c.connection_id AND h.evidence ? 'accountPlan' "
+            "ORDER BY h.occurred_at DESC,h.event_id DESC LIMIT 1) AS account_plan "
+            "FROM environment_management.cloud_connections c WHERE customer_id=%s ORDER BY account_id",
             [customer],
         ).fetchall()]
         # Approved immutable environment snapshots are evidence that an account
@@ -176,8 +295,8 @@ class CloudConnections:
         if not isinstance(external, str) or not external:
             raise ApiError(422, "CLOUD_CONNECTION_NOT_AUTHORIZED", "Provide the original authorized discovery External ID.")
         assert_account_available(self.db, account)
-        self._verify({"customerId": customer, "accountId": account,
-                      "roleArn": row["discovery_role_arn"], "externalId": external})
+        plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": account,
+                      "roleArn": row["discovery_role_arn"], "externalId": external}), body.get("acknowledgeFreePlan", False))
         self._reserve_verified_account(customer, account)
 
         # A unique immutable name uses the existing discovery-only CreateSecret
@@ -204,15 +323,18 @@ class CloudConnections:
         ).fetchone()
         if not updated:
             raise ApiError(409, "CONCURRENT_UPDATE", "Concurrent update; reload and retry.")
-        audit(self, updated, "ADOPT_PENDING", {"status": "VERIFIED", "previousStatus": "PENDING"})
-        return public(updated)
+        audit(self, updated, "ADOPT_PENDING", {"status": "VERIFIED", "previousStatus": "PENDING", "accountPlan": plan})
+        return public({**updated, "account_plan": plan})
 
     def create(self, body):
         customer, account = body["customerId"], body["accountId"]
         self._parent(customer)
         account_lock(self.db, account)
         row = self.db.execute(
-            "SELECT * FROM environment_management.cloud_connections WHERE customer_id=%s AND account_id=%s FOR UPDATE",
+            "SELECT c.*, (SELECT h.evidence->'accountPlan' FROM environment_management.cloud_connection_history h "
+            "WHERE h.connection_id=c.connection_id AND h.evidence ? 'accountPlan' "
+            "ORDER BY h.occurred_at DESC,h.event_id DESC LIMIT 1) AS account_plan "
+            "FROM environment_management.cloud_connections c WHERE customer_id=%s AND account_id=%s FOR UPDATE OF c",
             [customer, account],
         ).fetchone()
         if row:
@@ -232,8 +354,9 @@ class CloudConnections:
         role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
         external = body.get("externalId") or secrets.token_urlsafe(48)
         verified = body["mode"] == "ADOPT"
+        plan = None
         if verified:
-            self._verify({"customerId": customer, "accountId": account, "roleArn": role, "externalId": external})
+            plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": account, "roleArn": role, "externalId": external}), body.get("acknowledgeFreePlan", False))
             self._reserve_verified_account(customer, account)
         connection = "CAC-" + uuid.uuid4().hex
         # The name is tenant/connection specific. Never overwrite a secret.
@@ -252,25 +375,26 @@ class CloudConnections:
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() ELSE NULL END) RETURNING *",
             [connection, customer, account, role, arn, body["region"], "VERIFIED" if verified else "PENDING", self.principal.user_id, verified],
         ).fetchone()
-        audit(self, row, "REGISTER", {"status": row["status"]})
-        return public(row) if verified else self._setup(row, external)
+        audit(self, row, "REGISTER", {"status": row["status"], **({"accountPlan": plan} if plan else {})})
+        return public({**row, "account_plan": plan}) if verified else self._setup(row, external)
 
-    def verify(self, customer, connection):
+    def verify(self, customer, connection, acknowledge_free_plan=False):
         self._parent(customer)
         row = self._get(customer, connection)
         if row["status"] not in {"PENDING", "VERIFIED"}:
             raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "Offboarding or offboarded accounts cannot be verified.")
         assert_account_available(self.db, row["account_id"])
         external = self._external_id(row)
-        self._verify({"customerId": customer, "accountId": row["account_id"], "roleArn": row["discovery_role_arn"], "externalId": external})
+        plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": row["account_id"], "roleArn": row["discovery_role_arn"], "externalId": external}),
+                                   acknowledge_free_plan, row.get("account_plan"))
         self._reserve_verified_account(customer, row["account_id"])
         row = self.db.execute(
             "UPDATE environment_management.cloud_connections SET status='VERIFIED', verified_at=now() "
             "WHERE customer_id=%s AND connection_id=%s RETURNING *",
             [customer, connection],
         ).fetchone()
-        audit(self, row, "VERIFY", {"status": row["status"]})
-        return public(row)
+        audit(self, row, "VERIFY", {"status": row["status"], "accountPlan": plan})
+        return public({**row, "account_plan": plan})
 
     def offboard(self, customer, connection, body, correlation):
         return offboard(self, customer, connection, body, correlation)
@@ -284,3 +408,35 @@ class CloudConnections:
             "customerId": body["customerId"], "accountId": row["account_id"],
             "roleArn": row["discovery_role_arn"], "externalId": self._external_id(row), "regions": body["regions"],
         }
+
+    def capacity_options(self, customer, configuration):
+        account = configuration.get("account", {}).get("accountId")
+        row = self.db.execute(
+            "SELECT * FROM environment_management.cloud_connections WHERE customer_id=%s AND account_id=%s AND status='VERIFIED'",
+            [customer, account],
+        ).fetchone()
+        if not row:
+            session = self._approved_plan_session(customer, account, configuration)
+            if session:
+                try:
+                    return eligibility(session, configuration, read_account_plan(session, account))
+                except ApiError:
+                    pass
+            return {"status": "UNVERIFIED", "eligibleInstanceTypes": [],
+                    "accountPlan": {"type": "UNVERIFIED", "status": "UNVERIFIED"}}
+        try:
+            name = f"navigan-{customer}"[:64]
+            external = self._external_id(row)
+            credentials = self.aws.client("sts", config=AWS_CONFIG).assume_role(
+                RoleArn=row["discovery_role_arn"], RoleSessionName=name,
+                ExternalId=external, DurationSeconds=900)["Credentials"]
+            session = self.aws.Session(aws_access_key_id=credentials["AccessKeyId"],
+                                       aws_secret_access_key=credentials["SecretAccessKey"],
+                                       aws_session_token=credentials["SessionToken"])
+            verify_discovery_identity({"accountId": account, "roleArn": row["discovery_role_arn"]},
+                                      session.client("sts", config=AWS_CONFIG).get_caller_identity(), name)
+            plan = self._effective_plan(session, customer, account, configuration)
+            return eligibility(session, configuration, plan)
+        except Exception:
+            return {"status": "UNVERIFIED", "eligibleInstanceTypes": [],
+                    "accountPlan": {"type": "UNVERIFIED", "status": "UNVERIFIED"}}

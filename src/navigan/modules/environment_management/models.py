@@ -164,6 +164,7 @@ class CreateCloudConnection(Model):
     customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
     accountId: str = Field(pattern=r"^[0-9]{12}$")
     region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[1-9][0-9]?$", max_length=32)
+    acknowledgeFreePlan: bool = False
     mode: Literal["GUIDED", "ADOPT"]
     externalId: str | None = Field(
         default=None, min_length=2, max_length=1224, pattern=r"^[A-Za-z0-9+=,.@:/_-]+$", json_schema_extra={"writeOnly": True}
@@ -177,9 +178,12 @@ class CreateCloudConnection(Model):
 
 
 class VerifyCloudConnection(Model):
+    acknowledgeFreePlan: bool = False
     customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
 
-class OffboardCloudConnection(VerifyCloudConnection):
+
+class OffboardCloudConnection(Model):
+    customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
     action: Literal["PREVIEW", "REQUEST", "APPROVE", "REJECT", "COMPLETE"]
     planDigest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     reason: str | None = Field(default=None, min_length=3, max_length=500)

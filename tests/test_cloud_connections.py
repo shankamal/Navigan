@@ -188,6 +188,9 @@ def pending_adoption(monkeypatch, *, conflict=False, offboarding=False, updated=
     aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
         "Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/NaviganDiscoveryRole/navigan-{CUSTOMER}"
     }
+    aws.Session.return_value.client.return_value.get_account_plan_state.return_value = {
+        "accountId": ACCOUNT, "accountPlanType": "PAID", "accountPlanStatus": "ACTIVE"
+    }
     client.create_secret.return_value = {"ARN": ADOPTED_SECRET}
     return service, repo, aws, adopted
 
@@ -196,7 +199,9 @@ def test_pending_adoption_reuses_connection_and_verified_secret(monkeypatch):
     service, repo, aws, adopted = pending_adoption(monkeypatch)
     client = aws.client.return_value
     result = service.create(ADOPT_BODY)
-    assert result == public(adopted)
+    assert result == public({**adopted, "account_plan": result["accountPlan"]})
+    assert result["accountPlan"]["type"] == "PAID"
+    assert result["accountPlan"]["status"] == "ACTIVE"
     assert result["connectionId"] == CONNECTION
     assert "setup" not in result and ADOPT_BODY["externalId"] not in json.dumps(result)
     assert ADOPTED_SECRET not in json.dumps(result)
@@ -216,11 +221,11 @@ def test_pending_adoption_reuses_connection_and_verified_secret(monkeypatch):
     assert "status='PENDING'" in updates[0][0] and "external_id_secret_arn=%s RETURNING" in updates[0][0]
     assert updates[0][1] == [ADOPTED_SECRET, CUSTOMER, CONNECTION, SECRET]
     assert statements[-1].args[1][1:3] == [CONNECTION, "ADOPT_PENDING"]
-    assert json.loads(statements[-1].args[1][-1]) == {"status": "VERIFIED", "previousStatus": "PENDING"}
+    assert json.loads(statements[-1].args[1][-1]) == {"status": "VERIFIED", "previousStatus": "PENDING", "accountPlan": result["accountPlan"]}
     assert ADOPT_BODY["externalId"] not in str(statements)
 
     repo.db.execute.return_value.fetchone.side_effect = None
-    repo.db.execute.return_value.fetchone.return_value = adopted
+    repo.db.execute.return_value.fetchone.return_value = {**adopted, "account_plan": result["accountPlan"]}
     client.get_secret_value.return_value = {"SecretString": ADOPT_BODY["externalId"]}
     resolved = service.discovery_input({"customerId": CUSTOMER, "connectionId": CONNECTION, "regions": ["eu-west-1"]})
     assert resolved["externalId"] == ADOPT_BODY["externalId"] and resolved["roleArn"] == ROLE

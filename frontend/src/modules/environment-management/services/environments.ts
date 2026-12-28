@@ -1,3 +1,4 @@
+import type { CapacityEligibility } from "./cloud-connections";
 import {
   apiClient,
   parseResponse,
@@ -62,6 +63,8 @@ export const environments = {
     (
       await apiClient.get<{
         provisioningSecrets: Array<{ name: string; arn: string }>;
+        capacityEligibility?: CapacityEligibility;
+        environmentApprovedVersion?: number;
       }>(`${base}/${id}/provisioning-options`)
     ).data,
   metadata: async () =>

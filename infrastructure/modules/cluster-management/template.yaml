@@ -179,6 +179,12 @@ Resources:
               Action: [s3:GetObject,s3:PutObject]
               Resource: !Sub '${TerraformArtifacts.Arn}/*'
             - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt TerraformArtifacts.Arn
+              Condition:
+                StringLike:
+                  s3:prefix: 'customers/*/environments/*/clusters/*/terraform.tfstate'
+            - Effect: Allow
               Action: [kms:GenerateDataKey, kms:Decrypt]
               Resource: !GetAtt TerraformStateKey.Arn
             - Effect: Allow
