@@ -1,7 +1,6 @@
 "use client";
 
 import { EnvironmentRing } from "./environment-metrics";
-import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -800,6 +799,7 @@ export function AwsDiscoveryPanel({
   onInvalidate,
   identityComplete = true,
   onStage,
+  allowLegacy = false,
 }: {
   customerId: string;
   environmentType: string;
@@ -813,6 +813,7 @@ export function AwsDiscoveryPanel({
   onInvalidate?: (connectionChanged?: boolean) => void;
   identityComplete?: boolean;
   onStage?: (stage: number) => void;
+  allowLegacy?: boolean;
 }) {
   const [input, setInput] = useState<AwsDiscoveryInput>({
     customerId,
@@ -1255,23 +1256,13 @@ export function AwsDiscoveryPanel({
             <img src="/logos/amazoneks.svg" width={28} height={28} alt="" />
           </div>
           <div>
-            <h2>Cloud connection</h2>
-            <p className="muted">
-              Choose a customer account and deployment region.
-            </p>
+            <h2>Account &amp; region</h2>
           </div>
           <span className="security-chip">
             <LockKeyhole size={15} /> STS temporary access
           </span>
         </div>
         <div className="registered-connection-card">
-          <h3>
-            <ShieldCheck size={18} /> Customer cloud account
-          </h3>
-          <p className="muted">
-            Select an authorized AWS account. Discovery uses a new temporary
-            session without asking for credentials.
-          </p>
           {!manualConnection && (
             <>
               {registered.error && (
@@ -1307,33 +1298,28 @@ export function AwsDiscoveryPanel({
                   <CheckCircle2 size={16} /> AWS discovery role verified
                 </div>
               )}
-              {customerId && (
-                <Link
-                  href={`/customers/${customerId}#cloud-accounts`}
-                  className="button button-secondary"
-                >
-                  <CloudCog size={16} /> Manage cloud accounts
-                </Link>
-              )}
               {customerId &&
                 !registered.isFetching &&
                 !registered.error &&
                 !registeredAccounts.length && (
-                  <p className="muted">
-                    No verified accounts yet. Connect or adopt the account once
-                    in the customer profile.
+                  <p className="account-selection-notice" role="status">
+                    No verified AWS accounts for this customer. Use Cloud
+                    Accounts in the main navigation to verify an existing
+                    connection or connect a new account.
                   </p>
                 )}
-              <button
-                type="button"
-                className="onboarding-advanced-link"
-                onClick={() => {
-                  selectConnection("");
-                  setManualConnection(true);
-                }}
-              >
-                Advanced: legacy manual discovery
-              </button>
+              {allowLegacy && (
+                <button
+                  type="button"
+                  className="onboarding-advanced-link"
+                  onClick={() => {
+                    selectConnection("");
+                    setManualConnection(true);
+                  }}
+                >
+                  Advanced: legacy manual discovery
+                </button>
+              )}
             </>
           )}
           {manualConnection && (
@@ -1557,11 +1543,10 @@ export function AwsDiscoveryPanel({
                   : "Check account readiness"}
           </Button>
           <span className="muted">
-            Discovery reads customer resources and may register a provisioning
-            reference in Navigan.
+            Read-only discovery; no infrastructure changes.
           </span>
         </div>
-        {customerId && (
+        {allowLegacy && customerId && (
           <section
             className="account-setup-next-step"
             aria-label="Guided AWS account setup"

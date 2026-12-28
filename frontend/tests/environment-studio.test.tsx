@@ -38,123 +38,8 @@ vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
   cloudConnections: { list: vi.fn() },
 }));
 import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
-const discovery = {
-  cloudProvider: "AWS",
-  kubernetesDistribution: "EKS",
-  account: { accountId: "123456789012", principalArn: "arn:test" },
-  roleArn: "arn:aws:iam::123456789012:role/NaviganDiscoveryRole",
-  regions: [
-    {
-      region: "ap-south-1",
-      availabilityZones: [],
-      vpcs: [
-        { vpcId: "vpc-one-zone", name: "default", isDefault: true },
-        { vpcId: "vpc-ready", name: "platform", isDefault: false },
-      ],
-      subnets: [
-        {
-          subnetId: "subnet-a",
-          name: "private-a",
-          vpcId: "vpc-one-zone",
-          availabilityZone: "ap-south-1a",
-          availableIpAddressCount: 100,
-          mapPublicIpOnLaunch: false,
-          routeTableId: "rtb-a",
-          type: "PRIVATE",
-          egressTarget: "nat-a",
-        },
-        {
-          subnetId: "subnet-b",
-          name: "private-b",
-          vpcId: "vpc-ready",
-          availabilityZone: "ap-south-1a",
-          availableIpAddressCount: 90,
-          mapPublicIpOnLaunch: false,
-          routeTableId: "rtb-b",
-          type: "PRIVATE",
-          egressTarget: "nat-b",
-          egressRouteActive: true,
-        },
-        {
-          subnetId: "subnet-c",
-          name: "private-c",
-          vpcId: "vpc-ready",
-          availabilityZone: "ap-south-1b",
-          availableIpAddressCount: 80,
-          mapPublicIpOnLaunch: false,
-          routeTableId: "rtb-c",
-          type: "PRIVATE",
-          egressTarget: "nat-b",
-          egressRouteActive: true,
-        },
-      ],
-      securityGroups: [
-        {
-          securityGroupId: "sg-cluster",
-          name: "cluster",
-          description: "cluster traffic",
-          vpcId: "vpc-ready",
-        },
-        {
-          securityGroupId: "sg-node",
-          name: "nodes",
-          description: "node traffic",
-          vpcId: "vpc-ready",
-        },
-      ],
-      vpcEndpoints: [],
-      natGateways: [
-        {
-          natGatewayId: "nat-b",
-          vpcId: "vpc-ready",
-          subnetId: "subnet-public",
-          state: "available",
-        },
-      ],
-      kmsKeys: [
-        {
-          aliasName: "alias/eks",
-          keyArn: "arn:aws:kms:key/eks",
-          eligibility: "READY",
-        },
-      ],
-      eksClusters: [],
-      ecrRepositories: [],
-      serviceQuotas: [
-        {
-          serviceCode: "codebuild",
-          quotaCode: "L-9D07B6EF",
-          quotaName: "Concurrently running builds for Linux/Small environment",
-          value: 1,
-          adjustable: true,
-        },
-      ],
-      ebsEncryptionByDefault: true,
-    },
-  ],
-  iamRoles: [
-    {
-      roleName: "NaviganEKSClusterRole",
-      roleArn: "arn:cluster",
-      roleType: "CLUSTER",
-      eligibility: "READY",
-    },
-    {
-      roleName: "NaviganEKSNodeRole",
-      roleArn: "arn:node",
-      roleType: "NODE",
-      eligibility: "READY",
-    },
-  ],
-  provisioningRoles: [
-    { roleName: "NaviganProvisioningRole", roleArn: "arn:provisioning" },
-  ],
-  provisioningSecrets: [
-    { name: "navigan/provisioning/CUS-test", arn: "arn:secret" },
-  ],
-  counts: {},
-  fetchedAt: "2026-09-09T12:00:00Z",
-} as AwsDiscovery;
+import discoveryFixture from "./fixtures/onboarding-discovery.json";
+const discovery = discoveryFixture as AwsDiscovery;
 
 const mount = () =>
   render(
@@ -186,20 +71,26 @@ async function identityFields() {
     target: { value: "CC-123" },
   });
 }
+const connectionId = "CAC-" + "a".repeat(32);
+const verifiedAccount = {
+  connectionId,
+  customerId: customer.customerId,
+  cloudProvider: "AWS" as const,
+  accountId: "123456789012",
+  roleArn: discovery.roleArn,
+  defaultRegion: "ap-south-1",
+  status: "VERIFIED" as const,
+  verifiedAt: "2026-12-28T00:00:00Z",
+};
+async function selectVerifiedAccount() {
+  await screen.findByRole("option", { name: "123456789012 · Connected" });
+  fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
+    target: { value: connectionId },
+  });
+}
 async function connect() {
   await identityFields();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Advanced: legacy manual discovery" }),
-  );
-  fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
-    target: { value: "123456789012" },
-  });
-  fireEvent.change(screen.getByLabelText(/^Discovery role ARN/), {
-    target: { value: discovery.roleArn },
-  });
-  fireEvent.change(screen.getByLabelText(/^External ID/), {
-    target: { value: "fixture-external-id" },
-  });
+  await selectVerifiedAccount();
   fireEvent.click(
     screen.getByRole("button", { name: "Check account readiness" }),
   );
@@ -207,7 +98,7 @@ async function connect() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(cloudConnections.list).mockResolvedValue([]);
+  vi.mocked(cloudConnections.list).mockResolvedValue([verifiedAccount]);
   vi.spyOn(apiClient, "get").mockResolvedValue({
     data: {
       items: [{ ...customer, status: "ACTIVE" }],
@@ -236,14 +127,16 @@ describe("Environment setup studio preserves workflow", () => {
     ).toHaveAttribute("href", "/environments");
     await identityFields();
     expect(
-      screen.getByRole("link", { name: "Download guided AWS account setup" }),
-    ).toHaveAttribute(
-      "href",
-      "/downloads/navigan-aws-account-setup-v1.0.0.zip",
-    );
-    expect(screen.getByLabelText("Guided AWS account setup")).toHaveTextContent(
-      "The preview does not apply changes.",
-    );
+      screen.queryByRole("link", { name: "Download guided AWS account setup" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Advanced: legacy manual discovery",
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Manage cloud accounts" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Review and Submit" }),
     ).not.toBeInTheDocument();
@@ -290,8 +183,8 @@ describe("Environment setup studio preserves workflow", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Applied quota insufficient")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    fireEvent.change(screen.getByLabelText(/^External ID/), {
-      target: { value: "changed-external-id" },
+    fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
+      target: { value: "" },
     });
     expect(
       screen.queryByRole("heading", { name: "Consolidated account readiness" }),
@@ -303,7 +196,7 @@ describe("Environment setup studio preserves workflow", () => {
     expect(environments.discoverAws).toHaveBeenCalledWith(
       expect.objectContaining({
         customerId: customer.customerId,
-        accountId: "123456789012",
+        connectionId,
         regions: ["ap-south-1"],
       }),
     );
@@ -367,18 +260,7 @@ describe("Environment setup studio preserves workflow", () => {
     );
     mount();
     await identityFields();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Advanced: legacy manual discovery" }),
-    );
-    fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
-      target: { value: "123456789012" },
-    });
-    fireEvent.change(screen.getByLabelText(/^Discovery role ARN/), {
-      target: { value: discovery.roleArn },
-    });
-    fireEvent.change(screen.getByLabelText(/^External ID/), {
-      target: { value: "fixture-external-id" },
-    });
+    await selectVerifiedAccount();
     fireEvent.click(
       screen.getByRole("button", { name: "Check account readiness" }),
     );
@@ -411,8 +293,8 @@ it("shows both deployed callers for administrator review and clears stale accoun
   expect(review).toHaveTextContent("Not listed");
   expect(review).toHaveTextContent("Listed in trust");
   expect(review).not.toHaveTextContent("fixture-external-id");
-  fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
-    target: { value: "222222222222" },
+  fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
+    target: { value: "" },
   });
   expect(screen.queryByLabelText("Installer trust review")).toBeNull();
 });
@@ -517,4 +399,18 @@ it("uses the immutable approved snapshot even when activation increments the env
   expect(
     screen.getByRole("button", { name: "Apply selected baseline" }),
   ).toBeEnabled();
+});
+
+it("does not fall back to manual discovery when the customer has no verified account", async () => {
+  vi.mocked(cloudConnections.list).mockResolvedValue([]);
+  mount();
+  await identityFields();
+  await screen.findByText(/No verified AWS accounts for this customer/);
+  expect(
+    screen.getByRole("button", { name: "Check account readiness" }),
+  ).toBeDisabled();
+  expect(screen.queryByLabelText(/^External ID/)).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("link", { name: "Manage cloud accounts" }),
+  ).not.toBeInTheDocument();
 });

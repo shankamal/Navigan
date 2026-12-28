@@ -130,3 +130,31 @@ def test_external_id_mandatory_for_new_connection():
     with pytest.raises(ApiError) as exc:
         service._verify({"customerId": CUSTOMER, "accountId": ACCOUNT, "roleArn": ROLE, "externalId": "fixture"})
     assert exc.value.code == "CLOUD_CONNECTION_EXTERNAL_ID_NOT_ENFORCED"
+
+
+def test_legacy_candidates_are_scoped_deduplicated_and_never_verified():
+    service, repo, aws = fixture()
+    repo.principal.roles = ["CLOUD_ENGINEER"]
+    repo.db.execute.side_effect = [
+        MagicMock(**{"fetchall.return_value": [row()]}),
+        MagicMock(**{"fetchall.return_value": [
+            {"account_id": ACCOUNT, "region": "ap-south-1", "environment_id": "ENV-known"},
+            {"account_id": "222222222222", "region": "ap-south-1", "environment_id": "ENV-a"},
+            {"account_id": "222222222222", "region": "eu-west-1", "environment_id": "ENV-b"},
+            {"account_id": "bad", "region": "ap-south-1", "environment_id": "ENV-invalid"},
+            {"account_id": "333333333333", "region": None, "environment_id": "ENV-no-region"},
+        ]}),
+    ]
+    result = service.list(CUSTOMER)
+    assert result["items"] == [public(row())]
+    assert result["legacyCandidates"] == [{
+        "customerId": CUSTOMER, "accountId": "222222222222", "cloudProvider": "AWS",
+        "defaultRegion": "ap-south-1", "regions": ["ap-south-1", "eu-west-1"],
+        "environmentCount": 2,
+    }]
+    assert repo.db.execute.call_args_list[1].args[1] == [CUSTOMER]
+    query = repo.db.execute.call_args_list[1].args[0]
+    assert "v.version=e.approved_version" in query
+    assert "e.customer_id=%s" in query
+    assert "e.approved_status IN ('ACTIVE','SUSPENDED')" in query
+    aws.client.assert_not_called()

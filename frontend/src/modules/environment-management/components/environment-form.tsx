@@ -429,7 +429,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             : "Environment profile creation progress"
         }
       >
-        {["Connect", "Readiness", "Infrastructure", "Review & submit"].map(
+        {["Environment", "Readiness", "Infrastructure", "Review & submit"].map(
           (label, index) => (
             <li
               key={label}
@@ -482,28 +482,26 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                 <Building2 size={19} aria-hidden="true" />
               </span>
               <div>
-                <h2>Environment identity</h2>
-                <p className="muted">
-                  Set the customer, platform and basic details for this
-                  environment.
-                </p>
+                <h2>Environment details</h2>
               </div>
             </div>
             <div className="environment-identity-grid">
-              {!environment && (
-                <label className="field">
-                  Find customer
-                  <input
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setCustomerPage(0);
-                    }}
-                    placeholder="Search customers by name"
-                  />
-                </label>
-              )}
-              <label className="field">
+              {!environment &&
+                (search ||
+                  (customers.data?.pagination.totalPages ?? 0) > 1) && (
+                  <label className="field customer-search-field">
+                    Filter customers
+                    <input
+                      value={search}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setCustomerPage(0);
+                      }}
+                      placeholder="Search customers by name"
+                    />
+                  </label>
+                )}
+              <label className="field customer-selection-field">
                 Customer *
                 <select
                   required
@@ -605,9 +603,6 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                     </optgroup>
                   ))}
                 </select>
-                <small>
-                  AWS EKS is available. Other platforms are on the roadmap.
-                </small>
               </label>
               <label className="field">
                 Environment name *
@@ -643,7 +638,6 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   onChange={(e) => changeCostCenter(e.target.value)}
                   placeholder="Enter approved billing or project code"
                 />
-                <small>Required governance tag for provisioning.</small>
               </label>
               <label className="field environment-description-field">
                 Description <span className="muted">(optional)</span>
@@ -676,6 +670,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               costCenter={costCenter}
               disabled={mutation.isPending}
               baselineApplied={hasDiscovery}
+              allowLegacy={Boolean(environment)}
               onApply={(configuration) => {
                 setHasDiscovery(true);
                 setInput((current) => ({
@@ -852,13 +847,6 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   <dd>Verify image pulls and repository access</dd>
                 </div>
               </dl>
-              <a
-                className="button button-secondary"
-                href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
-                download
-              >
-                Download guided AWS account setup
-              </a>
               <p className="notice">
                 Submitting requests Platform Architect review only. Outstanding
                 verification must be resolved before provisioning; no Terraform
@@ -877,8 +865,8 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               </strong>
               <p className="muted">
                 {reviewing
-                  ? "A Platform Architect will review this immutable revision before approval and activation."
-                  : "Drafts can be completed later and are not available for cluster setup until reviewed, approved and activated."}
+                  ? "Platform Architect approval required. No provisioning starts on submission."
+                  : "Drafts can be completed later."}
               </p>
             </div>
             <div className="environment-save-buttons">

@@ -55,13 +55,29 @@ const setupSchema = connectionSchema.extend({
     .optional(),
 });
 export type CloudConnection = z.infer<typeof connectionSchema>;
+const legacyCandidateSchema = z.object({
+  customerId: z.string(),
+  accountId: z.string(),
+  cloudProvider: z.literal("AWS"),
+  defaultRegion: z.string(),
+  regions: z.array(z.string()),
+  environmentCount: z.number().int().positive(),
+});
+export type LegacyCloudCandidate = z.infer<typeof legacyCandidateSchema>;
+const inventorySchema = z.object({
+  items: z.array(connectionSchema),
+  legacyCandidates: z.array(legacyCandidateSchema).default([]),
+});
 const base = "/environments/cloud-connections";
+async function inventory(customerId: string) {
+  return parseResponse(
+    inventorySchema,
+    (await apiClient.get(base, { params: { customerId } })).data,
+  );
+}
 export const cloudConnections = {
-  list: async (customerId: string) =>
-    parseResponse(
-      z.object({ items: z.array(connectionSchema) }),
-      (await apiClient.get(base, { params: { customerId } })).data,
-    ).items,
+  inventory,
+  list: async (customerId: string) => (await inventory(customerId)).items,
   create: async (input: {
     customerId: string;
     accountId: string;

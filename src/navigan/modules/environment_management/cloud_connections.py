@@ -103,8 +103,14 @@ class CloudConnections:
         account_lock(self.db, account)
         conflict = self.db.execute(
             "SELECT 1 FROM environment_management.cloud_connections "
-            "WHERE account_id=%s AND customer_id<>%s AND status<>'PENDING'",
-            [account, customer],
+            "WHERE account_id=%s AND customer_id<>%s AND status<>'PENDING' "
+            "UNION ALL SELECT 1 FROM environment_management.environments e "
+            "JOIN environment_management.environment_versions v "
+            "ON v.environment_id=e.environment_id AND v.version=e.approved_version "
+            "WHERE e.customer_id<>%s AND e.provider_code='AWS' "
+            "AND e.approved_status IN ('ACTIVE','SUSPENDED') "
+            "AND v.snapshot#>>'{configuration,account,accountId}'=%s LIMIT 1",
+            [account, customer, customer, account],
         ).fetchone()
         if conflict:
             raise ApiError(409, "CLOUD_CONNECTION_CONFLICT", "This account cannot be registered. Contact the platform administrator.")
@@ -112,10 +118,40 @@ class CloudConnections:
     def list(self, customer):
         role = "PLATFORM_ARCHITECT" if "PLATFORM_ARCHITECT" in self.principal.roles else "CLOUD_ENGINEER"
         self._parent(customer, role=role)
-        return {"items": [public(row) for row in self.db.execute(
+        items = [public(row) for row in self.db.execute(
             "SELECT * FROM environment_management.cloud_connections WHERE customer_id=%s ORDER BY account_id",
             [customer],
-        ).fetchall()]}
+        ).fetchall()]
+        # Approved immutable environment snapshots are evidence that an account
+        # existed, not evidence that discovery authorization is still valid.
+        # Do not read or substitute provisioning External IDs, create secrets,
+        # modify customer AWS resources, or mark inferred connections verified.
+        known = {item["accountId"] for item in items}
+        candidates = {}
+        for row in self.db.execute(
+            "SELECT v.snapshot#>>'{configuration,account,accountId}' AS account_id, "
+            "v.snapshot#>>'{configuration,location,region}' AS region, e.environment_id "
+            "FROM environment_management.environments e "
+            "JOIN environment_management.environment_versions v "
+            "ON v.environment_id=e.environment_id AND v.version=e.approved_version "
+            "WHERE e.customer_id=%s AND e.provider_code='AWS' "
+            "AND e.approved_status IN ('ACTIVE','SUSPENDED') "
+            "ORDER BY account_id,region,e.environment_id",
+            [customer],
+        ).fetchall():
+            account, region = row["account_id"], row["region"]
+            if (account in known or not re.fullmatch(r"[0-9]{12}", account or "")
+                    or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region or "")):
+                continue
+            candidate = candidates.setdefault(account, {
+                "customerId": customer, "accountId": account,
+                "cloudProvider": "AWS", "defaultRegion": region,
+                "regions": [], "environmentCount": 0,
+            })
+            if region not in candidate["regions"]:
+                candidate["regions"].append(region)
+            candidate["environmentCount"] += 1
+        return {"items": items, "legacyCandidates": list(candidates.values())}
 
     def _setup(self, row, external_id):
         principal = os.environ.get("NAVIGAN_DISCOVERY_PRINCIPAL_ARN")

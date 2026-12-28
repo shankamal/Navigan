@@ -31,8 +31,8 @@ export function CustomerCloudAccounts({
   const client = useQueryClient();
   const key = ["customer-cloud-connections", customerId];
   const accounts = useQuery({
-    queryKey: key,
-    queryFn: () => cloudConnections.list(customerId),
+    queryKey: [...key, "inventory"],
+    queryFn: () => cloudConnections.inventory(customerId),
   });
   const [mode, setMode] = useState<"GUIDED" | "ADOPT">("GUIDED");
   const [open, setOpen] = useState(false);
@@ -106,6 +106,8 @@ export function CustomerCloudAccounts({
     setError(undefined);
     setNotice("");
     setOpen(false);
+    setMode("GUIDED");
+    setRegion("ap-south-1");
   };
   async function register(
     accountId = account,
@@ -197,8 +199,8 @@ export function CustomerCloudAccounts({
         )}
       </header>
       <div className="cloud-accounts-trust">
-        <ShieldCheck size={19} /> Customer-approved IAM roles · Temporary AWS
-        STS access · No access keys
+        <ShieldCheck size={16} /> Customer-authorized IAM roles · Temporary AWS
+        STS sessions
       </div>
       {notice && (
         <div className="notice" role="status">
@@ -215,7 +217,9 @@ export function CustomerCloudAccounts({
       {error ? <ErrorNotice error={error} /> : null}
       {accounts.isPending ? (
         <p role="status">Loading accounts…</p>
-      ) : !accounts.error && !accounts.data?.length ? (
+      ) : !accounts.error &&
+        !accounts.data?.items.length &&
+        !accounts.data?.legacyCandidates.length ? (
         <div className="cloud-accounts-empty">
           <CloudCog size={32} />
           <h3>No cloud accounts connected</h3>
@@ -226,7 +230,46 @@ export function CustomerCloudAccounts({
         </div>
       ) : (
         <div className="cloud-accounts-list">
-          {accounts.data?.map((item) => (
+          {accounts.data?.legacyCandidates.map((item) => (
+            <article key={item.accountId} className="cloud-account-row">
+              <img
+                src="/logos/amazonwebservices.svg"
+                alt="AWS"
+                width={38}
+                height={30}
+              />
+              <div>
+                <strong>{item.accountId}</strong>
+                <small>
+                  {item.regions.join(", ")} · {item.environmentCount} approved
+                  environment{item.environmentCount === 1 ? "" : "s"}
+                </small>
+              </div>
+              <span className="cloud-account-status">
+                Existing · verification required
+              </span>
+              <div className="cloud-account-row-actions">
+                {canEngineer && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      reset();
+                      setOffboardItem(undefined);
+                      setAccount(item.accountId);
+                      setRegion(item.defaultRegion);
+                      setMode("ADOPT");
+                      setOpen(true);
+                    }}
+                  >
+                    Verify existing connection
+                  </Button>
+                )}
+              </div>
+            </article>
+          ))}
+          {accounts.data?.items.map((item) => (
             <article key={item.connectionId} className="cloud-account-row">
               <div>
                 <img
@@ -609,9 +652,11 @@ export function CustomerCloudAccounts({
                     disabled={busy}
                     onChange={(e) => setRegion(e.target.value)}
                   >
-                    {awsRegions.map((value) => (
-                      <option key={value}>{value}</option>
-                    ))}
+                    {Array.from(new Set([...awsRegions, region])).map(
+                      (value) => (
+                        <option key={value}>{value}</option>
+                      ),
+                    )}
                   </select>
                 </label>
                 {mode === "ADOPT" && (
@@ -634,6 +679,7 @@ export function CustomerCloudAccounts({
               </div>
               <Button
                 type="button"
+                className="cloud-setup-submit"
                 disabled={
                   busy ||
                   !/^[0-9]{12}$/.test(account) ||

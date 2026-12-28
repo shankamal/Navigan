@@ -1,0 +1,134 @@
+{
+  "cloudProvider": "AWS",
+  "kubernetesDistribution": "EKS",
+  "account": {
+    "accountId": "123456789012",
+    "principalArn": "arn:test"
+  },
+  "roleArn": "arn:aws:iam::123456789012:role/NaviganDiscoveryRole",
+  "regions": [
+    {
+      "region": "ap-south-1",
+      "availabilityZones": [],
+      "vpcs": [
+        {
+          "vpcId": "vpc-one-zone",
+          "name": "default",
+          "isDefault": true
+        },
+        {
+          "vpcId": "vpc-ready",
+          "name": "platform",
+          "isDefault": false
+        }
+      ],
+      "subnets": [
+        {
+          "subnetId": "subnet-a",
+          "name": "private-a",
+          "vpcId": "vpc-one-zone",
+          "availabilityZone": "ap-south-1a",
+          "availableIpAddressCount": 100,
+          "mapPublicIpOnLaunch": false,
+          "routeTableId": "rtb-a",
+          "type": "PRIVATE",
+          "egressTarget": "nat-a"
+        },
+        {
+          "subnetId": "subnet-b",
+          "name": "private-b",
+          "vpcId": "vpc-ready",
+          "availabilityZone": "ap-south-1a",
+          "availableIpAddressCount": 90,
+          "mapPublicIpOnLaunch": false,
+          "routeTableId": "rtb-b",
+          "type": "PRIVATE",
+          "egressTarget": "nat-b",
+          "egressRouteActive": true
+        },
+        {
+          "subnetId": "subnet-c",
+          "name": "private-c",
+          "vpcId": "vpc-ready",
+          "availabilityZone": "ap-south-1b",
+          "availableIpAddressCount": 80,
+          "mapPublicIpOnLaunch": false,
+          "routeTableId": "rtb-c",
+          "type": "PRIVATE",
+          "egressTarget": "nat-b",
+          "egressRouteActive": true
+        }
+      ],
+      "securityGroups": [
+        {
+          "securityGroupId": "sg-cluster",
+          "name": "cluster",
+          "description": "cluster traffic",
+          "vpcId": "vpc-ready"
+        },
+        {
+          "securityGroupId": "sg-node",
+          "name": "nodes",
+          "description": "node traffic",
+          "vpcId": "vpc-ready"
+        }
+      ],
+      "vpcEndpoints": [],
+      "natGateways": [
+        {
+          "natGatewayId": "nat-b",
+          "vpcId": "vpc-ready",
+          "subnetId": "subnet-public",
+          "state": "available"
+        }
+      ],
+      "kmsKeys": [
+        {
+          "aliasName": "alias/eks",
+          "keyArn": "arn:aws:kms:key/eks",
+          "eligibility": "READY"
+        }
+      ],
+      "eksClusters": [],
+      "ecrRepositories": [],
+      "serviceQuotas": [
+        {
+          "serviceCode": "codebuild",
+          "quotaCode": "L-9D07B6EF",
+          "quotaName": "Concurrently running builds for Linux/Small environment",
+          "value": 1,
+          "adjustable": true
+        }
+      ],
+      "ebsEncryptionByDefault": true
+    }
+  ],
+  "iamRoles": [
+    {
+      "roleName": "NaviganEKSClusterRole",
+      "roleArn": "arn:cluster",
+      "roleType": "CLUSTER",
+      "eligibility": "READY"
+    },
+    {
+      "roleName": "NaviganEKSNodeRole",
+      "roleArn": "arn:node",
+      "roleType": "NODE",
+      "eligibility": "READY"
+    }
+  ],
+  "provisioningRoles": [
+    {
+      "roleName": "NaviganProvisioningRole",
+      "roleArn": "arn:provisioning"
+    }
+  ],
+  "provisioningSecrets": [
+    {
+      "name": "navigan/provisioning/CUS-test",
+      "arn": "arn:secret"
+    }
+  ],
+  "counts": {},
+  "fetchedAt": "2026-09-09T12:00:00Z"
+}
