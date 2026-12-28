@@ -561,3 +561,42 @@ main#main-content .environment-studio .environment-save-bar p {
     grid-template-columns: 1fr;
   }
 }
+.registered-connection-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  margin: 14px 0;
+  border: 1px solid #d6e3d8;
+  border-radius: 10px;
+  background: #f8fbf8;
+}
+.registered-connection-card h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  color: #2f6136;
+}
+.registered-connection-card p {
+  margin: 0;
+}
+.registered-connection-card .button {
+  justify-self: start;
+}
+.registered-connection-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #2f6136;
+  font-size: 0.85rem;
+}
+.onboarding-advanced-link {
+  justify-self: start;
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  text-decoration: underline;
+  color: #576879;
+  cursor: pointer;
+  font-size: 0.84rem;
+}

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from navigan.shared.errors import ApiError
 from navigan.modules.customer_management.repository import scope_clause
 from .repository import page_result, serialize
+from .cloud_offboarding import assert_account_available
 
 
 class BootstrapRemediationService:
@@ -17,6 +18,7 @@ class BootstrapRemediationService:
     def create(self, body):
         self.principal.require("CLOUD_ENGINEER")
         self.repo.validate_parent(body["customerId"], "AWS", active=True)
+        assert_account_available(self.db, body["accountId"])
         now = datetime.now(timezone.utc)
         existing = self.db.execute(
             "SELECT request_id FROM environment_management.bootstrap_remediation_requests "

@@ -78,7 +78,11 @@ export const environments = {
         `${base}/configuration-schemas/${distribution}/${version}`,
       )
     ).data,
-  discoverAws: async (input: AwsDiscoveryInput) =>
+  discoverAws: async (
+    input:
+      | AwsDiscoveryInput
+      | { customerId: string; connectionId: string; regions: string[] },
+  ) =>
     parseResponse(
       awsDiscoverySchema,
       (await apiClient.post(`${base}/discover/aws`, input)).data,

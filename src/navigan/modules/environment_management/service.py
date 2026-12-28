@@ -5,6 +5,7 @@ from navigan.shared.errors import ApiError
 from navigan.shared.diagnostics import phase
 from .configuration import DISTRIBUTIONS, validate
 from .repository import serialize
+from .cloud_offboarding import assert_account_available
 
 TRANSITIONS = {
     "revise": ({"ACTIVE"}, "DRAFT", "ENVIRONMENT_AUTHOR"),
@@ -43,6 +44,8 @@ class Service:
         if DISTRIBUTIONS[body["cloudProvider"]] != body["kubernetesDistribution"]:
             raise ApiError(422, "INVALID_DISTRIBUTION", "Distribution must match the cloud provider.")
         self.repo.validate_parent(body["customerId"], body["cloudProvider"], active=True)
+        if body["cloudProvider"] == "AWS":
+            assert_account_available(self.repo.db, body["configuration"].get("account", {}).get("accountId"))
         self.repo.validate_type(body["environmentType"])
         with phase("environment_configuration_validation"):
             validate(
@@ -170,6 +173,8 @@ class Service:
                 row["approved_status"] = "ACTIVE"
             elif action == "deactivate":
                 row["approved_status"] = "DEACTIVATED"
+        if row["provider_code"] == "AWS" and action not in {"reject", "suspend", "deactivate"}:
+            assert_account_available(self.repo.db, (row.get("configuration") or {}).get("account", {}).get("accountId"))
         row["version"] += 1
         row["updated_by"], row["updated_at"] = self.principal.user_id, datetime.now(timezone.utc)
         self.repo.save(row)

@@ -207,6 +207,8 @@ def lambda_handler(event, context):
                 extra={"buildId": build_id, "rawBuildId": raw_build_id},
             )
             return {"ignored": True, "reason": "execution_not_registered"}
+        if (row.get("workflow") or {}).get("ownershipStatus") == "ARCHIVED":
+            return {"ignored": True, "reason": "management_relinquished"}
         previous = row["status"]
         if previous not in {"PLAN_RUNNING", "APPLYING", "STOPPING", "STARTING", "DELETING"}:
             logger.info(

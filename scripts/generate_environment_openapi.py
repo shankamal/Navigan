@@ -6,6 +6,10 @@ from pathlib import Path
 from navigan.modules.environment_management.models import (
     Action,
     AwsDiscoveryRequest,
+    RegisteredAwsDiscoveryRequest,
+    CreateCloudConnection,
+    VerifyCloudConnection,
+    OffboardCloudConnection,
     CreateEnvironment,
     UpdateEnvironment,
 )
@@ -15,7 +19,7 @@ from navigan.modules.environment_management.configuration import schema
 root = Path(__file__).resolve().parents[1]
 components = {
     m.__name__: m.model_json_schema(ref_template="#/components/schemas/{model}")
-    for m in [CreateEnvironment, UpdateEnvironment, Action, AwsDiscoveryRequest]
+    for m in [CreateEnvironment, UpdateEnvironment, Action, AwsDiscoveryRequest, RegisteredAwsDiscoveryRequest, CreateCloudConnection, VerifyCloudConnection, OffboardCloudConnection]
 }
 for dist in ["EKS", "AKS", "GKE", "OKE"]:
     components[dist + "Configuration"] = schema(dist, "1.0")
@@ -268,6 +272,43 @@ paths["/api/v1/environments/summary"] = {'get': {'summary': 'Tenant-scoped envir
                                                                                                                                   'minimum': 0}}}}}}},
                        '401': {'description': 'Unauthenticated'},
                        '403': {'description': 'Forbidden'}}}}
+# Registered discovery accepts a tenant-bound reference instead of raw role inputs.
+paths["/api/v1/environments/discover/aws"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+    "oneOf": [{"$ref": "#/components/schemas/AwsDiscoveryRequest"},
+              {"$ref": "#/components/schemas/RegisteredAwsDiscoveryRequest"}]
+}
+components["CloudConnection"] = {
+    "type": "object",
+    "required": ["connectionId", "customerId", "cloudProvider", "accountId", "roleArn", "defaultRegion", "status", "verifiedAt"],
+    "properties": {
+        **{key: {"type": "string"} for key in ["connectionId", "customerId", "accountId", "roleArn", "defaultRegion"]},
+        "cloudProvider": {"const": "AWS"},
+        "status": {"enum": ["PENDING", "VERIFIED", "OFFBOARD_REQUESTED", "OFFBOARDING", "OFFBOARDED"]},
+        "verifiedAt": {"type": ["string", "null"]},
+        "offboarding": {"type": "object"},
+    },
+}
+for method, suffix, model, result in [
+    ("get", "/cloud-connections", None, {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/CloudConnection"}}}}),
+    ("post", "/cloud-connections", "CreateCloudConnection", {"allOf": [{"$ref": "#/components/schemas/CloudConnection"}, {"type": "object", "properties": {"setup": {"type": "object", "properties": {"discoveryExternalId": {"type": "string"}, "naviganDiscoveryPrincipalArn": {"type": "string"}}}}}]}),
+    ("post", "/cloud-connections/{connectionId}/verify", "VerifyCloudConnection", {"$ref": "#/components/schemas/CloudConnection"}),
+    ("post", "/cloud-connections/{connectionId}/offboard", "OffboardCloudConnection", {"type": "object", "required": ["connection"], "properties": {"connection": {"$ref": "#/components/schemas/CloudConnection"}, "plan": {"type": "object"}}}),
+]:
+    operation = {
+        "operationId": method + "".join(w.title() for w in re.findall(r"\w+", suffix)),
+        "security": [{"Cognito": ["navigan/api"]}],
+        "responses": {"200": {"description": "Success", "content": {"application/json": {"schema": result}}}},
+    }
+    for status in ["400", "401", "403", "404", "409", "422", "503"]:
+        operation["responses"][status] = {"description": "Connection not available or authorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    if model:
+        operation["requestBody"] = {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/" + model}}}}
+    if method == "get":
+        operation["parameters"] = [{"name": "customerId", "in": "query", "required": True, "schema": {"type": "string"}}]
+    elif "{connectionId}" in suffix:
+        operation["parameters"] = [{"name": "connectionId", "in": "path", "required": True, "schema": {"type": "string"}}]
+    paths.setdefault("/api/v1/environments" + suffix, {})[method] = operation
+
 out = {
     "openapi": "3.1.0",
     "info": {

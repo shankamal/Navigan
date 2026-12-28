@@ -143,3 +143,54 @@ class VerifyBootstrapRemediation(Model):
         max_length=1224,
         pattern=r"^[A-Za-z0-9+=,.@:/_-]+$",
     )
+
+
+class RegisteredAwsDiscoveryRequest(Model):
+    customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
+    connectionId: str = Field(pattern=r"^CAC-[a-f0-9]{32}$")
+    regions: list[str] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def valid_regions(self):
+        if len(set(self.regions)) != len(self.regions) or any(
+            not __import__("re").fullmatch(r"^[a-z]{2}-[a-z]+-[1-9][0-9]?$", region)
+            for region in self.regions
+        ):
+            raise ValueError("Use distinct valid AWS region codes.")
+        return self
+
+
+class CreateCloudConnection(Model):
+    customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
+    accountId: str = Field(pattern=r"^[0-9]{12}$")
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[1-9][0-9]?$", max_length=32)
+    mode: Literal["GUIDED", "ADOPT"]
+    externalId: str | None = Field(
+        default=None, min_length=2, max_length=1224, pattern=r"^[A-Za-z0-9+=,.@:/_-]+$", json_schema_extra={"writeOnly": True}
+    )
+
+    @model_validator(mode="after")
+    def authorized_mode(self):
+        if (self.mode == "ADOPT") != (self.externalId is not None):
+            raise ValueError("Only existing authorized roles require the original discovery External ID.")
+        return self
+
+
+class VerifyCloudConnection(Model):
+    customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
+
+class OffboardCloudConnection(VerifyCloudConnection):
+    action: Literal["PREVIEW", "REQUEST", "APPROVE", "REJECT", "COMPLETE"]
+    planDigest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    reason: str | None = Field(default=None, min_length=3, max_length=500)
+    revocationConfirmed: bool = False
+
+    @model_validator(mode="after")
+    def valid_action(self):
+        if self.action in {"REQUEST", "APPROVE"} and not self.planDigest:
+            raise ValueError("Review the plan digest before proceeding.")
+        if self.action in {"REQUEST", "REJECT", "COMPLETE"} and not (self.reason or "").strip():
+            raise ValueError("Provide a reason or revocation evidence reference.")
+        if self.revocationConfirmed != (self.action == "COMPLETE"):
+            raise ValueError("Confirm customer access revocation only when completing offboarding.")
+        return self

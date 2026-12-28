@@ -3,7 +3,7 @@
   "sources": {
     "infrastructure/template.yaml": "3c29b2d9d604daac5b4e6521abbba8dd901e1604e13ed0c273a13108300e2647",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
-    "infrastructure/modules/environment-management/template.yaml": "f0455272d4ba600fc433277b03f7139048cda84f19f3ec4da86c54918f6b8081",
+    "infrastructure/modules/environment-management/template.yaml": "2ca0a399f5073f4988f6a9eb237baff902752f2d4f52c1b7995def77d17ee09d",
     "infrastructure/modules/cluster-management/template.yaml": "7a4e394e222f8dda7aa1a895c62f349060e6f7907c4a7be47733f3e84f3a9127",
     "infrastructure/modules/migration-management/template.yaml": "5a66ab6f2f0cf2aa7352884841288f7e3606cd74dd687c2e1c85ba64c65f7525",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
@@ -746,6 +746,15 @@
       },
       {
         "module": "EnvironmentManagement",
+        "sourceLogicalId": "ListCloudConnectionsRoute",
+        "routeKey": "GET /api/v1/environments/cloud-connections",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "ListCloudConnectionsRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
         "sourceLogicalId": "SchemaEnvironmentRoute",
         "routeKey": "GET /api/v1/environments/configuration-schemas/{distribution}/{schemaVersion}",
         "owner": {
@@ -895,6 +904,33 @@
         "owner": {
           "captureStack": "root--EnvironmentManagement",
           "logicalId": "VerifyBootstrapRemediationRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "CreateCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "CreateCloudConnectionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "OffboardCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections/{connectionId}/offboard",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "OffboardCloudConnectionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "VerifyCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections/{connectionId}/verify",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "VerifyCloudConnectionRoute"
         }
       },
       {
@@ -2143,6 +2179,15 @@
       },
       {
         "module": "EnvironmentManagement",
+        "sourceLogicalId": "ListCloudConnectionsRoute",
+        "routeKey": "GET /api/v1/environments/cloud-connections",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "ListCloudConnectionsRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
         "sourceLogicalId": "SchemaEnvironmentRoute",
         "routeKey": "GET /api/v1/environments/configuration-schemas/{distribution}/{schemaVersion}",
         "owner": {
@@ -2292,6 +2337,33 @@
         "owner": {
           "captureStack": "root--EnvironmentManagement",
           "logicalId": "VerifyBootstrapRemediationRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "CreateCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "CreateCloudConnectionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "OffboardCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections/{connectionId}/offboard",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "OffboardCloudConnectionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "VerifyCloudConnectionRoute",
+        "routeKey": "POST /api/v1/environments/cloud-connections/{connectionId}/verify",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "VerifyCloudConnectionRoute"
         }
       },
       {

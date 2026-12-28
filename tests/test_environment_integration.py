@@ -179,3 +179,207 @@ def test_filters_versions_and_patch():
         ]
         == 409
     )
+
+
+def test_customer_cloud_connection_real_database_scoping_and_reuse(monkeypatch):
+    import boto3
+    from unittest.mock import MagicMock
+    from botocore.exceptions import ClientError
+    from navigan.modules.environment_management import handler
+
+    customer = parent("AWS")["customerId"]
+    other = parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
+    aws = MagicMock()
+    stored = {}
+    client = aws.client.return_value
+
+    def create_secret(**kwargs):
+        arn = f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{kwargs['Name']}-Abc123"
+        stored[arn] = kwargs["SecretString"]
+        return {"ARN": arn}
+
+    client.create_secret.side_effect = create_secret
+    client.get_secret_value.side_effect = lambda SecretId: {"SecretString": stored[SecretId]}
+    def assume(**kwargs):
+        if kwargs.get("ExternalId") not in stored.values():
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+    client.assume_role.side_effect = assume
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
+        "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{customer}"
+    }
+    monkeypatch.setattr(boto3, "client", aws.client)
+    monkeypatch.setattr(boto3, "Session", aws.Session)
+    monkeypatch.setenv("NAVIGAN_DISCOVERY_PRINCIPAL_ARN", "arn:aws:iam::111111111111:role/discovery")
+    body = {"customerId": customer, "accountId": account, "mode": "GUIDED", "region": "ap-south-1"}
+    status, pending, _ = call("POST", "/cloud-connections", body)
+    assert status == 200, pending
+    assert pending["status"] == "PENDING"
+    reference = pending["connectionId"]
+    external = pending["setup"]["discoveryExternalId"]
+    assert call("POST", "/cloud-connections", body)[1] == pending
+    assert len(stored) == 1
+    status, listed, _ = call("GET", "/cloud-connections", query={"customerId": customer})
+    assert status == 200 and listed["items"][0]["status"] == "PENDING"
+    assert external not in json.dumps(listed)
+    assert call("GET", "/cloud-connections", query={"customerId": customer}, platform=False, actor="outsider")[0] == 404
+    assert call("GET", "/cloud-connections", query={"customerId": customer}, role="PLATFORM_ARCHITECT")[0] == 200
+    discover = {"customerId": customer, "connectionId": reference, "regions": ["eu-west-1"]}
+    assert call("POST", "/discover/aws", discover)[0] == 409
+    assert call("POST", "/discover/aws", {**discover, "customerId": other})[0] == 404
+    status, verified, _ = call("POST", f"/cloud-connections/{reference}/verify", {"customerId": customer})
+    assert status == 200 and verified["status"] == "VERIFIED"
+    assert external not in json.dumps(verified)
+    captured = []
+    monkeypatch.setattr(handler, "discover_aws", lambda request: captured.append(request) or {"account": {"accountId": account}})
+    assert call("POST", "/discover/aws", discover)[0] == 200
+    assert call("POST", "/discover/aws", {**discover, "regions": ["ap-south-1"]})[0] == 200
+    assert captured[0]["externalId"] == external and captured[0]["roleArn"] == role
+    assert captured[1]["regions"] == ["ap-south-1"]
+
+
+def test_existing_account_adoption_requires_authorization_and_prevents_duplicate_claim(monkeypatch):
+    import boto3
+    from unittest.mock import MagicMock
+    from botocore.exceptions import ClientError
+
+    customer = parent("AWS")["customerId"]
+    other = parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    aws = MagicMock()
+    client = aws.client.return_value
+    monkeypatch.setattr(boto3, "client", aws.client)
+    monkeypatch.setattr(boto3, "Session", aws.Session)
+    body = {"customerId": customer, "accountId": account, "mode": "ADOPT",
+            "region": "ap-south-1", "externalId": "existing-authorized-discovery-id"}
+    client.assume_role.side_effect = RuntimeError("fixture trust denied")
+    assert call("POST", "/cloud-connections", body)[0] == 422
+    client.create_secret.assert_not_called()
+    def assume(**kwargs):
+        if kwargs.get("ExternalId") != body["externalId"]:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+    client.assume_role.side_effect = assume
+    identity = aws.Session.return_value.client.return_value.get_caller_identity
+    identity.return_value = {
+        "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{customer}"
+    }
+    client.create_secret.side_effect = lambda **kwargs: {
+        "ARN": f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{kwargs['Name']}-Abc123"
+    }
+    status, value, _ = call("POST", "/cloud-connections", body)
+    assert status == 200 and value["status"] == "VERIFIED"
+    assert "setup" not in value and body["externalId"] not in json.dumps(value)
+    assert client.create_secret.call_args.kwargs["SecretString"] == body["externalId"]
+    identity.return_value["Arn"] = f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{other}"
+    assert call("POST", "/cloud-connections", {**body, "customerId": other})[0] == 409
+    client.create_secret.assert_called_once()
+
+
+def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeypatch):
+    import boto3
+    from unittest.mock import MagicMock
+    from botocore.exceptions import ClientError
+    from navigan.shared.database import transaction
+    from navigan.modules.environment_management import handler
+
+    customer = parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    external = "fixture-private-id"
+    aws = MagicMock()
+    client = aws.client.return_value
+    def assume(**kwargs):
+        if kwargs.get("ExternalId") != external:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+    client.assume_role.side_effect = assume
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
+        "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{customer}"
+    }
+    client.create_secret.side_effect = lambda **kw: {"ARN": f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{kw['Name']}-Abc123"}
+    client.get_secret_value.return_value = {"SecretString": external}
+    monkeypatch.setattr(boto3, "client", aws.client)
+    monkeypatch.setattr(boto3, "Session", aws.Session)
+    status, connected, _ = call("POST", "/cloud-connections", {
+        "customerId": customer, "accountId": account, "mode": "ADOPT",
+        "region": "ap-south-1", "externalId": external,
+    })
+    assert status == 200, connected
+    reference = connected["connectionId"]
+    route = f"/cloud-connections/{reference}/offboard"
+    configuration = json.loads(json.dumps(example("EKS")).replace("123456789012", account))
+    env_body = {"customerId": customer, "cloudProvider": "AWS", "kubernetesDistribution": "EKS",
+                "environmentName": "Offboarding fixture", "environmentType": "DEV", "configuration": configuration}
+    status, env, _ = call("POST", body=env_body)
+    assert status == 201, env
+    env_id = env["environmentId"]
+    for action in ("submit", "approve", "activate"):
+        status, env, _ = call("POST", f"/{env_id}/{action}", {"version": env["version"]},
+                              role="CLOUD_ENGINEER" if action == "submit" else "PLATFORM_ARCHITECT",
+                              actor="maker" if action == "submit" else "architect")
+        assert status == 200, env
+    cluster_id = "CLU-" + uuid.uuid4().hex
+    connector_id = "KCC-" + uuid.uuid4().hex
+    with transaction() as db:
+        db.execute("""INSERT INTO cluster_management.clusters
+          (cluster_id,customer_id,environment_id,environment_approved_version,platform,cluster_name,
+           configuration,outputs,provisioning_role_arn,external_id_secret_arn,terraform_module_version,
+           terraform_state_key,status,created_by,updated_by)
+          VALUES (%s,%s,%s,%s,'EKS','preserve-me','{"nodeGroups":[{"name":"system","desiredSize":2}]}',
+          '{"clusterName":"preserve-me"}',%s,'fixture','1.0.0','keep/terraform.tfstate','ACTIVE','maker','maker')""",
+          [cluster_id, customer, env_id, env["approvedVersion"], f"arn:aws:iam::{account}:role/NaviganProvisioningRole"])
+        db.execute("""INSERT INTO cluster_management.cluster_connectors
+           (connector_id,cluster_id,token_sha256,status,created_by,installation_status) VALUES (%s,%s,%s,'ACTIVE','maker','SUCCEEDED')""",
+           [connector_id, cluster_id, "a"*64])
+        before = db.execute("SELECT * FROM cluster_management.clusters WHERE cluster_id=%s", [cluster_id]).fetchone()
+    body = {"customerId": customer}
+    def action(name, *, pa=False, actor=None, **kw):
+        return call("POST", route, {**body, "action": name, **kw},
+                    role="PLATFORM_ARCHITECT" if pa else "CLOUD_ENGINEER", actor=actor or ("architect" if pa else "maker"))
+    # Busy cluster blocks the entire account without mutating a relationship.
+    with transaction() as db:
+        db.execute("UPDATE cluster_management.clusters SET status='APPLYING' WHERE cluster_id=%s", [cluster_id])
+    status, blocked, _ = action("PREVIEW")
+    assert status == 200 and blocked["plan"]["blockers"], blocked
+    assert action("REQUEST", planDigest=blocked["plan"]["digest"], reason="Handover")[0] == 409
+    with transaction() as db:
+        db.execute("UPDATE cluster_management.clusters SET status='ACTIVE' WHERE cluster_id=%s", [cluster_id])
+    status, preview, _ = action("PREVIEW")
+    assert status == 200 and not preview["plan"]["blockers"], preview
+    plan = preview["plan"]
+    assert [k["id"] for k in plan["clusters"]] == [cluster_id]
+    assert [e["id"] for e in plan["environments"]] == [env_id]
+    assert action("REQUEST", planDigest="0"*64, reason="Handover")[0] == 409
+    assert action("REQUEST", planDigest=plan["digest"], reason="Customer handover")[0] == 200
+    assert action("APPROVE", planDigest=plan["digest"])[0] == 403
+    assert action("APPROVE", pa=True, actor="maker", planDigest=plan["digest"])[0] == 403
+    assert call("POST", "/discover/aws", {"customerId": customer, "accountId": account,
+        "roleArn": connected["roleArn"], "externalId": external, "regions": ["ap-south-1"]})[0] == 409
+    assert call("POST", body={**env_body, "environmentName": "Blocked draft"})[0] == 409
+    assert call("POST", f"/cloud-connections/{reference}/verify", body)[0] == 409
+    status, approved, _ = action("APPROVE", pa=True, planDigest=plan["digest"])
+    assert status == 200 and approved["connection"]["status"] == "OFFBOARDING", approved
+    with transaction() as db:
+        after = db.execute("SELECT * FROM cluster_management.clusters WHERE cluster_id=%s", [cluster_id]).fetchone()
+        assert after["workflow"]["ownershipStatus"] == "ARCHIVED"
+        for key in ("status", "configuration", "outputs", "terraform_state_key", "environment_id", "provisioning_role_arn"):
+            assert after[key] == before[key]
+        assert db.execute("SELECT status FROM cluster_management.cluster_connectors WHERE connector_id=%s", [connector_id]).fetchone()["status"] == "REVOKED"
+        assert db.execute("SELECT status FROM environment_management.environments WHERE environment_id=%s", [env_id]).fetchone()["status"] == "DEACTIVATED"
+    # Still trusted / timeout are not revocation proof.
+    assert action("COMPLETE", pa=True, reason="Customer handover ticket", revocationConfirmed=True)[0] == 409
+    client.assume_role.side_effect = RuntimeError("unreachable")
+    assert action("COMPLETE", pa=True, reason="Customer handover ticket", revocationConfirmed=True)[0] == 503
+    client.assume_role.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+    status, done, _ = action("COMPLETE", pa=True, reason="Customer handover ticket", revocationConfirmed=True)
+    assert status == 200 and done["connection"]["status"] == "OFFBOARDED", done
+    assert external not in json.dumps(done)
+    assert call("POST", "/discover/aws", {"customerId": customer, "connectionId": reference, "regions": ["ap-south-1"]})[0] == 409
+    assert call("POST", "/cloud-connections", {"customerId": customer, "accountId": account, "mode": "GUIDED", "region": "ap-south-1"})[0] == 409
+    with transaction() as db:
+        history = db.execute("SELECT action FROM environment_management.cloud_connection_history WHERE connection_id=%s ORDER BY occurred_at", [reference]).fetchall()
+        assert [e["action"] for e in history] == ["REGISTER", "REQUEST", "APPROVE", "COMPLETE"]
+    # Only STS/secret clients were used; no AWS infrastructure actions.
+    assert all(call.args[0] in {"sts", "secretsmanager"} for call in aws.client.call_args_list)

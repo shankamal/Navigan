@@ -24,6 +24,7 @@ try{
   const url=new URL(route.request().url());const path=url.pathname.replace('/api/platform','');let data;
   if(path==='/access/me')data={user:{userId:'browser-test',displayName:'Preview Engineer'},authorizationRevision:1,privileges:['environment.view','environment.create','environment.edit','environment.submit','customer.view'],scopes:[{type:'PLATFORM'}],source:'DYNAMIC'};
   else if(path==='/customers')data=pagination([{customerId:'CUS-demo',name:'Example Industries',status:'ACTIVE',version:1,cloudProviders:Object.keys(dist)}]);
+  else if(path==='/environments/cloud-connections')data={items:[{connectionId:'CAC-'+ 'a'.repeat(32),customerId:'CUS-demo',cloudProvider:'AWS',accountId:'123456789012',roleArn:'arn:aws:iam::123456789012:role/NaviganDiscoveryRole',defaultRegion:'ap-south-1',status:'VERIFIED',verifiedAt:'2026-12-28T00:00:00Z'}]};
   else if(path==='/environments/metadata')data={environmentTypes:['DEV','TEST','PROD'],distributions:Object.entries(dist).map(([cloudProvider,kubernetesDistribution])=>({cloudProvider,kubernetesDistribution,schemaVersions:['1.0']}))};
   else if(path.startsWith('/environments/configuration-schemas/')){const distribution=path.split('/')[3];data=JSON.parse(await readFile(`../src/navigan/modules/environment_management/schemas/${distribution.toLowerCase()}-1.0.json`,'utf8'));}
   else if(path==='/environments'&&route.request().method()==='POST'){
@@ -37,8 +38,13 @@ try{
  await page.screenshot({path:'test-results/environments-desktop.png',fullPage:true});
  await page.getByRole('link',{name:'New environment',exact:true}).click();
  await page.getByLabel(/^Customer/).selectOption('CUS-demo');
- await page.getByLabel(/AWS account ID/i).waitFor();
- assert.equal(await page.getByLabel(/AWS account ID/i).count(),1);
+ // Native select options are attached but not individually visible when closed.
+ const accountSelect=page.getByLabel(/Connected AWS account/i);
+ await accountSelect.selectOption({label:'123456789012 · Connected'});
+ assert.equal(await accountSelect.inputValue(),'CAC-'+'a'.repeat(32));
+ assert.equal(await page.getByLabel(/Discovery role ARN/i).count(),0);
+ assert.equal(await page.getByLabel(/^External ID/i).count(),0);
+ assert.equal(await page.getByRole('link',{name:'Manage cloud accounts'}).count(),1);
  await page.screenshot({path:'test-results/environment-eks-form.png',fullPage:true});
  await page.getByLabel(/^Environment name/).fill('AWS Sandbox');await page.getByLabel(/^Environment type/).selectOption('DEV');
  await page.getByRole('button',{name:'Save as Draft',exact:true}).click();await page.getByRole('heading',{name:'AWS Sandbox',exact:true}).waitFor();

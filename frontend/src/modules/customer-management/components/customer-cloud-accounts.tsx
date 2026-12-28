@@ -1,0 +1,656 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CloudCog,
+  ShieldCheck,
+  Plus,
+  Download,
+  CheckCircle2,
+} from "lucide-react";
+import { normalizeApiError } from "@/shared/api/client";
+import { Button, ErrorNotice } from "@/shared/components/ui";
+import {
+  awsRegions,
+  cloudConnections,
+  type CloudConnection,
+  type OffboardPlan,
+} from "@/modules/environment-management/services/cloud-connections";
+import "./customer-cloud-accounts.css";
+
+export function CustomerCloudAccounts({
+  customerId,
+  canEngineer = true,
+  canArchitect = false,
+}: {
+  customerId: string;
+  canEngineer?: boolean;
+  canArchitect?: boolean;
+}) {
+  const client = useQueryClient();
+  const key = ["customer-cloud-connections", customerId];
+  const accounts = useQuery({
+    queryKey: key,
+    queryFn: () => cloudConnections.list(customerId),
+  });
+  const [mode, setMode] = useState<"GUIDED" | "ADOPT">("GUIDED");
+  const [open, setOpen] = useState(false);
+  const [account, setAccount] = useState("");
+  const [region, setRegion] = useState("ap-south-1");
+  const [external, setExternal] = useState("");
+  const [setup, setSetup] =
+    useState<Awaited<ReturnType<typeof cloudConnections.create>>>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [notice, setNotice] = useState("");
+  const [offboardItem, setOffboardItem] = useState<CloudConnection>();
+  const [offboardPlan, setOffboardPlan] = useState<OffboardPlan>();
+  const [offboardReason, setOffboardReason] = useState("");
+  const [revoked, setRevoked] = useState(false);
+  const openOffboard = (item: CloudConnection) => {
+    reset();
+    setOffboardItem(item);
+    setOffboardPlan(item.offboarding?.plan);
+    setOffboardReason("");
+    setRevoked(false);
+    if (item.status === "VERIFIED") void runOffboard(item, "PREVIEW");
+  };
+  async function runOffboard(
+    item: CloudConnection,
+    action: "PREVIEW" | "REQUEST" | "APPROVE" | "REJECT" | "COMPLETE",
+  ) {
+    setBusy(true);
+    setError(undefined);
+    setNotice("");
+    try {
+      const result = await cloudConnections.offboard(
+        customerId,
+        item.connectionId,
+        {
+          action,
+          ...(["REQUEST", "APPROVE"].includes(action)
+            ? { planDigest: offboardPlan?.digest }
+            : {}),
+          ...(["REQUEST", "REJECT", "COMPLETE"].includes(action)
+            ? { reason: offboardReason.trim() }
+            : {}),
+          ...(action === "COMPLETE" ? { revocationConfirmed: revoked } : {}),
+        },
+      );
+      if (action === "PREVIEW") setOffboardPlan(result.plan);
+      else {
+        setOffboardItem(undefined);
+        setOffboardPlan(undefined);
+        setNotice(
+          action === "APPROVE"
+            ? "Management relationships relinquished. Customer resources were preserved. Confirm customer access revocation to complete."
+            : action === "COMPLETE"
+              ? "Cloud account offboarded."
+              : action === "REQUEST"
+                ? "Offboarding request submitted for independent approval."
+                : "Offboarding request rejected; connection remains active.",
+        );
+        await client.invalidateQueries({ queryKey: key });
+      }
+    } catch (failure) {
+      setError(normalizeApiError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const reset = () => {
+    setSetup(undefined);
+    setExternal("");
+    setAccount("");
+    setError(undefined);
+    setNotice("");
+    setOpen(false);
+  };
+  async function register(
+    accountId = account,
+    selectedRegion = region,
+    selectedMode = mode,
+  ) {
+    setBusy(true);
+    setError(undefined);
+    setNotice("");
+    setSetup(undefined);
+    try {
+      const result = await cloudConnections.create({
+        customerId,
+        accountId,
+        region: selectedRegion,
+        mode: selectedMode,
+        ...(selectedMode === "ADOPT" ? { externalId: external } : {}),
+      });
+      setSetup(result.setup ? result : undefined);
+      if (result.status === "VERIFIED") {
+        reset();
+        setNotice("AWS account verified and available to new environments.");
+      }
+      await client.invalidateQueries({ queryKey: key });
+    } catch (failure) {
+      setError(normalizeApiError(failure));
+    } finally {
+      setExternal("");
+      setBusy(false);
+    }
+  }
+  async function verify(id: string) {
+    setBusy(true);
+    setError(undefined);
+    setNotice("");
+    try {
+      await cloudConnections.verify(customerId, id);
+      reset();
+      setNotice(
+        "AWS account verified. You can reuse it in any authorized environment.",
+      );
+      await client.invalidateQueries({ queryKey: key });
+    } catch (failure) {
+      setError(normalizeApiError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function downloadSetup() {
+    if (!setup?.setup) return;
+    const data = {
+      customer_id: customerId,
+      customer_account_id: setup.accountId,
+      region: setup.defaultRegion,
+      discovery_external_id: setup.setup.discoveryExternalId,
+      navigan_discovery_principal_arn: setup.setup.naviganDiscoveryPrincipalArn,
+      navigan_validation_role_arn: setup.setup.naviganDiscoveryPrincipalArn,
+    };
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(data, null, 2) + "\n"], {
+        type: "application/json",
+      }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "navigan-discovery-inputs.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <section className="panel form-section customer-cloud-accounts">
+      <header className="cloud-accounts-header">
+        <div>
+          <h2>Cloud accounts</h2>
+          <p>Connect once, reuse across environments and regions.</p>
+        </div>
+        {canEngineer && (
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              reset();
+              setOffboardItem(undefined);
+              setOpen(true);
+            }}
+          >
+            <Plus size={17} /> Connect AWS account
+          </Button>
+        )}
+      </header>
+      <div className="cloud-accounts-trust">
+        <ShieldCheck size={19} /> Customer-approved IAM roles · Temporary AWS
+        STS access · No access keys
+      </div>
+      {notice && (
+        <div className="notice" role="status">
+          <CheckCircle2 size={18} />
+          {notice}
+        </div>
+      )}
+      {accounts.error && (
+        <ErrorNotice
+          error={accounts.error}
+          onRetry={() => void accounts.refetch()}
+        />
+      )}
+      {error ? <ErrorNotice error={error} /> : null}
+      {accounts.isPending ? (
+        <p role="status">Loading accounts…</p>
+      ) : !accounts.error && !accounts.data?.length ? (
+        <div className="cloud-accounts-empty">
+          <CloudCog size={32} />
+          <h3>No cloud accounts connected</h3>
+          <p>
+            Register an AWS account or adopt an existing authorized discovery
+            role.
+          </p>
+        </div>
+      ) : (
+        <div className="cloud-accounts-list">
+          {accounts.data?.map((item) => (
+            <article key={item.connectionId} className="cloud-account-row">
+              <div>
+                <img
+                  src="/logos/amazonwebservices.svg"
+                  alt="AWS"
+                  width={38}
+                  height={30}
+                />
+              </div>
+              <div>
+                <strong>{item.accountId}</strong>
+                <small>Default region: {item.defaultRegion}</small>
+              </div>
+              <span
+                className={
+                  item.status === "VERIFIED"
+                    ? "cloud-account-status verified"
+                    : "cloud-account-status"
+                }
+              >
+                {
+                  {
+                    VERIFIED: "Connected",
+                    PENDING: "Awaiting authorization",
+                    OFFBOARD_REQUESTED: "Offboarding requested",
+                    OFFBOARDING: "Awaiting access revocation",
+                    OFFBOARDED: "Offboarded",
+                  }[item.status]
+                }
+              </span>
+              <div className="cloud-account-row-actions">
+                {canEngineer && item.status === "PENDING" && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setOpen(true);
+                      setAccount(item.accountId);
+                      void register(
+                        item.accountId,
+                        item.defaultRegion,
+                        "GUIDED",
+                      );
+                    }}
+                  >
+                    Resume setup
+                  </Button>
+                )}
+                {canEngineer &&
+                  ["PENDING", "VERIFIED"].includes(item.status) && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void verify(item.connectionId)}
+                    >
+                      {item.status === "VERIFIED"
+                        ? "Recheck access"
+                        : "Verify connection"}
+                    </Button>
+                  )}
+                {((canEngineer && item.status === "VERIFIED") ||
+                  (canArchitect &&
+                    ["OFFBOARD_REQUESTED", "OFFBOARDING"].includes(
+                      item.status,
+                    )) ||
+                  item.status === "OFFBOARDED") && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => openOffboard(item)}
+                  >
+                    {item.status === "VERIFIED"
+                      ? "Offboard account"
+                      : item.status === "OFFBOARDED"
+                        ? "View offboarding"
+                        : "Review offboarding"}
+                  </Button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {offboardItem && (
+        <div className="cloud-account-setup cloud-offboard-panel">
+          <div className="cloud-accounts-header">
+            <div>
+              <h3>Offboard AWS account</h3>
+              <p>
+                {offboardItem.accountId} · {offboardItem.defaultRegion}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => setOffboardItem(undefined)}
+            >
+              Close
+            </Button>
+          </div>
+          <div className="cloud-accounts-trust">
+            <ShieldCheck size={19} /> Preserve EKS clusters, worker nodes,
+            workloads, network and Terraform state. Relinquish Navigan
+            management only.
+          </div>
+          {offboardPlan && (
+            <>
+              <div className="cloud-offboard-totals">
+                <strong>{offboardPlan.environments.length} environments</strong>
+                <strong>{offboardPlan.clusters.length} clusters</strong>
+                <strong>{offboardPlan.blockers.length} blockers</strong>
+              </div>
+              <div className="cloud-offboard-inventory">
+                {offboardPlan.environments.map((e) => (
+                  <div key={e.id}>
+                    <span>{e.name}</span>
+                    <small>Environment · {e.status}</small>
+                  </div>
+                ))}
+                {offboardPlan.clusters.map((k) => (
+                  <div key={k.id}>
+                    <span>{k.name}</span>
+                    <small>Cluster · {k.status}</small>
+                  </div>
+                ))}
+              </div>
+              {!!offboardPlan.blockers.length && (
+                <div role="alert">
+                  <strong>Resolve before offboarding</strong>
+                  <ul>
+                    {offboardPlan.blockers.map((b) => (
+                      <li key={b}>{b}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+          {offboardItem.offboarding?.reason && (
+            <p>Request reason: {offboardItem.offboarding.reason}</p>
+          )}
+          {offboardItem.status === "VERIFIED" && (
+            <>
+              <label className="field">
+                Reason for offboarding
+                <textarea
+                  value={offboardReason}
+                  onChange={(e) => setOffboardReason(e.target.value)}
+                  maxLength={500}
+                />
+              </label>
+              <Button
+                type="button"
+                disabled={
+                  busy ||
+                  !offboardPlan ||
+                  !!offboardPlan.blockers.length ||
+                  offboardReason.trim().length < 3
+                }
+                onClick={() => void runOffboard(offboardItem, "REQUEST")}
+              >
+                Request offboarding
+              </Button>
+            </>
+          )}
+          {offboardItem.status === "OFFBOARD_REQUESTED" && canArchitect && (
+            <>
+              <p>
+                Approval archives cluster management relationships and
+                deactivates the listed environments. Existing platform
+                components and infrastructure remain in the customer account.
+              </p>
+              <div className="cloud-account-row-actions">
+                <Button
+                  type="button"
+                  disabled={
+                    busy || !offboardPlan || !!offboardPlan.blockers.length
+                  }
+                  onClick={() => void runOffboard(offboardItem, "APPROVE")}
+                >
+                  Approve and relinquish management
+                </Button>
+                <label className="field">
+                  Rejection reason
+                  <textarea
+                    value={offboardReason}
+                    maxLength={500}
+                    onChange={(e) => setOffboardReason(e.target.value)}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy || offboardReason.trim().length < 3}
+                  onClick={() => void runOffboard(offboardItem, "REJECT")}
+                >
+                  Reject request
+                </Button>
+              </div>
+            </>
+          )}
+          {offboardItem.status === "OFFBOARDING" && canArchitect && (
+            <>
+              <h4>Confirm customer administrator handover</h4>
+              {offboardPlan?.revocation && (
+                <div className="cloud-offboard-inventory">
+                  <div>
+                    <small>Discovery role</small>
+                    <span>{offboardPlan.revocation.discoveryRoleArn}</span>
+                  </div>
+                  {offboardPlan.revocation.provisioningRoleArns.map((arn) => (
+                    <div key={arn}>
+                      <small>Provisioning role</small>
+                      <span>{arn}</span>
+                    </div>
+                  ))}
+                  <div>
+                    <small>Known regions</small>
+                    <span>{offboardPlan.revocation.regions.join(", ")}</span>
+                  </div>
+                </div>
+              )}
+              <p>
+                Customer administrator must review and revoke Navigan-specific
+                discovery, provisioning, installer and cluster access, remove or
+                disable the Navigan connector, revoke remaining sessions and
+                repository grants, and take control of Terraform state and
+                GitOps management. Do not remove shared customer resources or
+                workloads. Navigan checks discovery role denial; other access
+                removal requires administrator evidence.
+              </p>
+              <label className="field">
+                Revocation and handover evidence reference
+                <textarea
+                  value={offboardReason}
+                  maxLength={500}
+                  onChange={(e) => setOffboardReason(e.target.value)}
+                />
+              </label>
+              <label className="cloud-offboard-confirm">
+                <input
+                  type="checkbox"
+                  checked={revoked}
+                  onChange={(e) => setRevoked(e.target.checked)}
+                />{" "}
+                Customer administrator has confirmed handover and revocation of
+                all Navigan management access and sessions.
+              </label>
+              <Button
+                type="button"
+                disabled={busy || !revoked || offboardReason.trim().length < 3}
+                onClick={() => void runOffboard(offboardItem, "COMPLETE")}
+              >
+                Verify and complete offboarding
+              </Button>
+            </>
+          )}
+          {offboardItem.status === "OFFBOARDED" && (
+            <p>
+              Management has been relinquished. Historical records are retained.
+              Customer infrastructure remains customer-owned.
+            </p>
+          )}
+        </div>
+      )}
+      {open && (
+        <div className="cloud-account-setup">
+          <div className="cloud-accounts-header">
+            <h3>
+              {setup?.setup
+                ? "Authorize discovery access"
+                : "Connect AWS account"}
+            </h3>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={reset}
+            >
+              Close
+            </Button>
+          </div>
+          {setup?.setup ? (
+            <>
+              <ol className="cloud-setup-steps">
+                <li>
+                  Download the guided setup package and discovery inputs. Keep
+                  the inputs private.
+                </li>
+                <li>
+                  Have the customer AWS administrator use the existing Terraform
+                  setup instructions with these inputs. Review the exact plan
+                  and authorize changes before applying. Do not replace existing
+                  Terraform state or use root credentials for automation.
+                </li>
+                <li>
+                  After the discovery role is established, verify the
+                  connection.
+                </li>
+              </ol>
+              <p className="muted">
+                Expected customer role: <code>{setup.roleArn}</code>. These
+                inputs are a discovery-only fragment, not a complete Terraform
+                plan; provisioning uses a separate External ID.
+              </p>
+              <div className="cloud-account-row-actions">
+                <a
+                  className="button button-secondary"
+                  href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+                >
+                  <Download size={16} /> Guided AWS setup
+                </a>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={downloadSetup}
+                >
+                  <Download size={16} /> Discovery inputs
+                </Button>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void verify(setup.connectionId)}
+                >
+                  Verify connection
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="cloud-mode-options">
+                <button
+                  type="button"
+                  aria-pressed={mode === "GUIDED"}
+                  disabled={busy}
+                  onClick={() => {
+                    setMode("GUIDED");
+                    setExternal("");
+                  }}
+                >
+                  <strong>New AWS connection</strong>
+                  <small>
+                    Generate discovery trust inputs for the customer
+                    administrator.
+                  </small>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "ADOPT"}
+                  disabled={busy}
+                  onClick={() => setMode("ADOPT")}
+                >
+                  <strong>Adopt existing connection</strong>
+                  <small>
+                    Verify the existing Navigan discovery role using its
+                    original authorized External ID.
+                  </small>
+                </button>
+              </div>
+              <div className="environment-identity-grid">
+                <label className="field">
+                  AWS account ID
+                  <input
+                    inputMode="numeric"
+                    maxLength={12}
+                    value={account}
+                    onChange={(e) => setAccount(e.target.value)}
+                    disabled={busy}
+                    placeholder="12-digit AWS account ID"
+                  />
+                </label>
+                <label className="field">
+                  Default region
+                  <select
+                    value={region}
+                    disabled={busy}
+                    onChange={(e) => setRegion(e.target.value)}
+                  >
+                    {awsRegions.map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                {mode === "ADOPT" && (
+                  <label className="field discovery-wide-field">
+                    Authorized discovery External ID
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      maxLength={1224}
+                      value={external}
+                      onChange={(e) => setExternal(e.target.value)}
+                      disabled={busy}
+                    />
+                    <small>
+                      Obtain privately from the existing customer-authorized
+                      discovery setup. Never use the provisioning External ID.
+                    </small>
+                  </label>
+                )}
+              </div>
+              <Button
+                type="button"
+                disabled={
+                  busy ||
+                  !/^[0-9]{12}$/.test(account) ||
+                  (mode === "ADOPT" && external.length < 2)
+                }
+                onClick={() => void register()}
+              >
+                {busy
+                  ? "Checking…"
+                  : mode === "GUIDED"
+                    ? "Prepare customer setup"
+                    : "Verify and connect"}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,233 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CustomerCloudAccounts } from "@/modules/customer-management/components/customer-cloud-accounts";
+import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
+
+vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
+  awsRegions: ["ap-south-1", "eu-west-1"],
+  cloudConnections: {
+    list: vi.fn(),
+    create: vi.fn(),
+    verify: vi.fn(),
+    offboard: vi.fn(),
+  },
+}));
+
+const customerId = "CUS-demo";
+const connection = {
+  connectionId: "CAC-" + "a".repeat(32),
+  customerId,
+  cloudProvider: "AWS" as const,
+  accountId: "123456789012",
+  roleArn: "arn:aws:iam::123456789012:role/NaviganDiscoveryRole",
+  defaultRegion: "ap-south-1",
+  status: "VERIFIED" as const,
+  verifiedAt: "2026-12-28T00:00:00Z",
+};
+
+function mount(canEngineer = true, canArchitect = false) {
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <CustomerCloudAccounts
+        customerId={customerId}
+        canEngineer={canEngineer}
+        canArchitect={canArchitect}
+      />
+    </QueryClientProvider>,
+  );
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(cloudConnections.list).mockResolvedValue([]);
+});
+
+describe("customer-level cloud registration", () => {
+  it("prepares guided setup with no pasted ARN, External ID or access keys", async () => {
+    vi.mocked(cloudConnections.create).mockResolvedValue({
+      ...connection,
+      status: "PENDING",
+      verifiedAt: null,
+      setup: {
+        discoveryExternalId: "generated-private-fixture-id",
+        naviganDiscoveryPrincipalArn:
+          "arn:aws:iam::111111111111:role/Discovery",
+      },
+    });
+    mount();
+    await screen.findByText("No cloud accounts connected");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connect AWS account" }),
+    );
+    expect(
+      screen.queryByLabelText(/Authorized discovery External ID/),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("AWS account ID"), {
+      target: { value: connection.accountId },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Prepare customer setup" }),
+    );
+    await screen.findByRole("heading", { name: "Authorize discovery access" });
+    expect(cloudConnections.create).toHaveBeenCalledWith({
+      customerId,
+      accountId: connection.accountId,
+      region: "ap-south-1",
+      mode: "GUIDED",
+    });
+    expect(
+      screen.getByRole("link", { name: "Guided AWS setup" }),
+    ).toHaveAttribute(
+      "href",
+      "/downloads/navigan-aws-account-setup-v1.0.0.zip",
+    );
+    expect(
+      screen.queryByText("generated-private-fixture-id"),
+    ).not.toBeInTheDocument();
+    vi.mocked(cloudConnections.verify).mockResolvedValue(connection);
+    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    fireEvent.click(screen.getByRole("button", { name: "Verify connection" }));
+    await screen.findByText("Connected");
+    expect(cloudConnections.verify).toHaveBeenCalledWith(
+      customerId,
+      connection.connectionId,
+    );
+  });
+  it("adopts existing role with the original authorized discovery ID once", async () => {
+    vi.mocked(cloudConnections.create).mockResolvedValue(connection);
+    mount();
+    await screen.findByText("No cloud accounts connected");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connect AWS account" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Adopt existing connection/ }),
+    );
+    fireEvent.change(screen.getByLabelText("AWS account ID"), {
+      target: { value: connection.accountId },
+    });
+    const input = screen.getByLabelText(/Authorized discovery External ID/);
+    expect(input).toHaveAttribute("type", "password");
+    fireEvent.change(input, {
+      target: { value: "original-authorized-fixture" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verify and connect" }));
+    await screen.findByText(
+      "AWS account verified and available to new environments.",
+    );
+    expect(cloudConnections.create).toHaveBeenCalledWith({
+      customerId,
+      accountId: connection.accountId,
+      region: "ap-south-1",
+      mode: "ADOPT",
+      externalId: "original-authorized-fixture",
+    });
+    expect(
+      screen.queryByLabelText(/Authorized discovery External ID/),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("non-destructive offboarding", () => {
+  const plan = {
+    environments: [
+      { id: "ENV-demo", name: "Keystone DMO", status: "ACTIVE", version: 2 },
+    ],
+    clusters: [
+      {
+        id: "CLU-demo",
+        name: "keystone-dmo-eks",
+        status: "ACTIVE",
+        version: 4,
+      },
+    ],
+    blockers: [],
+    digest: "a".repeat(64),
+  };
+  it("reviews exact relationships and requests offboarding without delete actions", async () => {
+    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    vi.mocked(cloudConnections.offboard).mockResolvedValue({
+      connection,
+      plan,
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Offboard account" }),
+    );
+    await screen.findByText("keystone-dmo-eks");
+    expect(screen.getByText("Keystone DMO")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Request offboarding" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: /delete cluster/i }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Reason for offboarding"), {
+      target: { value: "Customer handover" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request offboarding" }),
+    );
+    await screen.findByText(
+      "Offboarding request submitted for independent approval.",
+    );
+    expect(cloudConnections.offboard).toHaveBeenLastCalledWith(
+      customerId,
+      connection.connectionId,
+      {
+        action: "REQUEST",
+        planDigest: plan.digest,
+        reason: "Customer handover",
+      },
+    );
+  });
+  it("blocks request while an operation is unresolved", async () => {
+    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    vi.mocked(cloudConnections.offboard).mockResolvedValue({
+      connection,
+      plan: { ...plan, blockers: ["Upgrade is executing"] },
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Offboard account" }),
+    );
+    await screen.findByText("Upgrade is executing");
+    fireEvent.change(screen.getByLabelText("Reason for offboarding"), {
+      target: { value: "Handover" },
+    });
+    expect(
+      screen.getByRole("button", { name: "Request offboarding" }),
+    ).toBeDisabled();
+  });
+  it("gives architect independent approval and explicit revocation confirmation", async () => {
+    const requested = {
+      ...connection,
+      status: "OFFBOARD_REQUESTED" as const,
+      offboarding: { plan, requestedBy: "maker", reason: "Customer handover" },
+    };
+    vi.mocked(cloudConnections.list).mockResolvedValue([requested]);
+    vi.mocked(cloudConnections.offboard).mockResolvedValue({
+      connection: { ...requested, status: "OFFBOARDING" },
+    });
+    mount(false, true);
+    expect(
+      screen.queryByRole("button", { name: "Connect AWS account" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Review offboarding" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Approve and relinquish management" }),
+    );
+    await screen.findByText(/Management relationships relinquished/);
+    expect(cloudConnections.offboard).toHaveBeenLastCalledWith(
+      customerId,
+      connection.connectionId,
+      { action: "APPROVE", planDigest: plan.digest },
+    );
+  });
+});

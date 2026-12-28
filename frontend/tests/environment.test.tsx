@@ -305,11 +305,12 @@ describe("Environment module", () => {
           .replace("{distribution}", "AKS")
           .replace("{schemaVersion}", "1.0")
           .replace("{version}", "2")
+          .replace("{connectionId}", "CAC-" + "a".repeat(32))
           .split("/");
         expect(isAllowedRoute(method.toUpperCase(), parts)).toBe(true);
         count++;
       }
-    expect(count).toBe(24);
+    expect(count).toBe(28);
     expect(
       isAllowedRoute("POST", ["environments", "blueprint-readiness"]),
     ).toBe(true);

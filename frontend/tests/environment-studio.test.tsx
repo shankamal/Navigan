@@ -11,7 +11,11 @@ import { EnvironmentEditor } from "@/modules/environment-management/components/e
 import { apiClient } from "@/shared/api/client";
 import { environments } from "@/modules/environment-management/services/environments";
 import { engineer, customer } from "./fixtures";
-import type { AwsDiscovery } from "@/modules/environment-management/model/types";
+import { baselineFrom } from "@/modules/environment-management/components/aws-discovery-panel";
+import type {
+  AwsDiscovery,
+  Environment,
+} from "@/modules/environment-management/model/types";
 vi.mock("@/shared/auth/auth-provider", () => ({
   useAuth: () => ({ identity: engineer }),
 }));
@@ -21,12 +25,19 @@ vi.mock("@/modules/environment-management/services/environments", () => ({
     metadata: vi.fn(),
     schema: vi.fn(),
     get: vi.fn(),
+    list: vi.fn(),
+    version: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     discoverAws: vi.fn(),
     action: vi.fn(),
   },
 }));
+vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
+  awsRegions: ["ap-south-1", "eu-west-1"],
+  cloudConnections: { list: vi.fn() },
+}));
+import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
 const discovery = {
   cloudProvider: "AWS",
   kubernetesDistribution: "EKS",
@@ -177,6 +188,9 @@ async function identityFields() {
 }
 async function connect() {
   await identityFields();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Advanced: legacy manual discovery" }),
+  );
   fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
     target: { value: "123456789012" },
   });
@@ -193,6 +207,7 @@ async function connect() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(cloudConnections.list).mockResolvedValue([]);
   vi.spyOn(apiClient, "get").mockResolvedValue({
     data: {
       items: [{ ...customer, status: "ACTIVE" }],
@@ -352,6 +367,9 @@ describe("Environment setup studio preserves workflow", () => {
     );
     mount();
     await identityFields();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Advanced: legacy manual discovery" }),
+    );
     fireEvent.change(screen.getByLabelText(/^AWS account ID/), {
       target: { value: "123456789012" },
     });
@@ -397,4 +415,106 @@ it("shows both deployed callers for administrator review and clears stale accoun
     target: { value: "222222222222" },
   });
   expect(screen.queryByLabelText("Installer trust review")).toBeNull();
+});
+
+it("reuses a verified customer connection without revealing or submitting External ID or role fields", async () => {
+  const connectionId = "CAC-" + "a".repeat(32);
+  vi.mocked(cloudConnections.list).mockResolvedValue([
+    {
+      connectionId,
+      customerId: customer.customerId,
+      cloudProvider: "AWS",
+      accountId: "123456789012",
+      roleArn: discovery.roleArn,
+      defaultRegion: "ap-south-1",
+      status: "VERIFIED",
+      verifiedAt: "2026-12-28T00:00:00Z",
+    },
+  ]);
+  mount();
+  await identityFields();
+  await screen.findByRole("option", { name: "123456789012 · Connected" });
+  expect(
+    screen.queryByLabelText(/^Discovery role ARN/),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(/^External ID/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
+    target: { value: connectionId },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check account readiness" }),
+  );
+  await screen.findByText(/AWS account 123456789012 connected/);
+  expect(environments.discoverAws).toHaveBeenCalledWith({
+    customerId: customer.customerId,
+    connectionId,
+    regions: ["ap-south-1"],
+  });
+});
+
+it("uses the immutable approved snapshot even when activation increments the environment row version", async () => {
+  const id = "ENV-approved";
+  const configuration = baselineFrom(
+    discovery,
+    {
+      vpcId: "vpc-ready",
+      subnetIds: ["subnet-b", "subnet-c"],
+      clusterSecurityGroupIds: ["sg-cluster"],
+      nodeSecurityGroupIds: ["sg-node"],
+      clusterRoleArn: "arn:cluster",
+      nodeRoleArn: "arn:node",
+      kmsKeyArn: "arn:aws:kms:key/eks",
+      egressMode: "NAT",
+    },
+    "DEV",
+    "owner",
+    "CC-123",
+  );
+  const current = {
+    environmentId: id,
+    customerId: customer.customerId,
+    environmentName: "Approved baseline",
+    status: "ACTIVE",
+    approvedStatus: "ACTIVE",
+    approvedVersion: 4,
+    version: 5,
+    cloudProvider: "AWS",
+    kubernetesDistribution: "EKS",
+    configuration: {},
+  } as Environment;
+  const snapshot = {
+    ...current,
+    status: "APPROVED",
+    version: 4,
+    configuration,
+  } as Environment;
+  vi.mocked(environments.list).mockResolvedValue({
+    items: [current],
+    pagination: { page: 0, pageSize: 50, totalPages: 1, totalElements: 1 },
+  });
+  vi.mocked(environments.get).mockResolvedValue(current);
+  vi.mocked(environments.version).mockResolvedValue(snapshot);
+  mount();
+  await connect();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Reuse approved baseline" }),
+  );
+  await screen.findByRole("option", { name: "Approved baseline · v4" });
+  fireEvent.change(screen.getByLabelText("Approved environment"), {
+    target: { value: id },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check and select approved resources" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByLabelText("VPC *")).toHaveValue("vpc-ready"),
+  );
+  expect(environments.version).toHaveBeenCalledWith(id, 4);
+  expect(environments.get).toHaveBeenCalledTimes(2);
+  expect(
+    screen.getByRole("button", { name: "Apply selected baseline" }),
+  ).toBeEnabled();
 });

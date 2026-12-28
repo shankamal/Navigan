@@ -19,12 +19,18 @@ from .models import (
     UpdateEnvironment,
     Action,
     AwsDiscoveryRequest,
+    RegisteredAwsDiscoveryRequest,
+    CreateCloudConnection,
+    VerifyCloudConnection,
+    OffboardCloudConnection,
     BlueprintReadinessRequest,
     CreateBootstrapRemediation,
     BootstrapRemediationDecision,
     VerifyBootstrapRemediation,
 )
 from .repository import Repository, serialize
+from .cloud_connections import CloudConnections
+from .cloud_offboarding import assert_account_available
 from .service import Service, TRANSITIONS
 from .discovery import discover_aws
 from .readiness import assess_eks_blueprints
@@ -176,14 +182,48 @@ def execute(event, principal, correlation, tx=transaction):
             },
             correlation,
         )
+    if parts and parts[0] == "cloud-connections":
+        if method == "GET" and parts == ["cloud-connections"]:
+            query = event.get("queryStringParameters") or {}
+            customer = query.get("customerId", "")
+            if set(query) != {"customerId"} or not re.fullmatch(r"CUS-[A-Za-z0-9-]{1,46}", customer):
+                raise ApiError(400, "INVALID_QUERY", "Select a customer.")
+            with tx() as db:
+                return response(200, CloudConnections(Repository(db, principal)).list(customer), correlation)
+        if method == "POST":
+            headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+            if not headers.get("content-type", "").lower().startswith("application/json"):
+                raise ApiError(400, "INVALID_CONTENT_TYPE", "Use application/json.")
+            raw = body_json(event)
+            with tx() as db:
+                connections = CloudConnections(Repository(db, principal))
+                if parts == ["cloud-connections"]:
+                    value = connections.create(CreateCloudConnection.model_validate(raw).model_dump())
+                elif len(parts) == 3 and parts[2] == "verify" and re.fullmatch(r"CAC-[a-f0-9]{32}", parts[1]):
+                    value = connections.verify(VerifyCloudConnection.model_validate(raw).customerId, parts[1])
+                elif len(parts) == 3 and parts[2] == "offboard" and re.fullmatch(r"CAC-[a-f0-9]{32}", parts[1]):
+                    offboarding = OffboardCloudConnection.model_validate(raw).model_dump()
+                    value = connections.offboard(offboarding["customerId"], parts[1], offboarding, correlation)
+                else:
+                    raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
+                return response(200, value, correlation)
+        raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
     if method == "POST" and parts == ["discover", "aws"]:
         headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
         if not headers.get("content-type", "").lower().startswith("application/json"):
             raise ApiError(400, "INVALID_CONTENT_TYPE", "Use application/json.")
-        body = AwsDiscoveryRequest.model_validate(body_json(event)).model_dump()
+        raw = body_json(event)
         principal.require("CLOUD_ENGINEER")
         with tx() as db:
-            Repository(db, principal).validate_parent(body["customerId"], "AWS", active=True)
+            repo = Repository(db, principal)
+            if "connectionId" in raw:
+                body = CloudConnections(repo).discovery_input(
+                    RegisteredAwsDiscoveryRequest.model_validate(raw).model_dump()
+                )
+            else:
+                body = AwsDiscoveryRequest.model_validate(raw).model_dump()
+                repo.validate_parent(body["customerId"], "AWS", active=True)
+                assert_account_available(db, body["accountId"])
         with phase("environment_aws_discovery"):
             return response(200, discover_aws(body), correlation)
     if method == "POST" and parts == ["blueprint-readiness"]:
@@ -205,6 +245,7 @@ def execute(event, principal, correlation, tx=transaction):
         principal.require("CLOUD_ENGINEER")
         with tx() as db:
             environment = Repository(db, principal).get(parts[0])
+            assert_account_available(db, (environment.get("configuration") or {}).get("account", {}).get("accountId"))
         account_id = str(
             (environment.get("configuration") or {})
             .get("account", {})
@@ -266,6 +307,7 @@ def execute(event, principal, correlation, tx=transaction):
                     value = service.create(body)
                 elif decision == "verify":
                     current = service.get(request_id)
+                    assert_account_available(db, current["accountId"])
                     discovery = discover_aws(
                         {
                             "customerId": current["customerId"],
@@ -277,6 +319,8 @@ def execute(event, principal, correlation, tx=transaction):
                     )
                     value = service.verify(request_id, body, discovery)
                 else:
+                    if decision == "approve":
+                        assert_account_available(db, service.get(request_id)["accountId"])
                     value = service.decide(request_id, decision, body)
                 status = 201 if not request_id else 200
                 repo.customers.idempotency_put(

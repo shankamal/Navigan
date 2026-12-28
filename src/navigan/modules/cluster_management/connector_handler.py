@@ -152,7 +152,8 @@ def authenticate(db, connector_id, headers):
     connector = db.execute(
         "SELECT connector_id,cluster_id,token_sha256,status "
         "FROM cluster_management.cluster_connectors "
-        "WHERE connector_id=%s FOR UPDATE",
+        "WHERE connector_id=%s AND EXISTS (SELECT 1 FROM cluster_management.clusters k "
+        "WHERE k.cluster_id=cluster_connectors.cluster_id AND coalesce(k.workflow->>'ownershipStatus','')<>'ARCHIVED') FOR UPDATE",
         [connector_id],
     ).fetchone()
     token_hash = hashlib.sha256(token.encode()).hexdigest()
