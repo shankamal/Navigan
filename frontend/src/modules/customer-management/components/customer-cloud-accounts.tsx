@@ -35,6 +35,7 @@ export function CustomerCloudAccounts({
     queryFn: () => cloudConnections.inventory(customerId),
   });
   const [mode, setMode] = useState<"GUIDED" | "ADOPT">("GUIDED");
+  const [adoptingPending, setAdoptingPending] = useState(false);
   const [open, setOpen] = useState(false);
   const [account, setAccount] = useState("");
   const [region, setRegion] = useState("ap-south-1");
@@ -107,6 +108,7 @@ export function CustomerCloudAccounts({
     setNotice("");
     setOpen(false);
     setMode("GUIDED");
+    setAdoptingPending(false);
     setRegion("ap-south-1");
   };
   async function register(
@@ -301,22 +303,43 @@ export function CustomerCloudAccounts({
               </span>
               <div className="cloud-account-row-actions">
                 {canEngineer && item.status === "PENDING" && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => {
-                      setOpen(true);
-                      setAccount(item.accountId);
-                      void register(
-                        item.accountId,
-                        item.defaultRegion,
-                        "GUIDED",
-                      );
-                    }}
-                  >
-                    Resume setup
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        reset();
+                        setOffboardItem(undefined);
+                        setOpen(true);
+                        setAccount(item.accountId);
+                        setRegion(item.defaultRegion);
+                        void register(
+                          item.accountId,
+                          item.defaultRegion,
+                          "GUIDED",
+                        );
+                      }}
+                    >
+                      Resume setup
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        reset();
+                        setOffboardItem(undefined);
+                        setAccount(item.accountId);
+                        setRegion(item.defaultRegion);
+                        setMode("ADOPT");
+                        setAdoptingPending(true);
+                        setOpen(true);
+                      }}
+                    >
+                      Adopt existing connection
+                    </Button>
+                  </>
                 )}
                 {canEngineer &&
                   ["PENDING", "VERIFIED"].includes(item.status) && (
@@ -544,7 +567,9 @@ export function CustomerCloudAccounts({
             <h3>
               {setup?.setup
                 ? "Authorize discovery access"
-                : "Connect AWS account"}
+                : adoptingPending
+                  ? "Adopt existing connection"
+                  : "Connect AWS account"}
             </h3>
             <Button
               type="button"
@@ -603,35 +628,37 @@ export function CustomerCloudAccounts({
             </>
           ) : (
             <>
-              <div className="cloud-mode-options">
-                <button
-                  type="button"
-                  aria-pressed={mode === "GUIDED"}
-                  disabled={busy}
-                  onClick={() => {
-                    setMode("GUIDED");
-                    setExternal("");
-                  }}
-                >
-                  <strong>New AWS connection</strong>
-                  <small>
-                    Generate discovery trust inputs for the customer
-                    administrator.
-                  </small>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mode === "ADOPT"}
-                  disabled={busy}
-                  onClick={() => setMode("ADOPT")}
-                >
-                  <strong>Adopt existing connection</strong>
-                  <small>
-                    Verify the existing Navigan discovery role using its
-                    original authorized External ID.
-                  </small>
-                </button>
-              </div>
+              {!adoptingPending && (
+                <div className="cloud-mode-options">
+                  <button
+                    type="button"
+                    aria-pressed={mode === "GUIDED"}
+                    disabled={busy}
+                    onClick={() => {
+                      setMode("GUIDED");
+                      setExternal("");
+                    }}
+                  >
+                    <strong>New AWS connection</strong>
+                    <small>
+                      Generate discovery trust inputs for the customer
+                      administrator.
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mode === "ADOPT"}
+                    disabled={busy}
+                    onClick={() => setMode("ADOPT")}
+                  >
+                    <strong>Adopt existing connection</strong>
+                    <small>
+                      Verify the existing Navigan discovery role using its
+                      original authorized External ID.
+                    </small>
+                  </button>
+                </div>
+              )}
               <div className="environment-identity-grid">
                 <label className="field">
                   AWS account ID
@@ -640,7 +667,7 @@ export function CustomerCloudAccounts({
                     maxLength={12}
                     value={account}
                     onChange={(e) => setAccount(e.target.value)}
-                    disabled={busy}
+                    disabled={busy || adoptingPending}
                     placeholder="12-digit AWS account ID"
                   />
                 </label>
@@ -648,7 +675,7 @@ export function CustomerCloudAccounts({
                   Default region
                   <select
                     value={region}
-                    disabled={busy}
+                    disabled={busy || adoptingPending}
                     onChange={(e) => setRegion(e.target.value)}
                   >
                     {Array.from(new Set([...awsRegions, region])).map(
@@ -670,8 +697,9 @@ export function CustomerCloudAccounts({
                       disabled={busy}
                     />
                     <small>
-                      Obtain privately from the existing customer-authorized
-                      discovery setup. Never use the provisioning External ID.
+                      {adoptingPending
+                        ? "Use the original External ID authorized in the existing discovery role, not the pending setup download or the provisioning External ID. No customer AWS resources will be changed."
+                        : "Obtain privately from the existing customer-authorized discovery setup. Never use the provisioning External ID."}
                     </small>
                   </label>
                 )}

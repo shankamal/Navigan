@@ -137,6 +137,106 @@ describe("customer-level cloud registration", () => {
       screen.queryByLabelText(/Authorized discovery External ID/),
     ).not.toBeInTheDocument();
   });
+
+  it("adopts a pending registration in place without generating new setup inputs", async () => {
+    const pending = {
+      ...connection,
+      status: "PENDING" as const,
+      verifiedAt: null,
+      defaultRegion: "eu-west-1",
+    };
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [pending],
+      legacyCandidates: [],
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adopt existing connection" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Adopt existing connection" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("AWS account ID")).toHaveValue(
+      pending.accountId,
+    );
+    expect(screen.getByLabelText("AWS account ID")).toBeDisabled();
+    expect(screen.getByLabelText("Default region")).toHaveValue(
+      pending.defaultRegion,
+    );
+    expect(screen.getByLabelText("Default region")).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "New AWS connection" }),
+    ).not.toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: "Verify and connect" });
+    expect(submit).toBeDisabled();
+    const input = screen.getByLabelText(/Authorized discovery External ID/);
+    expect(input).toHaveAttribute("type", "password");
+    fireEvent.change(input, {
+      target: { value: "original-authorized-fixture" },
+    });
+    const adopted = { ...connection, defaultRegion: pending.defaultRegion };
+    vi.mocked(cloudConnections.create).mockResolvedValue(adopted);
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [adopted],
+      legacyCandidates: [],
+    });
+    fireEvent.click(submit);
+    await screen.findByText("Connected");
+    expect(cloudConnections.create).toHaveBeenCalledTimes(1);
+    expect(cloudConnections.create).toHaveBeenCalledWith({
+      customerId,
+      accountId: pending.accountId,
+      region: pending.defaultRegion,
+      mode: "ADOPT",
+      externalId: "original-authorized-fixture",
+    });
+    expect(cloudConnections.verify).not.toHaveBeenCalled();
+    expect(
+      screen.queryByLabelText(/Authorized discovery External ID/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("original-authorized-fixture"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps an unsuccessful pending adoption pending and clears its input", async () => {
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [{ ...connection, status: "PENDING", verifiedAt: null }],
+      legacyCandidates: [],
+    });
+    vi.mocked(cloudConnections.create).mockRejectedValue(
+      new Error("fixture denial"),
+    );
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adopt existing connection" }),
+    );
+    const input = screen.getByLabelText(/Authorized discovery External ID/);
+    fireEvent.change(input, { target: { value: "incorrect-fixture-id" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify and connect" }));
+    await screen.findByText(
+      "An unexpected response was received. Please try again.",
+    );
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Awaiting authorization")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Verify and connect" }),
+    ).toBeDisabled();
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(cloudConnections.verify).not.toHaveBeenCalled();
+  });
+
+  it("does not expose pending adoption actions for an architect-only viewer", async () => {
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [{ ...connection, status: "PENDING", verifiedAt: null }],
+      legacyCandidates: [],
+    });
+    mount(false, true);
+    await screen.findByText("Awaiting authorization");
+    expect(
+      screen.queryByRole("button", { name: "Adopt existing connection" }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("non-destructive offboarding", () => {

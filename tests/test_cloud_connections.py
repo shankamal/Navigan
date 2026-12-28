@@ -158,3 +158,135 @@ def test_legacy_candidates_are_scoped_deduplicated_and_never_verified():
     assert "e.customer_id=%s" in query
     assert "e.approved_status IN ('ACTIVE','SUSPENDED')" in query
     aws.client.assert_not_called()
+
+
+ADOPT_BODY = {
+    "customerId": CUSTOMER, "accountId": ACCOUNT, "region": "ap-south-1",
+    "mode": "ADOPT", "externalId": "original-authorized-fixture",
+}
+ADOPTED_SECRET = SECRET.replace("-Abc123", "/adoption-" + "b" * 32 + "-Abc123")
+
+
+def pending_adoption(monkeypatch, *, conflict=False, offboarding=False, updated=True):
+    import uuid
+
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(hex="b" * 32))
+    service, repo, aws = fixture()
+    client = aws.client.return_value
+    adopted = {**row(), "external_id_secret_arn": ADOPTED_SECRET}
+    repo.db.execute.return_value.fetchone.side_effect = [
+        row("PENDING"), {"blocked": True} if offboarding else None,
+        {"conflict": True} if conflict else None, adopted if updated else None,
+    ]
+
+    def assume(**kwargs):
+        if kwargs.get("ExternalId") != ADOPT_BODY["externalId"]:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+
+    client.assume_role.side_effect = assume
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
+        "Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/NaviganDiscoveryRole/navigan-{CUSTOMER}"
+    }
+    client.create_secret.return_value = {"ARN": ADOPTED_SECRET}
+    return service, repo, aws, adopted
+
+
+def test_pending_adoption_reuses_connection_and_verified_secret(monkeypatch):
+    service, repo, aws, adopted = pending_adoption(monkeypatch)
+    client = aws.client.return_value
+    result = service.create(ADOPT_BODY)
+    assert result == public(adopted)
+    assert result["connectionId"] == CONNECTION
+    assert "setup" not in result and ADOPT_BODY["externalId"] not in json.dumps(result)
+    assert ADOPTED_SECRET not in json.dumps(result)
+    assert client.assume_role.call_count == 3
+    assert client.assume_role.call_args_list[0].kwargs["RoleArn"] == ROLE
+    kwargs = client.create_secret.call_args.kwargs
+    assert kwargs["Name"] == f"navigan/discovery/{CUSTOMER}/{CONNECTION}/adoption-" + "b" * 32
+    assert kwargs["SecretString"] == ADOPT_BODY["externalId"]
+    assert kwargs["Tags"] == [{"Key": "CustomerId", "Value": CUSTOMER}, {"Key": "ConnectionId", "Value": CONNECTION}]
+    client.create_secret.assert_called_once()
+    client.get_secret_value.assert_not_called()
+    client.put_secret_value.assert_not_called()
+    client.delete_secret.assert_not_called()
+    statements = repo.db.execute.call_args_list
+    updates = [c.args for c in statements if c.args[0].startswith("UPDATE ")]
+    assert len(updates) == 1
+    assert "status='PENDING'" in updates[0][0] and "external_id_secret_arn=%s RETURNING" in updates[0][0]
+    assert updates[0][1] == [ADOPTED_SECRET, CUSTOMER, CONNECTION, SECRET]
+    assert statements[-1].args[1][1:3] == [CONNECTION, "ADOPT_PENDING"]
+    assert json.loads(statements[-1].args[1][-1]) == {"status": "VERIFIED", "previousStatus": "PENDING"}
+    assert ADOPT_BODY["externalId"] not in str(statements)
+
+    repo.db.execute.return_value.fetchone.side_effect = None
+    repo.db.execute.return_value.fetchone.return_value = adopted
+    client.get_secret_value.return_value = {"SecretString": ADOPT_BODY["externalId"]}
+    resolved = service.discovery_input({"customerId": CUSTOMER, "connectionId": CONNECTION, "regions": ["eu-west-1"]})
+    assert resolved["externalId"] == ADOPT_BODY["externalId"] and resolved["roleArn"] == ROLE
+    client.get_secret_value.assert_called_once_with(SecretId=ADOPTED_SECRET)
+    assert service.create(ADOPT_BODY) == result
+    client.create_secret.assert_called_once()
+
+
+@pytest.mark.parametrize("case,code", [
+    ("wrong-id", "CLOUD_CONNECTION_NOT_AUTHORIZED"),
+    ("wrong-account", "AWS_ACCOUNT_MISMATCH"),
+    ("no-id-enforcement", "CLOUD_CONNECTION_EXTERNAL_ID_NOT_ENFORCED"),
+    ("conflict", "CLOUD_CONNECTION_CONFLICT"),
+    ("offboarding", "CLOUD_ACCOUNT_OFFBOARDING"),
+    ("not-authorized", "CUSTOMER_NOT_FOUND"),
+])
+def test_pending_adoption_denied_before_secret_creation(monkeypatch, case, code):
+    service, repo, aws, _ = pending_adoption(monkeypatch, conflict=case == "conflict", offboarding=case == "offboarding")
+    body = dict(ADOPT_BODY)
+    if case == "wrong-id":
+        body["externalId"] = "invalid-fixture"
+    elif case == "wrong-account":
+        aws.Session.return_value.client.return_value.get_caller_identity.return_value["Account"] = "999999999999"
+    elif case == "no-id-enforcement":
+        client = aws.client.return_value
+        client.assume_role.side_effect = None
+        client.assume_role.return_value = {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+    elif case == "not-authorized":
+        repo.validate_parent.side_effect = ApiError(404, "CUSTOMER_NOT_FOUND", "Not found")
+    with pytest.raises(ApiError) as exc:
+        service.create(body)
+    assert exc.value.code == code
+    aws.client.return_value.create_secret.assert_not_called()
+    assert not any(c.args[0].startswith("UPDATE ") for c in repo.db.execute.call_args_list)
+
+
+@pytest.mark.parametrize("case,code", [
+    ("storage-error", "CLOUD_CONNECTION_STORAGE_UNAVAILABLE"),
+    ("wrong-secret-binding", "CLOUD_CONNECTION_STORAGE_UNAVAILABLE"),
+    ("changed-row", "CONCURRENT_UPDATE"),
+])
+def test_pending_adoption_fails_closed_on_storage_or_concurrent_update(monkeypatch, case, code):
+    service, repo, aws, _ = pending_adoption(monkeypatch, updated=case != "changed-row")
+    client = aws.client.return_value
+    if case == "storage-error":
+        client.create_secret.side_effect = RuntimeError("fixture denied")
+    elif case == "wrong-secret-binding":
+        client.create_secret.return_value = {"ARN": SECRET}
+    with pytest.raises(ApiError) as exc:
+        service.create(ADOPT_BODY)
+    assert exc.value.code == code
+    assert not any("INSERT INTO environment_management.cloud_connection_history" in c.args[0]
+                   for c in repo.db.execute.call_args_list)
+    client.put_secret_value.assert_not_called()
+    client.delete_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("arn", [
+    ADOPTED_SECRET.replace(CUSTOMER, "CUS-other"),
+    ADOPTED_SECRET.replace(CONNECTION, "CAC-" + "c" * 32),
+    ADOPTED_SECRET.replace("/adoption-", "/unrelated-"),
+    ADOPTED_SECRET.replace("/adoption-", "/nested/adoption-"),
+])
+def test_adopted_secret_binding_rejects_unrelated_references(arn):
+    service, _, aws = fixture()
+    with pytest.raises(ApiError) as exc:
+        service._external_id({**row(), "external_id_secret_arn": arn})
+    assert exc.value.code == "CLOUD_CONNECTION_SECRET_UNAVAILABLE"
+    aws.client.assert_not_called()

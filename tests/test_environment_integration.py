@@ -301,6 +301,105 @@ def test_existing_account_adoption_requires_authorization_and_prevents_duplicate
     client.create_secret.assert_called_once()
 
 
+
+def test_pending_adoption_preserves_registration_and_reuses_authorized_discovery(monkeypatch):
+    import boto3
+    from unittest.mock import MagicMock
+    from botocore.exceptions import ClientError
+    from navigan.shared.database import transaction
+    from navigan.modules.environment_management import handler
+
+    customer = parent("AWS")["customerId"]
+    other = parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    original = "original-authorized-discovery-fixture"
+    role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
+    aws = MagicMock()
+    client = aws.client.return_value
+    stored = {}
+
+    def create_secret(**kwargs):
+        arn = f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{kwargs['Name']}-Abc123"
+        stored[arn] = kwargs["SecretString"]
+        return {"ARN": arn}
+
+    def assume(**kwargs):
+        if kwargs.get("ExternalId") != original:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+
+    client.create_secret.side_effect = create_secret
+    client.get_secret_value.side_effect = lambda SecretId: {"SecretString": stored[SecretId]}
+    client.assume_role.side_effect = assume
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
+        "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{customer}"
+    }
+    monkeypatch.setattr(boto3, "client", aws.client)
+    monkeypatch.setattr(boto3, "Session", aws.Session)
+    monkeypatch.setenv("NAVIGAN_DISCOVERY_PRINCIPAL_ARN", "arn:aws:iam::111111111111:role/discovery")
+    body = {"customerId": customer, "accountId": account, "mode": "GUIDED", "region": "ap-south-1"}
+    status, pending, _ = call("POST", "/cloud-connections", body)
+    assert status == 200 and pending["status"] == "PENDING", pending
+    reference = pending["connectionId"]
+    first_arn, generated = next(iter(stored.items()))
+    assert generated != original
+    assert call("POST", f"/cloud-connections/{reference}/verify", {"customerId": customer})[0] == 422
+    adopt = {**body, "mode": "ADOPT", "externalId": original}
+    assert call("POST", "/cloud-connections", {**adopt, "externalId": "wrong-id"})[0] == 422
+    assert call("POST", "/cloud-connections", adopt, role="PLATFORM_ARCHITECT")[0] == 403
+    assert len(stored) == 1
+    with transaction() as db:
+        before = db.execute("SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [reference]).fetchone()
+        assert before["status"] == "PENDING" and before["external_id_secret_arn"] == first_arn
+
+    # A failing history write must roll the reference/status change back.
+    from navigan.modules.environment_management import cloud_connections
+    with monkeypatch.context() as patch:
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("fixture audit failure")
+        patch.setattr(cloud_connections, "audit", fail_audit)
+        assert call("POST", "/cloud-connections", adopt)[0] == 500
+    with transaction() as db:
+        interim = db.execute("SELECT status,external_id_secret_arn FROM environment_management.cloud_connections WHERE connection_id=%s", [reference]).fetchone()
+        assert interim == {"status": "PENDING", "external_id_secret_arn": first_arn}
+        assert db.execute("SELECT count(*) AS n FROM environment_management.cloud_connection_history WHERE connection_id=%s", [reference]).fetchone()["n"] == 1
+    # The failed transaction may retain an unreferenced secret, but not a
+    # verified connection or new reference. A retry creates a distinct secret.
+    assert len(stored) == 2 and stored[first_arn] == generated
+
+    status, verified, _ = call("POST", "/cloud-connections", adopt)
+    assert status == 200 and verified["status"] == "VERIFIED", verified
+    assert verified["connectionId"] == reference and verified["roleArn"] == role
+    assert "setup" not in verified and original not in json.dumps(verified)
+    assert len(stored) == 3 and stored[first_arn] == generated
+    with transaction() as db:
+        after = db.execute("SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [reference]).fetchone()
+        history = db.execute("SELECT action,evidence FROM environment_management.cloud_connection_history WHERE connection_id=%s ORDER BY occurred_at", [reference]).fetchall()
+        for key in ("customer_id", "account_id", "created_at", "created_by", "default_region", "discovery_role_arn"):
+            assert after[key] == before[key]
+        assert after["status"] == "VERIFIED" and after["verified_at"] is not None
+        assert after["external_id_secret_arn"] != first_arn
+        assert stored[after["external_id_secret_arn"]] == original
+        assert [entry["action"] for entry in history] == ["REGISTER", "ADOPT_PENDING"]
+        assert history[-1]["evidence"] == {"status": "VERIFIED", "previousStatus": "PENDING"}
+    assert call("POST", "/cloud-connections", adopt)[1] == verified
+    assert len(stored) == 3
+    captured = []
+    monkeypatch.setattr(handler, "discover_aws", lambda request: captured.append(request) or {"account": {"accountId": account}})
+    discover = {"customerId": customer, "connectionId": reference, "regions": ["eu-west-1"]}
+    assert call("POST", "/discover/aws", discover)[0] == 200
+    assert captured[0]["externalId"] == original and captured[0]["roleArn"] == role
+    assert call("POST", "/discover/aws", {**discover, "customerId": other})[0] == 404
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value["Arn"] = (
+        f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{other}"
+    )
+    assert call("POST", "/cloud-connections", {**adopt, "customerId": other})[0] == 409
+    assert len(stored) == 3
+    client.put_secret_value.assert_not_called()
+    client.delete_secret.assert_not_called()
+    assert all(entry.args[0] in {"sts", "secretsmanager"} for entry in aws.client.call_args_list)
+
+
 def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeypatch):
     import boto3
     from unittest.mock import MagicMock
