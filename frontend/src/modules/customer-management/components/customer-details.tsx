@@ -20,7 +20,6 @@ import { useCustomer } from "../hooks/queries";
 import { allowedActions, canEdit, submissionMissing } from "../model/policy";
 import type { Customer, WorkflowAction } from "../model/types";
 import { StatusBadge } from "./customer-badges";
-import { CustomerCloudAccounts } from "./customer-cloud-accounts";
 import { CustomerProviders } from "./customer-providers";
 import { CustomerActionDialog } from "./customer-actions";
 import { AuditLog, Reviews, StatusHistory } from "./customer-records";
@@ -179,12 +178,19 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
         tabIndex={0}
       >
         {activeTab === "cloud-accounts" && cloudAccountsAllowed && (
-          <CustomerCloudAccounts
-            key={customer.customerId}
-            customerId={customer.customerId}
-            canEngineer={Boolean(identity?.roles.includes("CLOUD_ENGINEER"))}
-            canArchitect={Boolean(architect)}
-          />
+          <section className="panel form-section">
+            <h2>Cloud accounts</h2>
+            <p>
+              View and manage this customer's AWS connections in the centralized
+              Cloud Accounts workspace.
+            </p>
+            <Link
+              className="button button-secondary"
+              href={`/cloud-accounts?customerId=${encodeURIComponent(customer.customerId)}`}
+            >
+              Open Cloud Accounts
+            </Link>
+          </section>
         )}
         {activeTab === "overview" && (
           <div className="detail-layout">

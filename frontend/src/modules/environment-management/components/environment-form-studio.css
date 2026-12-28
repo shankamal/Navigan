@@ -600,3 +600,148 @@ main#main-content .environment-studio .environment-save-bar p {
   cursor: pointer;
   font-size: 0.84rem;
 }
+
+/* One compact step, one decision. Preserve the approved wizard and form logic. */
+main#main-content .environment-studio .environment-form.onboard-step-0 {
+  align-items: start;
+  gap: 12px;
+}
+main#main-content .environment-studio .onboard-step-0 > .environment-fieldset,
+main#main-content .environment-studio .onboard-step-0 .aws-discovery-panel {
+  padding: 16px;
+  border-radius: 8px;
+}
+main#main-content .environment-studio .registered-connection-card {
+  background: transparent;
+  border: 0;
+  margin: 0 0 10px;
+  padding: 0;
+  gap: 6px;
+}
+main#main-content .environment-studio .registered-connection-card .field {
+  margin: 0;
+}
+main#main-content .environment-studio .account-selection-notice {
+  background: #fff9ee;
+  color: #735914;
+  padding: 8px 10px;
+  border-radius: 5px;
+  font-size: 0.85rem;
+}
+main#main-content
+  .environment-studio
+  .onboard-step-0
+  .discovery-connection-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+main#main-content
+  .environment-studio
+  .onboard-step-0
+  .discovery-connection-grid
+  > .field:only-child {
+  grid-column: 1 / -1;
+}
+main#main-content .environment-studio .onboard-step-0 .customer-search-field,
+main#main-content
+  .environment-studio
+  .onboard-step-0
+  .customer-selection-field {
+  grid-column: 1 / -1;
+}
+main#main-content .environment-studio .onboard-step-0 .account-setup-option {
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid #e0e6ea;
+}
+main#main-content
+  .environment-studio
+  .onboard-step-0
+  .account-setup-option.selected {
+  border-color: #92b797;
+  background: #f7faf7;
+}
+main#main-content .environment-studio .onboarding-readiness-metrics article {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+main#main-content .environment-studio .onboarding-readiness-metrics strong {
+  font-size: 22px;
+}
+main#main-content .environment-studio .onboarding-next-steps {
+  padding: 12px;
+}
+main#main-content .environment-studio .onboarding-finding-group summary {
+  padding: 9px 12px;
+}
+main#main-content .environment-studio .onboarding-finding {
+  padding: 9px 12px;
+}
+main#main-content .environment-studio .onboard-step-3 {
+  grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
+  align-items: start;
+}
+main#main-content
+  .environment-studio
+  .onboard-step-3
+  > .onboarding-review-plan {
+  grid-column: 2;
+}
+main#main-content
+  .environment-studio
+  .onboard-step-3
+  > .panel:has(h2):not(.onboarding-review-plan):not([hidden]) {
+  grid-column: 1;
+}
+@media (max-width: 950px) {
+  main#main-content .environment-studio .environment-form.onboard-step-0,
+  main#main-content .environment-studio .onboard-step-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  main#main-content .environment-studio .onboard-step-0 .aws-discovery-panel,
+  main#main-content .environment-studio .onboard-step-0 > .environment-fieldset,
+  main#main-content
+    .environment-studio
+    .onboard-step-3
+    > .onboarding-review-plan {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+/* Keep provisioning validation beside resource selections on wide workspaces. */
+@media (min-width: 1200px) {
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"] {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(290px, 1fr);
+    gap: 12px 16px;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"]
+    > .baseline-review {
+    grid-column: 2;
+    grid-row: 2 / span 8;
+    align-self: start;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"]
+    > .baseline-group {
+    min-width: 0;
+    padding: 12px;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    .baseline-review
+    .baseline-check {
+    padding: 8px 0;
+  }
+}

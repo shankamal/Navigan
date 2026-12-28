@@ -27,6 +27,7 @@ import {
 import {
   ArrowRightLeft,
   Building2,
+  CloudCog,
   ChevronRight,
   ChevronDown,
   CircleArrowUp,
@@ -110,6 +111,13 @@ const navigationGroups: ReadonlyArray<{
         label: "Customers",
         icon: Building2,
         permission: "customer.view",
+      },
+      {
+        href: "/cloud-accounts",
+        label: "Cloud Accounts",
+        icon: CloudCog,
+        permission: "environment.create",
+        additionalPermissions: ["environment.review"],
       },
       {
         href: "/environments",
@@ -250,6 +258,7 @@ function workspaceBreadcrumbs(pathname: string): BreadcrumbEntry[] {
     "settings-help": "Settings & Help",
     customers: "Customers",
     environments: "Environments",
+    "cloud-accounts": "Cloud Accounts",
     clusters: "Clusters",
     onboarding: "Cluster Onboarding",
     migrations: "Migrations",

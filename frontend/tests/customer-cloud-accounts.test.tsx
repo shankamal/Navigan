@@ -8,6 +8,7 @@ vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
   awsRegions: ["ap-south-1", "eu-west-1"],
   cloudConnections: {
     list: vi.fn(),
+    inventory: vi.fn(),
     create: vi.fn(),
     verify: vi.fn(),
     offboard: vi.fn(),
@@ -43,7 +44,10 @@ function mount(canEngineer = true, canArchitect = false) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(cloudConnections.list).mockResolvedValue([]);
+  vi.mocked(cloudConnections.inventory).mockResolvedValue({
+    items: [],
+    legacyCandidates: [],
+  });
 });
 
 describe("customer-level cloud registration", () => {
@@ -89,7 +93,10 @@ describe("customer-level cloud registration", () => {
       screen.queryByText("generated-private-fixture-id"),
     ).not.toBeInTheDocument();
     vi.mocked(cloudConnections.verify).mockResolvedValue(connection);
-    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [connection],
+      legacyCandidates: [],
+    });
     fireEvent.click(screen.getByRole("button", { name: "Verify connection" }));
     await screen.findByText("Connected");
     expect(cloudConnections.verify).toHaveBeenCalledWith(
@@ -149,7 +156,10 @@ describe("non-destructive offboarding", () => {
     digest: "a".repeat(64),
   };
   it("reviews exact relationships and requests offboarding without delete actions", async () => {
-    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [connection],
+      legacyCandidates: [],
+    });
     vi.mocked(cloudConnections.offboard).mockResolvedValue({
       connection,
       plan,
@@ -186,7 +196,10 @@ describe("non-destructive offboarding", () => {
     );
   });
   it("blocks request while an operation is unresolved", async () => {
-    vi.mocked(cloudConnections.list).mockResolvedValue([connection]);
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [connection],
+      legacyCandidates: [],
+    });
     vi.mocked(cloudConnections.offboard).mockResolvedValue({
       connection,
       plan: { ...plan, blockers: ["Upgrade is executing"] },
@@ -209,7 +222,10 @@ describe("non-destructive offboarding", () => {
       status: "OFFBOARD_REQUESTED" as const,
       offboarding: { plan, requestedBy: "maker", reason: "Customer handover" },
     };
-    vi.mocked(cloudConnections.list).mockResolvedValue([requested]);
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [requested],
+      legacyCandidates: [],
+    });
     vi.mocked(cloudConnections.offboard).mockResolvedValue({
       connection: { ...requested, status: "OFFBOARDING" },
     });
@@ -230,4 +246,38 @@ describe("non-destructive offboarding", () => {
       { action: "APPROVE", planDigest: plan.digest },
     );
   });
+});
+
+it("surfaces an existing approved account and preselects authorized adoption", async () => {
+  vi.mocked(cloudConnections.inventory).mockResolvedValue({
+    items: [],
+    legacyCandidates: [
+      {
+        customerId,
+        accountId: connection.accountId,
+        cloudProvider: "AWS",
+        defaultRegion: "ap-south-1",
+        regions: ["ap-south-1"],
+        environmentCount: 1,
+      },
+    ],
+  });
+  mount();
+  await screen.findByText("Existing · verification required");
+  expect(
+    screen.queryByText("No cloud accounts connected"),
+  ).not.toBeInTheDocument();
+  expect(cloudConnections.create).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Verify existing connection" }),
+  );
+  expect(screen.getByLabelText("AWS account ID")).toHaveValue(
+    connection.accountId,
+  );
+  expect(
+    screen.getByLabelText(/Authorized discovery External ID/),
+  ).toHaveAttribute("type", "password");
+  expect(
+    screen.getByRole("button", { name: "Verify and connect" }),
+  ).toBeDisabled();
 });

@@ -248,6 +248,26 @@ def test_existing_account_adoption_requires_authorization_and_prevents_duplicate
     customer = parent("AWS")["customerId"]
     other = parent("AWS")["customerId"]
     account = str(uuid.uuid4().int % 10**12).zfill(12)
+    configuration = json.loads(json.dumps(example("EKS")).replace("123456789012", account))
+    status, env, _ = call("POST", body={
+        "customerId": customer, "cloudProvider": "AWS", "kubernetesDistribution": "EKS",
+        "environmentName": "Existing account fixture", "environmentType": "DEV", "configuration": configuration,
+    })
+    assert status == 201, env
+    query = {"customerId": customer}
+    assert call("GET", "/cloud-connections", query=query)[1]["legacyCandidates"] == []
+    for action in ("submit", "approve", "activate"):
+        status, env, _ = call("POST", f"/{env['environmentId']}/{action}", {"version": env["version"]},
+                              role="CLOUD_ENGINEER" if action == "submit" else "PLATFORM_ARCHITECT",
+                              actor="maker" if action == "submit" else "architect")
+        assert status == 200, env
+    status, inventory, _ = call("GET", "/cloud-connections", query=query)
+    assert status == 200 and inventory["items"] == [], inventory
+    assert len(inventory["legacyCandidates"]) == 1
+    candidate = inventory["legacyCandidates"][0]
+    assert candidate["accountId"] == account and candidate["environmentCount"] == 1
+    assert candidate["regions"] == [configuration["location"]["region"]]
+    assert call("GET", "/cloud-connections", query={"customerId": other})[1]["legacyCandidates"] == []
     aws = MagicMock()
     client = aws.client.return_value
     monkeypatch.setattr(boto3, "client", aws.client)
@@ -273,6 +293,9 @@ def test_existing_account_adoption_requires_authorization_and_prevents_duplicate
     assert status == 200 and value["status"] == "VERIFIED"
     assert "setup" not in value and body["externalId"] not in json.dumps(value)
     assert client.create_secret.call_args.kwargs["SecretString"] == body["externalId"]
+    status, inventory, _ = call("GET", "/cloud-connections", query=query)
+    assert status == 200 and inventory["legacyCandidates"] == []
+    assert len(inventory["items"]) == 1 and inventory["items"][0]["status"] == "VERIFIED"
     identity.return_value["Arn"] = f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{other}"
     assert call("POST", "/cloud-connections", {**body, "customerId": other})[0] == 409
     client.create_secret.assert_called_once()

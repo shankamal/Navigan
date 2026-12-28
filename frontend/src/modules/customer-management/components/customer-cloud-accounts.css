@@ -158,3 +158,92 @@
   align-items: flex-start;
   gap: 0.6rem;
 }
+
+/* Compact centralized inventory; setup and offboarding retain the existing workflow. */
+.central-cloud-workspace {
+  display: grid;
+  gap: 12px;
+}
+.cloud-customer-filter {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.cloud-customer-filter .field {
+  width: min(100%, 480px);
+  margin: 0;
+}
+.cloud-customer-pages {
+  display: flex;
+  gap: 6px;
+}
+.customer-cloud-accounts {
+  gap: 12px;
+  padding: 16px;
+}
+.cloud-accounts-header p {
+  margin-top: 3px;
+}
+.cloud-accounts-trust {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.cloud-accounts-empty {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 14px;
+}
+.cloud-accounts-empty svg {
+  flex: none;
+  margin: 0;
+  width: 22px;
+}
+.cloud-accounts-empty p {
+  margin: 0;
+}
+.cloud-account-row {
+  display: grid;
+  grid-template-columns: 42px minmax(130px, 1fr) minmax(150px, auto) minmax(
+      150px,
+      auto
+    );
+  padding: 10px 12px;
+  gap: 12px;
+}
+.cloud-account-row-actions {
+  justify-content: flex-end;
+  margin-left: 0;
+}
+.cloud-account-status {
+  justify-self: start;
+  text-align: center;
+}
+.cloud-account-setup {
+  padding: 14px;
+  gap: 12px;
+}
+.cloud-account-setup > .cloud-setup-submit {
+  justify-self: end;
+}
+.cloud-mode-options button {
+  padding: 12px;
+}
+@media (max-width: 850px) {
+  .cloud-account-row {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .cloud-account-status,
+  .cloud-account-row-actions {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .cloud-customer-filter,
+  .cloud-accounts-empty {
+    flex-wrap: wrap;
+  }
+}
