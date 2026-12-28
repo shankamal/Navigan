@@ -14,6 +14,7 @@ from .plan_policy import PROTECTED_MODULE, scope
 from .repository import serialize
 from .bootstrap_access import require_apply_access
 from .provisioning import Provisioner
+from .initial_correction import correct_initial_request, check_initial_capacity
 from .github_app import GitHubApp
 from .github_owner import OwnerSignIn
 from .system_repository import EBS_STORAGE_APPLICATION, EBS_STORAGE_DIRECTORY, render_ebs_storage
@@ -621,6 +622,11 @@ class Service:
         row = self.repo.get(identifier, lock=True)
         if row["version"] != body["version"]:
             raise ApiError(409, "CONCURRENT_UPDATE", "Reload the latest cluster request.")
+        if body.get("correctionInstanceType") or body.get("environmentApprovedVersion") is not None:
+            if action != "update":
+                raise ApiError(422, "INVALID_CORRECTION_ACTION", "Correct through the cluster request editor.")
+            self.principal.require("CLOUD_ENGINEER")
+            return correct_initial_request(self, row, body, function_arn, _validate_provisioning_access)
         recovery = bool(body.get("recoveryInstanceType") or body.get("recoveryPlanSha256")
                         or (action in {"plan", "apply"} and row["workflow"].get("nodeGroupRecovery")))
         if recovery and (action not in {"plan", "apply"} or body.get("storageAction") or body.get("storagePlanSha256")):
@@ -651,13 +657,16 @@ class Service:
             submitted = row.get("workflow", {}).get("submitted", {}).get("by")
             if action in {"review", "approve", "reject"} and self.principal.user_id in {
                 row["created_by"], submitted,
+                row.get("workflow", {}).get("initialCorrection", {}).get("by"),
             }:
                 raise ApiError(403, "INDEPENDENT_REVIEW_REQUIRED", "The request author cannot review it.")
             if action == "reject" and not body.get("reason"):
                 raise ApiError(422, "REASON_REQUIRED", "Provide a rejection reason.")
-            self.repo.active_environment_snapshot(
+            _, approved_snapshot = self.repo.active_environment_snapshot(
                 row["environment_id"], row["environment_approved_version"]
             )
+            if action == "submit":
+                check_initial_capacity(row, approved_snapshot["configuration"])
             row["status"] = target
             field = {"submit": "submitted", "review": "reviewStarted", "approve": "approved", "reject": "rejected"}[action]
             row["workflow"][field] = {

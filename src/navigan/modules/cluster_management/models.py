@@ -114,6 +114,18 @@ class UpdateCluster(Model):
     description: str | None = Field(default=None, max_length=4000)
     version: int = Field(gt=0)
     changeReason: str | None = Field(default=None, max_length=2000)
+    correctionInstanceType: str | None = Field(default=None, max_length=64, pattern=r"^[a-z0-9-]+[.][a-z0-9]+$")
+    environmentApprovedVersion: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def correction_requires_explicit_review(self):
+        if self.correctionInstanceType is not None:
+            if (not self.environmentApprovedVersion or not self.changeReason
+                    or self.clusterName is not None or self.description is not None):
+                raise ValueError("A correction requires an explicit baseline version and reason, without unrelated edits.")
+        elif self.environmentApprovedVersion is not None:
+            raise ValueError("The environment version can only change during initial request correction.")
+        return self
 
 
 class Action(Model):

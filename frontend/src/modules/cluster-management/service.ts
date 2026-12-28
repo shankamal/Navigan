@@ -353,6 +353,28 @@ export const clusters = {
         })
       ).data,
     ),
+  correctInitialRequest: async (
+    id: string,
+    version: number,
+    correctionInstanceType: string,
+    environmentApprovedVersion: number,
+    changeReason: string,
+  ) =>
+    parseResponse(
+      clusterSchema,
+      (
+        await apiClient.put(
+          `${base}/${id}`,
+          {
+            version,
+            correctionInstanceType,
+            environmentApprovedVersion,
+            changeReason,
+          },
+          { headers: writeHeaders({ version, key: crypto.randomUUID() }) },
+        )
+      ).data,
+    ),
   beginGitHubAuthorization: async (id: string, version: number) =>
     (
       await apiClient.post(

@@ -45,6 +45,9 @@ import {
   formatDate,
 } from "@/shared/components/ui";
 import { environments } from "@/modules/environment-management/services/environments";
+import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
+import { AccountPlanNotice } from "@/modules/environment-management/components/account-plan-notice";
+import { InitialRequestCorrection } from "./initial-request-correction";
 import { customersService } from "@/modules/customer-management/services/customers";
 import { useClusterCount, useClusters } from "./hooks/queries";
 import {
@@ -1202,7 +1205,7 @@ export function NewClusterPage() {
     "PUBLIC_AND_PRIVATE"
       ? ["PRIVATE", "PUBLIC_AND_PRIVATE"]
       : ["PRIVATE"];
-  const instanceTypes = Array.isArray(contract.instanceTypes)
+  const approvedInstanceTypes = Array.isArray(contract.instanceTypes)
     ? contract.instanceTypes
         .map((item) =>
           typeof item === "string" ? item : objectValue(item).instanceType,
@@ -1213,6 +1216,28 @@ export function NewClusterPage() {
           Array.isArray(group.instanceTypes) ? group.instanceTypes : [],
         )
         .filter((item): item is string => typeof item === "string");
+  const eligibility = liveProvisioningOptions.data?.capacityEligibility;
+  const exactEligibility = Boolean(
+    eligibility &&
+    liveProvisioningOptions.data?.environmentApprovedVersion ===
+      value.environmentApprovedVersion,
+  );
+  const instanceTypes = exactEligibility
+    ? approvedInstanceTypes.filter((type) =>
+        eligibility?.eligibleInstanceTypes.includes(type),
+      )
+    : eligibility
+      ? []
+      : approvedInstanceTypes;
+  const invalidCapacity = Boolean(
+    eligibility &&
+    (!exactEligibility ||
+      value.nodeGroups.some(
+        (group) =>
+          !group.instanceTypes.length ||
+          group.instanceTypes.some((type) => !instanceTypes.includes(type)),
+      )),
+  );
   const provisioningRoles = Array.isArray(contract.provisioningRoles)
     ? arrayValue(contract.provisioningRoles)
     : legacyProvisioning.roleArn
@@ -1286,6 +1311,16 @@ export function NewClusterPage() {
   }, [selectedEnvironment.data, value.blueprintName]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (invalidCapacity) {
+      setError(
+        new ApiError(
+          "Choose an eligible instance type from the current approved environment.",
+          422,
+          "INSTANCE_TYPE_NOT_ELIGIBLE",
+        ),
+      );
+      return;
+    }
     setSaving(true);
     setError(undefined);
     try {
@@ -1791,6 +1826,14 @@ export function NewClusterPage() {
                       </label>
                       <label className="field">
                         EC2 instance type *
+                        <AccountPlanNotice plan={eligibility?.accountPlan} />
+                        {eligibility && !instanceTypes.length && (
+                          <p role="alert">
+                            No eligible instance types in this approved
+                            baseline. Recheck access, or revise the environment
+                            catalogue through the normal approval workflow.
+                          </p>
+                        )}
                         <select
                           required
                           value={group.instanceTypes[0] || ""}
@@ -2185,6 +2228,7 @@ export function NewClusterPage() {
                 }
                 disabled={
                   saving ||
+                  invalidCapacity ||
                   !value.environmentApprovedVersion ||
                   !value.kubernetesVersion ||
                   !value.provisioningRoleArn ||
@@ -3161,6 +3205,16 @@ export function ClusterRequestPage({ id }: { id: string }) {
     enabled: Boolean(query.data?.environmentId),
     staleTime: 60_000,
   });
+  const accountPlans = useQuery({
+    queryKey: [
+      "customer-cloud-connections",
+      query.data?.customerId,
+      "plan-view",
+    ],
+    queryFn: () => cloudConnections.list(query.data!.customerId),
+    enabled: Boolean(query.data?.customerId && query.data?.platform === "EKS"),
+    retry: false,
+  });
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const [launchingTool, setLaunchingTool] = useState<ClusterToolCode>();
@@ -3674,6 +3728,24 @@ export function ClusterRequestPage({ id }: { id: string }) {
     recordedSystemGroup.instanceTypes.length === 1
       ? String(recordedSystemGroup.instanceTypes[0])
       : "";
+  const canCorrectInitial =
+    canRequestNodeGroup &&
+    canSubmitCluster &&
+    row.status === "FAILED" &&
+    row.platform === "EKS" &&
+    configuration.blueprintName === "environment-default" &&
+    !!failedType &&
+    nodeGroups.length === 1 &&
+    previousRun.mode === "plan" &&
+    previousRun.buildId === row.providerExecutionId &&
+    !!workflow.approved &&
+    !workflow.currentExecution &&
+    !workflow.hasFailedInitialApply &&
+    !workflow.nodeGroupRecovery &&
+    !workflow.lastNodeGroupRecovery &&
+    !workflow.ebsCsiEnrollment &&
+    !configuration.systemNodeGroupMigration &&
+    Object.keys(row.outputs ?? {}).length === 0;
   const canPlanRecovery =
     canOperate &&
     hasPermission(identity, "cluster.plan") &&
@@ -4132,6 +4204,20 @@ export function ClusterRequestPage({ id }: { id: string }) {
               <span>Last updated {formatDate(row.updatedAt)}</span>
             </div>
             <h2>Cluster information</h2>
+            {row.platform === "EKS" && (
+              <AccountPlanNotice
+                plan={
+                  accountPlans.data?.find(
+                    (item) =>
+                      item.accountId ===
+                      objectValue(
+                        objectValue(pinnedEnvironment.data?.configuration)
+                          .account,
+                      ).accountId,
+                  )?.accountPlan
+                }
+              />
+            )}
             <dl className="details-grid">
               <div>
                 <dt>Status</dt>
@@ -6371,6 +6457,18 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   . Review the AWS account trust in Environments and generate a
                   fresh plan before applying.
                 </p>
+              )}
+              {canCorrectInitial && (
+                <InitialRequestCorrection
+                  key={row.version}
+                  cluster={row}
+                  failedType={failedType}
+                  onCorrected={async () => {
+                    await queryClient.invalidateQueries({
+                      queryKey: ["cluster", id],
+                    });
+                  }}
+                />
               )}
               {actions.includes("plan") && canPlanRecovery && (
                 <>

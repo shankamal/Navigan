@@ -591,6 +591,10 @@ def execute(event, principal, correlation, *, function_arn=None):
         if action == "apply":
             access.require("cluster.apply")
             access.require_customer(repo.get(identifier)["customer_id"])
+        if body.get("correctionInstanceType"):
+            principal.require("CLOUD_ENGINEER")
+            access.require("cluster.create")
+            access.require_customer(repo.get(identifier)["customer_id"])
         if body.get("recoveryInstanceType") or body.get("recoveryPlanSha256"):
             if action not in {"plan", "apply"}:
                 raise ApiError(422, "INVALID_RECOVERY_ACTION", "Use the recovery plan or apply action.")

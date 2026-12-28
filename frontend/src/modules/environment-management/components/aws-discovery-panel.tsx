@@ -21,6 +21,7 @@ import {
 import { Button, ErrorNotice, formatDate } from "@/shared/components/ui";
 import { environments } from "../services/environments";
 import { awsRegions, cloudConnections } from "../services/cloud-connections";
+import { AccountPlanNotice } from "./account-plan-notice";
 import type {
   AwsDiscovery,
   AwsDiscoveryInput,
@@ -140,7 +141,7 @@ export function AccountReadinessReport({
           </ul>
           <a
             className="button button-secondary"
-            href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+            href="/downloads/navigan-aws-account-setup-v1.0.1.zip"
             download
           >
             Review guided setup plan <Download size={16} />
@@ -1294,8 +1295,11 @@ export function AwsDiscoveryPanel({
                 </select>
               </label>
               {selectedConnection && (
-                <div className="registered-connection-status">
-                  <CheckCircle2 size={16} /> AWS discovery role verified
+                <div>
+                  <div className="registered-connection-status">
+                    <CheckCircle2 size={16} /> AWS discovery role verified
+                  </div>
+                  <AccountPlanNotice plan={selectedConnection.accountPlan} />
                 </div>
               )}
               {customerId &&
@@ -1553,7 +1557,7 @@ export function AwsDiscoveryPanel({
           >
             <a
               className="button button-secondary account-setup-download"
-              href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+              href="/downloads/navigan-aws-account-setup-v1.0.1.zip"
               download
             >
               <Download size={16} aria-hidden="true" />
@@ -1606,7 +1610,7 @@ export function AwsDiscoveryPanel({
               provisioning External ID.
             </p>
             <a
-              href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
+              href="/downloads/navigan-aws-customer-bootstrap-v1.1.8.zip"
               download
             >
               Download AWS administrator package v1.1.7
@@ -2344,7 +2348,7 @@ export function AwsDiscoveryPanel({
                         </ol>
                         <a
                           className="button button-secondary account-setup-download"
-                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
+                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.8.zip"
                           download
                         >
                           <Download size={16} aria-hidden="true" />

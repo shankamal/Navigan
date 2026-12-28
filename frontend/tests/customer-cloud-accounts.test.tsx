@@ -3,17 +3,24 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CustomerCloudAccounts } from "@/modules/customer-management/components/customer-cloud-accounts";
 import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
+import { ApiError } from "@/shared/api/client";
 
-vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
-  awsRegions: ["ap-south-1", "eu-west-1"],
-  cloudConnections: {
-    list: vi.fn(),
-    inventory: vi.fn(),
-    create: vi.fn(),
-    verify: vi.fn(),
-    offboard: vi.fn(),
-  },
-}));
+vi.mock(
+  "@/modules/environment-management/services/cloud-connections",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/modules/environment-management/services/cloud-connections")
+    >()),
+    awsRegions: ["ap-south-1", "eu-west-1"],
+    cloudConnections: {
+      list: vi.fn(),
+      inventory: vi.fn(),
+      create: vi.fn(),
+      verify: vi.fn(),
+      offboard: vi.fn(),
+    },
+  }),
+);
 
 const customerId = "CUS-demo";
 const connection = {
@@ -87,7 +94,7 @@ describe("customer-level cloud registration", () => {
       screen.getByRole("link", { name: "Guided AWS setup" }),
     ).toHaveAttribute(
       "href",
-      "/downloads/navigan-aws-account-setup-v1.0.0.zip",
+      "/downloads/navigan-aws-account-setup-v1.0.1.zip",
     );
     expect(
       screen.queryByText("generated-private-fixture-id"),
@@ -380,4 +387,50 @@ it("surfaces an existing approved account and preselects authorized adoption", a
   expect(
     screen.getByRole("button", { name: "Verify and connect" }),
   ).toBeDisabled();
+});
+
+it("requires explicit acknowledgement for a detected Free Plan before retrying verification", async () => {
+  vi.mocked(cloudConnections.inventory).mockResolvedValue({
+    items: [{ ...connection, status: "PENDING", verifiedAt: null }],
+    legacyCandidates: [],
+  });
+  const plan = {
+    type: "FREE",
+    status: "ACTIVE",
+    observedAt: "2026-12-28T00:00:00Z",
+  } as const;
+  vi.mocked(cloudConnections.verify)
+    .mockRejectedValueOnce(
+      new ApiError(
+        "Free plan acknowledgement required",
+        409,
+        "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED",
+        undefined,
+        { accountPlan: plan },
+      ),
+    )
+    .mockResolvedValueOnce({ ...connection, accountPlan: plan });
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Verify connection" }),
+  );
+  expect(
+    await screen.findByRole("heading", {
+      name: "Confirm AWS Free Plan restrictions",
+    }),
+  ).toBeInTheDocument();
+  expect(cloudConnections.verify).toHaveBeenCalledTimes(1);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Acknowledge and continue" }),
+  );
+  expect(
+    await screen.findByText(
+      "AWS account verified. You can reuse it in any authorized environment.",
+    ),
+  ).toBeInTheDocument();
+  expect(cloudConnections.verify).toHaveBeenLastCalledWith(
+    customerId,
+    connection.connectionId,
+    true,
+  );
 });

@@ -6,7 +6,6 @@ dependency. Candidate VPC/cluster checks remain pending until a selection exists
 
 from math import isfinite
 
-from botocore.config import Config
 
 from navigan.shared.errors import ApiError
 
@@ -56,24 +55,10 @@ def _check(code, group, scope, status, message, action, region=None, vpc_id=None
 
 
 def _account_plan(session, account_id, partition):
-    """One bounded, advisory read on the already assumed customer identity."""
-    if partition != "aws":
-        return None
-    try:
-        plan = session.client(
-            "freetier",
-            region_name="us-east-1",
-            config=Config(connect_timeout=1, read_timeout=2, retries={"total_max_attempts": 1}),
-        ).get_account_plan_state()
-        if (
-            plan.get("accountId") == account_id
-            and plan.get("accountPlanType") in {"FREE", "PAID"}
-            and plan.get("accountPlanStatus") in {"ACTIVE", "EXPIRED", "NOT_STARTED"}
-        ):
-            return plan["accountPlanType"], plan["accountPlanStatus"]
-    except Exception:
-        # Do not return AWS exception bodies, billing credits or credential material.
-        pass
+    from navigan.shared.aws_account_plan import read_account_plan
+    result = read_account_plan(session, account_id, partition)
+    if result["type"] != "UNVERIFIED":
+        return result["type"], result["status"]
     return None
 
 

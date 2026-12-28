@@ -200,7 +200,8 @@ def execute(event, principal, correlation, tx=transaction):
                 if parts == ["cloud-connections"]:
                     value = connections.create(CreateCloudConnection.model_validate(raw).model_dump())
                 elif len(parts) == 3 and parts[2] == "verify" and re.fullmatch(r"CAC-[a-f0-9]{32}", parts[1]):
-                    value = connections.verify(VerifyCloudConnection.model_validate(raw).customerId, parts[1])
+                    verification = VerifyCloudConnection.model_validate(raw)
+                    value = connections.verify(verification.customerId, parts[1], verification.acknowledgeFreePlan)
                 elif len(parts) == 3 and parts[2] == "offboard" and re.fullmatch(r"CAC-[a-f0-9]{32}", parts[1]):
                     offboarding = OffboardCloudConnection.model_validate(raw).model_dump()
                     value = connections.offboard(offboarding["customerId"], parts[1], offboarding, correlation)
@@ -244,24 +245,27 @@ def execute(event, principal, correlation, tx=transaction):
     ):
         principal.require("CLOUD_ENGINEER")
         with tx() as db:
-            environment = Repository(db, principal).get(parts[0])
-            assert_account_available(db, (environment.get("configuration") or {}).get("account", {}).get("accountId"))
-        account_id = str(
-            (environment.get("configuration") or {})
-            .get("account", {})
-            .get("accountId", "")
-        )
-        if not re.fullmatch(r"[0-9]{12}", account_id):
-            raise ApiError(
-                409,
-                "AWS_ACCOUNT_NOT_CONFIGURED",
-                "The approved environment has no valid AWS account association.",
-            )
-        return response(
-            200,
-            provisioning_options(environment["customer_id"], account_id),
-            correlation,
-        )
+            repo = Repository(db, principal)
+            environment = repo.get(parts[0])
+            cfg = environment.get("configuration") or {}
+            version = environment.get("approved_version")
+            if version:
+                saved = db.execute(
+                    "SELECT snapshot FROM environment_management.environment_versions WHERE environment_id=%s AND version=%s",
+                    [parts[0], version],
+                ).fetchone()
+                if not saved:
+                    raise ApiError(409, "APPROVED_VERSION_MISSING", "Approved environment revision is unavailable.")
+                cfg = saved["snapshot"]["configuration"]
+            account_id = str(cfg.get("account", {}).get("accountId", ""))
+            if not re.fullmatch(r"[0-9]{12}", account_id):
+                raise ApiError(409, "AWS_ACCOUNT_NOT_CONFIGURED", "The approved environment has no valid AWS account association.")
+            assert_account_available(db, account_id)
+            options = provisioning_options(environment["customer_id"], account_id)
+            if version and environment.get("distribution_code", "EKS") == "EKS":
+                options["capacityEligibility"] = CloudConnections(repo).capacity_options(environment["customer_id"], cfg)
+                options["environmentApprovedVersion"] = version
+        return response(200, options, correlation)
     if parts and parts[0] == "bootstrap-remediations":
         headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
         request_id = parts[1] if len(parts) > 1 else None

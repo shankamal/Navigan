@@ -17,6 +17,11 @@ import {
   type CloudConnection,
   type OffboardPlan,
 } from "@/modules/environment-management/services/cloud-connections";
+import { AccountPlanNotice } from "@/modules/environment-management/components/account-plan-notice";
+import {
+  accountPlanSchema,
+  type AccountPlan,
+} from "@/modules/environment-management/services/cloud-connections";
 import "./customer-cloud-accounts.css";
 
 export function CustomerCloudAccounts({
@@ -43,6 +48,12 @@ export function CustomerCloudAccounts({
   const [setup, setSetup] =
     useState<Awaited<ReturnType<typeof cloudConnections.create>>>();
   const [busy, setBusy] = useState(false);
+  const [planPrompt, setPlanPrompt] = useState<{
+    customerId: string;
+    accountId: string;
+    plan: AccountPlan;
+    proceed: () => void;
+  }>();
   const [error, setError] = useState<unknown>();
   const [notice, setNotice] = useState("");
   const [offboardItem, setOffboardItem] = useState<CloudConnection>();
@@ -101,6 +112,7 @@ export function CustomerCloudAccounts({
     }
   }
   const reset = () => {
+    setPlanPrompt(undefined);
     setSetup(undefined);
     setExternal("");
     setAccount("");
@@ -115,6 +127,8 @@ export function CustomerCloudAccounts({
     accountId = account,
     selectedRegion = region,
     selectedMode = mode,
+    acknowledged = false,
+    externalId = external,
   ) {
     setBusy(true);
     setError(undefined);
@@ -126,7 +140,8 @@ export function CustomerCloudAccounts({
         accountId,
         region: selectedRegion,
         mode: selectedMode,
-        ...(selectedMode === "ADOPT" ? { externalId: external } : {}),
+        ...(selectedMode === "ADOPT" ? { externalId } : {}),
+        ...(acknowledged ? { acknowledgeFreePlan: true } : {}),
       });
       setSetup(result.setup ? result : undefined);
       if (result.status === "VERIFIED") {
@@ -135,25 +150,69 @@ export function CustomerCloudAccounts({
       }
       await client.invalidateQueries({ queryKey: key });
     } catch (failure) {
-      setError(normalizeApiError(failure));
+      const error = normalizeApiError(failure);
+      const plan =
+        error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED"
+          ? accountPlanSchema.safeParse(error.details?.accountPlan)
+          : undefined;
+      if (
+        error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED" &&
+        plan?.success
+      ) {
+        setPlanPrompt({
+          customerId,
+          accountId,
+          plan: plan.data,
+          proceed: () =>
+            void register(
+              accountId,
+              selectedRegion,
+              selectedMode,
+              true,
+              externalId,
+            ),
+        });
+      } else {
+        setError(error);
+      }
     } finally {
       setExternal("");
       setBusy(false);
     }
   }
-  async function verify(id: string) {
+  async function verify(id: string, acknowledged = false) {
     setBusy(true);
     setError(undefined);
     setNotice("");
     try {
-      await cloudConnections.verify(customerId, id);
+      await (acknowledged
+        ? cloudConnections.verify(customerId, id, true)
+        : cloudConnections.verify(customerId, id));
       reset();
       setNotice(
         "AWS account verified. You can reuse it in any authorized environment.",
       );
       await client.invalidateQueries({ queryKey: key });
     } catch (failure) {
-      setError(normalizeApiError(failure));
+      const error = normalizeApiError(failure);
+      const plan =
+        error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED"
+          ? accountPlanSchema.safeParse(error.details?.accountPlan)
+          : undefined;
+      if (
+        error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED" &&
+        plan?.success
+      ) {
+        const accountId =
+          accounts.data?.items.find((item) => item.connectionId === id)
+            ?.accountId ?? account;
+        setPlanPrompt({
+          customerId,
+          accountId,
+          plan: plan.data,
+          proceed: () => void verify(id, true),
+        });
+      } else setError(error);
     } finally {
       setBusy(false);
     }
@@ -178,6 +237,38 @@ export function CustomerCloudAccounts({
     a.download = "navigan-discovery-inputs.json";
     a.click();
     URL.revokeObjectURL(url);
+  }
+  if (planPrompt && planPrompt.customerId === customerId) {
+    return (
+      <section
+        className="panel form-section customer-cloud-accounts"
+        role="region"
+        aria-label="AWS Free Plan acknowledgement"
+      >
+        <h2>Confirm AWS Free Plan restrictions</h2>
+        <p>AWS account {planPrompt.accountId}</p>
+        <AccountPlanNotice plan={planPrompt.plan} />
+        <p>
+          Only eligible resources can be used. Continuing does not upgrade the
+          AWS account or authorize infrastructure creation.
+        </p>
+        <div className="form-actions">
+          <Button variant="secondary" disabled={busy} onClick={reset}>
+            Cancel
+          </Button>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              const proceed = planPrompt.proceed;
+              setPlanPrompt(undefined);
+              proceed();
+            }}
+          >
+            Acknowledge and continue
+          </Button>
+        </div>
+      </section>
+    );
   }
   return (
     <section className="panel form-section customer-cloud-accounts">
@@ -283,6 +374,9 @@ export function CustomerCloudAccounts({
               <div>
                 <strong>{item.accountId}</strong>
                 <small>Default region: {item.defaultRegion}</small>
+                {item.status === "VERIFIED" && (
+                  <AccountPlanNotice plan={item.accountPlan} compact />
+                )}
               </div>
               <span
                 className={
@@ -606,7 +700,7 @@ export function CustomerCloudAccounts({
               <div className="cloud-account-row-actions">
                 <a
                   className="button button-secondary"
-                  href="/downloads/navigan-aws-account-setup-v1.0.0.zip"
+                  href="/downloads/navigan-aws-account-setup-v1.0.1.zip"
                 >
                   <Download size={16} /> Guided AWS setup
                 </a>
