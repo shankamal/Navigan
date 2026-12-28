@@ -327,7 +327,15 @@ try {
     fullPage: true,
   });
   await page.getByRole("button", { name: "Select infrastructure" }).click();
-  await page.getByLabel("VPC *", { exact: true }).selectOption("vpc-ready");
+  // Native selects contribute option text to their enclosing label in Chromium.
+  // Select the unique VPC control containing the reviewed fixture option.
+  const vpcSelect = page
+    .locator('section[aria-labelledby="aws-baseline-selection"] select')
+    .filter({ has: page.locator('option[value="vpc-ready"]') });
+  await vpcSelect.waitFor();
+  assert.equal(await vpcSelect.count(), 1);
+  await vpcSelect.selectOption("vpc-ready");
+  assert.equal(await vpcSelect.inputValue(), "vpc-ready");
   await page
     .getByRole("button", { name: "Select suggested NAT-routed subnets" })
     .click();
@@ -337,6 +345,7 @@ try {
   await page
     .getByLabel("Add Node security groups *", { exact: true })
     .selectOption("sg-node");
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "test-results/environment-step-3.png",
     fullPage: true,
@@ -389,6 +398,37 @@ try {
       label + " must fit the mobile viewport.",
     );
   }
+  await page.goto(base + "/cloud-accounts?customerId=CUS-demo");
+  await page
+    .getByText("Existing · verification required", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: "test-results/cloud-accounts-mobile.png",
+    fullPage: true,
+  });
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    ),
+    false,
+    "Cloud accounts must fit mobile",
+  );
+  await page.goto(base + "/environments/new");
+  await page.getByLabel(/^Customer/).selectOption("CUS-demo");
+  await page
+    .getByLabel(/Connected AWS account/i)
+    .selectOption({ label: "123456789012 · Connected" });
+  await page.screenshot({
+    path: "test-results/environment-create-mobile.png",
+    fullPage: true,
+  });
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    ),
+    false,
+    "Environment creation must fit mobile",
+  );
   assert.deepEqual(errors, []);
   console.log(
     "Environment list across four providers, AWS draft creation and mobile layout passed.",

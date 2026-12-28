@@ -49,7 +49,7 @@ const containerPlatformCatalogue = [
     options: [
       {
         value: "AWS/EKS",
-        label: "AWS / Elastic Kubernetes Service (EKS)",
+        label: "AWS / EKS",
         supported: true,
       },
       {

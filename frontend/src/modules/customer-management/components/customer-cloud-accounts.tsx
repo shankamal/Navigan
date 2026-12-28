@@ -181,8 +181,7 @@ export function CustomerCloudAccounts({
     <section className="panel form-section customer-cloud-accounts">
       <header className="cloud-accounts-header">
         <div>
-          <h2>Cloud accounts</h2>
-          <p>Connect once, reuse across environments and regions.</p>
+          <h2>AWS accounts</h2>
         </div>
         {canEngineer && (
           <Button

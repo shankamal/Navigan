@@ -709,3 +709,39 @@ main#main-content
     grid-row: auto;
   }
 }
+
+/* Keep provisioning validation beside resource selections on wide workspaces. */
+@media (min-width: 1200px) {
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"] {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(290px, 1fr);
+    gap: 12px 16px;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"]
+    > .baseline-review {
+    grid-column: 2;
+    grid-row: 2 / span 8;
+    align-self: start;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    section[aria-labelledby="aws-baseline-selection"]
+    > .baseline-group {
+    min-width: 0;
+    padding: 12px;
+  }
+  main#main-content
+    .environment-studio
+    .onboard-step-2
+    .baseline-review
+    .baseline-check {
+    padding: 8px 0;
+  }
+}
