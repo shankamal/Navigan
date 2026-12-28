@@ -38,8 +38,10 @@ try{
  await page.screenshot({path:'test-results/environments-desktop.png',fullPage:true});
  await page.getByRole('link',{name:'New environment',exact:true}).click();
  await page.getByLabel(/^Customer/).selectOption('CUS-demo');
- await page.getByRole('option',{name:'123456789012 · Connected'}).waitFor();
- await page.getByLabel(/Connected AWS account/i).selectOption('CAC-'+'a'.repeat(32));
+ // Native select options are attached but not individually visible when closed.
+ const accountSelect=page.getByLabel(/Connected AWS account/i);
+ await accountSelect.selectOption({label:'123456789012 · Connected'});
+ assert.equal(await accountSelect.inputValue(),'CAC-'+'a'.repeat(32));
  assert.equal(await page.getByLabel(/Discovery role ARN/i).count(),0);
  assert.equal(await page.getByLabel(/^External ID/i).count(),0);
  assert.equal(await page.getByRole('link',{name:'Manage cloud accounts'}).count(),1);
