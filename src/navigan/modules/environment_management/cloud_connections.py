@@ -56,7 +56,10 @@ class CloudConnections:
         try:
             arn = row["external_id_secret_arn"]
             expected = re.escape(f"navigan/discovery/{row['customer_id']}/{row['connection_id']}")
-            if not re.fullmatch(r"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:" + expected + r"-[A-Za-z0-9]{6}", arn):
+            # A pending adoption may bind a new immutable secret in the same
+            # exact tenant/connection lineage. The original name remains valid.
+            if not re.fullmatch(r"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:" + expected
+                                + r"(?:/adoption-[a-f0-9]{32})?-[A-Za-z0-9]{6}", arn):
                 raise ValueError("Secret binding mismatch.")
             value = self.aws.client("secretsmanager", config=AWS_CONFIG).get_secret_value(
                 SecretId=arn
@@ -165,6 +168,45 @@ class CloudConnections:
             },
         }
 
+    def _adopt_pending(self, row, body):
+        # The caller holds the customer/account and row locks. Do not overwrite
+        # a secret, replace the connection ID or touch an existing AWS role.
+        customer, account, connection = row["customer_id"], row["account_id"], row["connection_id"]
+        external = body.get("externalId")
+        if not isinstance(external, str) or not external:
+            raise ApiError(422, "CLOUD_CONNECTION_NOT_AUTHORIZED", "Provide the original authorized discovery External ID.")
+        assert_account_available(self.db, account)
+        self._verify({"customerId": customer, "accountId": account,
+                      "roleArn": row["discovery_role_arn"], "externalId": external})
+        self._reserve_verified_account(customer, account)
+
+        # A unique immutable name uses the existing discovery-only CreateSecret
+        # grant. Only publish its reference after successful AWS verification.
+        # If the database transaction fails, the new secret is unreferenced;
+        # the pending row and its original secret remain intact.
+        name = f"navigan/discovery/{customer}/{connection}/adoption-{uuid.uuid4().hex}"
+        try:
+            arn = self.aws.client("secretsmanager", config=AWS_CONFIG).create_secret(
+                Name=name, SecretString=external,
+                Tags=[{"Key": "CustomerId", "Value": customer}, {"Key": "ConnectionId", "Value": connection}],
+            )["ARN"]
+            if not re.fullmatch(r"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:"
+                                + re.escape(name) + r"-[A-Za-z0-9]{6}", arn):
+                raise ValueError("Secret binding mismatch.")
+        except Exception:
+            raise ApiError(503, "CLOUD_CONNECTION_STORAGE_UNAVAILABLE", "Connection could not be registered securely. Contact the administrator.") from None
+
+        updated = self.db.execute(
+            "UPDATE environment_management.cloud_connections SET external_id_secret_arn=%s, "
+            "status='VERIFIED', verified_at=now() WHERE customer_id=%s AND connection_id=%s "
+            "AND status='PENDING' AND external_id_secret_arn=%s RETURNING *",
+            [arn, customer, connection, row["external_id_secret_arn"]],
+        ).fetchone()
+        if not updated:
+            raise ApiError(409, "CONCURRENT_UPDATE", "Concurrent update; reload and retry.")
+        audit(self, updated, "ADOPT_PENDING", {"status": "VERIFIED", "previousStatus": "PENDING"})
+        return public(updated)
+
     def create(self, body):
         customer, account = body["customerId"], body["accountId"]
         self._parent(customer)
@@ -177,11 +219,13 @@ class CloudConnections:
             if row["status"] == "PENDING" and body["mode"] == "GUIDED":
                 assert_account_available(self.db, account)
                 return self._setup(row, self._external_id(row))
+            if row["status"] == "PENDING" and body["mode"] == "ADOPT":
+                return self._adopt_pending(row, body)
             if row["status"] == "VERIFIED":
                 return public(row)
             if row["status"] != "PENDING":
                 raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "Offboarding or offboarded accounts cannot be reconnected automatically.")
-            raise ApiError(409, "CLOUD_CONNECTION_PENDING", "Complete the existing guided registration first.")
+            raise ApiError(409, "CLOUD_CONNECTION_PENDING", "Complete the existing registration or adopt the authorized discovery role.")
         assert_account_available(self.db, account)
         if body["mode"] == "GUIDED" and not os.environ.get("NAVIGAN_DISCOVERY_PRINCIPAL_ARN"):
             raise ApiError(503, "DISCOVERY_PRINCIPAL_UNAVAILABLE", "Discovery setup is not configured.")
