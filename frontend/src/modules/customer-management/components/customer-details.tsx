@@ -1,5 +1,5 @@
 "use client";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ import { useCustomer } from "../hooks/queries";
 import { allowedActions, canEdit, submissionMissing } from "../model/policy";
 import type { Customer, WorkflowAction } from "../model/types";
 import { StatusBadge } from "./customer-badges";
+import { CustomerCloudAccounts } from "./customer-cloud-accounts";
 import { CustomerProviders } from "./customer-providers";
 import { CustomerActionDialog } from "./customer-actions";
 import { AuditLog, Reviews, StatusHistory } from "./customer-records";
@@ -27,6 +28,9 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
   const query = useCustomer(customerId);
   const { identity } = useAuth();
   const [tab, setTab] = useState("overview");
+  useEffect(() => {
+    if (window.location.hash === "#cloud-accounts") setTab("cloud-accounts");
+  }, []);
   const [action, setAction] = useState<WorkflowAction | null>(null);
   if (query.isPending) return <Loading label="Loading customer…" />;
   if (query.isError)
@@ -43,8 +47,17 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
   const editable = canEdit(identity, customer);
   const actions = allowedActions(identity, customer);
   const architect = identity?.roles.includes("PLATFORM_ARCHITECT");
+  const cloudAccountsAllowed =
+    customer.status === "ACTIVE" &&
+    customer.cloudProviders.includes("AWS") &&
+    (identity?.roles.includes("CLOUD_ENGINEER") || architect);
+  const activeTab =
+    tab === "cloud-accounts" && !cloudAccountsAllowed ? "overview" : tab;
   const tabs = [
     { key: "overview", label: "Overview" },
+    ...(cloudAccountsAllowed
+      ? [{ key: "cloud-accounts", label: "Cloud accounts" }]
+      : []),
     { key: "history", label: "Lifecycle history" },
     { key: "reviews", label: "Reviews" },
     ...(architect ? [{ key: "audit", label: "Audit log" }] : []),
@@ -150,8 +163,8 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
             key={item.key}
             id={`tab-${item.key}`}
             aria-controls={`panel-${item.key}`}
-            aria-selected={tab === item.key}
-            tabIndex={tab === item.key ? 0 : -1}
+            aria-selected={activeTab === item.key}
+            tabIndex={activeTab === item.key ? 0 : -1}
             onKeyDown={(event) => handleTabKey(event, index)}
             onClick={() => setTab(item.key)}
           >
@@ -161,11 +174,19 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
       </div>
       <div
         role="tabpanel"
-        id={`panel-${tab}`}
-        aria-labelledby={`tab-${tab}`}
+        id={`panel-${activeTab}`}
+        aria-labelledby={`tab-${activeTab}`}
         tabIndex={0}
       >
-        {tab === "overview" && (
+        {activeTab === "cloud-accounts" && cloudAccountsAllowed && (
+          <CustomerCloudAccounts
+            key={customer.customerId}
+            customerId={customer.customerId}
+            canEngineer={Boolean(identity?.roles.includes("CLOUD_ENGINEER"))}
+            canArchitect={Boolean(architect)}
+          />
+        )}
+        {activeTab === "overview" && (
           <div className="detail-layout">
             <div className="detail-main">
               <section className="panel form-section">
@@ -286,11 +307,13 @@ export function CustomerDetailsView({ customerId }: { customerId: string }) {
             </aside>
           </div>
         )}
-        {tab === "history" && (
+        {activeTab === "history" && (
           <StatusHistory customerId={customer.customerId} />
         )}{" "}
-        {tab === "reviews" && <Reviews customerId={customer.customerId} />}{" "}
-        {tab === "audit" && architect && (
+        {activeTab === "reviews" && (
+          <Reviews customerId={customer.customerId} />
+        )}{" "}
+        {activeTab === "audit" && architect && (
           <AuditLog customerId={customer.customerId} />
         )}
       </div>

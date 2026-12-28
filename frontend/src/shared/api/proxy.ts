@@ -205,6 +205,15 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
     if (path.length === 1) return ["GET", "POST"].includes(method);
     if (path.length === 2 && path[1] === "summary") return method === "GET";
     if (path.length === 2 && path[1] === "metadata") return method === "GET";
+    if (path.length === 2 && path[1] === "cloud-connections")
+      return ["GET", "POST"].includes(method);
+    if (
+      path.length === 4 &&
+      path[1] === "cloud-connections" &&
+      /^CAC-[a-f0-9]{32}$/.test(path[2]) &&
+      ["verify", "offboard"].includes(path[3])
+    )
+      return method === "POST";
     if (path.length === 2 && path[1] === "bootstrap-remediations")
       return ["GET", "POST"].includes(method);
     if (

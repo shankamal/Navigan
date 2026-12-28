@@ -882,7 +882,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AwsDiscoveryRequest"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AwsDiscoveryRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RegisteredAwsDiscoveryRequest"
+                  }
+                ]
               }
             }
           }
@@ -3020,6 +3027,479 @@
           }
         }
       }
+    },
+    "/api/v1/environments/cloud-connections": {
+      "get": {
+        "operationId": "getCloudConnections",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CloudConnection"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "postCloudConnections",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CloudConnection"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "setup": {
+                          "type": "object",
+                          "properties": {
+                            "discoveryExternalId": {
+                              "type": "string"
+                            },
+                            "naviganDiscoveryPrincipalArn": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudConnection"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environments/cloud-connections/{connectionId}/verify": {
+      "post": {
+        "operationId": "postCloudConnectionsConnectionidVerify",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudConnection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyCloudConnection"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "connectionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/environments/cloud-connections/{connectionId}/offboard": {
+      "post": {
+        "operationId": "postCloudConnectionsConnectionidOffboard",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "connection"
+                  ],
+                  "properties": {
+                    "connection": {
+                      "$ref": "#/components/schemas/CloudConnection"
+                    },
+                    "plan": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Connection not available or authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OffboardCloudConnection"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "connectionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -3302,6 +3782,168 @@
           "regions"
         ],
         "title": "AwsDiscoveryRequest",
+        "type": "object"
+      },
+      "RegisteredAwsDiscoveryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "customerId": {
+            "maxLength": 50,
+            "pattern": "^CUS-[A-Za-z0-9-]+$",
+            "title": "Customerid",
+            "type": "string"
+          },
+          "connectionId": {
+            "pattern": "^CAC-[a-f0-9]{32}$",
+            "title": "Connectionid",
+            "type": "string"
+          },
+          "regions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Regions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customerId",
+          "connectionId",
+          "regions"
+        ],
+        "title": "RegisteredAwsDiscoveryRequest",
+        "type": "object"
+      },
+      "CreateCloudConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "customerId": {
+            "maxLength": 50,
+            "pattern": "^CUS-[A-Za-z0-9-]+$",
+            "title": "Customerid",
+            "type": "string"
+          },
+          "accountId": {
+            "pattern": "^[0-9]{12}$",
+            "title": "Accountid",
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 32,
+            "pattern": "^[a-z]{2}-[a-z]+-[1-9][0-9]?$",
+            "title": "Region",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "GUIDED",
+              "ADOPT"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "externalId": {
+            "anyOf": [
+              {
+                "maxLength": 1224,
+                "minLength": 2,
+                "pattern": "^[A-Za-z0-9+=,.@:/_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Externalid",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "customerId",
+          "accountId",
+          "region",
+          "mode"
+        ],
+        "title": "CreateCloudConnection",
+        "type": "object"
+      },
+      "VerifyCloudConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "customerId": {
+            "maxLength": 50,
+            "pattern": "^CUS-[A-Za-z0-9-]+$",
+            "title": "Customerid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customerId"
+        ],
+        "title": "VerifyCloudConnection",
+        "type": "object"
+      },
+      "OffboardCloudConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "customerId": {
+            "maxLength": 50,
+            "pattern": "^CUS-[A-Za-z0-9-]+$",
+            "title": "Customerid",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "PREVIEW",
+              "REQUEST",
+              "APPROVE",
+              "REJECT",
+              "COMPLETE"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "planDigest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Plandigest"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "revocationConfirmed": {
+            "default": false,
+            "title": "Revocationconfirmed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "customerId",
+          "action"
+        ],
+        "title": "OffboardCloudConnection",
         "type": "object"
       },
       "EKSConfiguration": {
@@ -5074,6 +5716,57 @@
                 "minimum": 0
               }
             }
+          }
+        }
+      },
+      "CloudConnection": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "customerId",
+          "cloudProvider",
+          "accountId",
+          "roleArn",
+          "defaultRegion",
+          "status",
+          "verifiedAt"
+        ],
+        "properties": {
+          "connectionId": {
+            "type": "string"
+          },
+          "customerId": {
+            "type": "string"
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "roleArn": {
+            "type": "string"
+          },
+          "defaultRegion": {
+            "type": "string"
+          },
+          "cloudProvider": {
+            "const": "AWS"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "VERIFIED",
+              "OFFBOARD_REQUESTED",
+              "OFFBOARDING",
+              "OFFBOARDED"
+            ]
+          },
+          "verifiedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offboarding": {
+            "type": "object"
           }
         }
       }

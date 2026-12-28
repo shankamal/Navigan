@@ -70,6 +70,7 @@ Resources:
         Variables:
           DB_SECRET_ARN:
             Ref: ApiDatabaseSecretArn
+          NAVIGAN_DISCOVERY_PRINCIPAL_ARN: !GetAtt EnvironmentFunctionRole.Arn
           NAVIGAN_STATUS_ROLE_ARN: !Ref NaviganStatusRoleArn
           NAVIGAN_CLUSTER_ROLE_ARN: !Ref NaviganClusterRoleArn
           BLUEPRINT_ADVISOR_MODEL_ID:
@@ -96,6 +97,13 @@ Resources:
           Effect: Allow
           Resource:
             Fn::Sub: arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/provisioning/*
+        - Action:
+          - secretsmanager:GetSecretValue
+          - secretsmanager:CreateSecret
+          - secretsmanager:TagResource
+          Effect: Allow
+          Resource:
+            Fn::Sub: arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/discovery/*
         - Action:
           - sts:AssumeRole
           Effect: Allow
@@ -447,6 +455,78 @@ Resources:
       ApiId:
         Ref: ApiId
       RouteKey: POST /api/v1/environments/discover/aws
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: EnvironmentIntegration
+      AuthorizationType: JWT
+      AuthorizerId:
+        Ref: AuthorizerId
+      AuthorizationScopes:
+      - Ref: JwtScope
+  ListCloudConnectionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+    - EnvironmentInvokePermission
+    Properties:
+      ApiId:
+        Ref: ApiId
+      RouteKey: GET /api/v1/environments/cloud-connections
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: EnvironmentIntegration
+      AuthorizationType: JWT
+      AuthorizerId:
+        Ref: AuthorizerId
+      AuthorizationScopes:
+      - Ref: JwtScope
+  CreateCloudConnectionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+    - EnvironmentInvokePermission
+    Properties:
+      ApiId:
+        Ref: ApiId
+      RouteKey: POST /api/v1/environments/cloud-connections
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: EnvironmentIntegration
+      AuthorizationType: JWT
+      AuthorizerId:
+        Ref: AuthorizerId
+      AuthorizationScopes:
+      - Ref: JwtScope
+  VerifyCloudConnectionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+    - EnvironmentInvokePermission
+    Properties:
+      ApiId:
+        Ref: ApiId
+      RouteKey: POST /api/v1/environments/cloud-connections/{connectionId}/verify
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: EnvironmentIntegration
+      AuthorizationType: JWT
+      AuthorizerId:
+        Ref: AuthorizerId
+      AuthorizationScopes:
+      - Ref: JwtScope
+  OffboardCloudConnectionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+    - EnvironmentInvokePermission
+    Properties:
+      ApiId:
+        Ref: ApiId
+      RouteKey: POST /api/v1/environments/cloud-connections/{connectionId}/offboard
       Target:
         Fn::Join:
         - /

@@ -1,6 +1,7 @@
 "use client";
 
 import { EnvironmentRing } from "./environment-metrics";
+import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { Button, ErrorNotice, formatDate } from "@/shared/components/ui";
 import { environments } from "../services/environments";
+import { awsRegions, cloudConnections } from "../services/cloud-connections";
 import type {
   AwsDiscovery,
   AwsDiscoveryInput,
@@ -830,9 +832,36 @@ export function AwsDiscoveryPanel({
   const [reuseOpen, setReuseOpen] = useState(false);
   const [reuseError, setReuseError] = useState("");
   const [reuseId, setReuseId] = useState("");
-  const [accountReuseOpen, setAccountReuseOpen] = useState(false);
-  const [accountReuseId, setAccountReuseId] = useState("");
-  const [accountReuseError, setAccountReuseError] = useState("");
+  const [manualConnection, setManualConnection] = useState(false);
+  const [connectionId, setConnectionId] = useState("");
+  const registered = useQuery({
+    queryKey: ["customer-cloud-connections", customerId],
+    queryFn: () => cloudConnections.list(customerId),
+    enabled: Boolean(customerId) && !manualConnection,
+  });
+  const registeredAccounts =
+    registered.data?.filter(
+      (item) => item.status === "VERIFIED" && item.customerId === customerId,
+    ) ?? [];
+  const selectedConnection = registeredAccounts.find(
+    (item) => item.connectionId === connectionId,
+  );
+  const selectConnection = (id: string) => {
+    const account = registeredAccounts.find((item) => item.connectionId === id);
+    setConnectionId(id);
+    setInput({
+      customerId,
+      accountId: account?.accountId ?? "",
+      roleArn: account?.roleArn ?? "",
+      externalId: "",
+      regions: [account?.defaultRegion ?? "ap-south-1"],
+    });
+    revisionRef.current += 1;
+    setConnectionRevision(revisionRef.current);
+    setApplied(false);
+    setResult(undefined);
+    onInvalidate?.(true);
+  };
   const approved = useQuery({
     queryKey: ["onboarding-approved-baselines", customerId],
     queryFn: () =>
@@ -844,7 +873,7 @@ export function AwsDiscoveryPanel({
         pageSize: 50,
         sort: "environmentName,asc",
       }),
-    enabled: (reuseOpen || accountReuseOpen) && Boolean(customerId),
+    enabled: reuseOpen && Boolean(customerId),
   });
   const [resourceStrategy, setResourceStrategy] =
     useState<ResourceStrategy>("EXISTING");
@@ -858,7 +887,11 @@ export function AwsDiscoveryPanel({
   const mutation = useMutation({
     mutationFn: async (_revision: number) => {
       const requested = { ...input, customerId };
-      const value = await environments.discoverAws(requested);
+      const value = await environments.discoverAws(
+        manualConnection
+          ? requested
+          : { customerId, connectionId, regions: requested.regions },
+      );
       if (
         value.account.accountId !== requested.accountId ||
         value.roleArn !== requested.roleArn ||
@@ -906,6 +939,7 @@ export function AwsDiscoveryPanel({
   });
   const currentEvidence =
     !!result &&
+    (manualConnection || !!selectedConnection) &&
     evidenceRevision === connectionRevision &&
     !mutation.isPending &&
     !mutation.error &&
@@ -1143,59 +1177,6 @@ export function AwsDiscoveryPanel({
     region && selection
       ? eligibleEgress(region, selection.vpcId)
       : { nat: false, endpoints: false };
-  const accountReuseMutation = useMutation({
-    mutationFn: async ({ id }: { id: string; revision: number }) =>
-      environments.get(id),
-    onSuccess: (value, request) => {
-      if (request.revision !== revisionRef.current) return;
-      const record = (v: unknown): Record<string, unknown> =>
-        v && typeof v === "object" && !Array.isArray(v)
-          ? (v as Record<string, unknown>)
-          : {};
-      const accountId = record(value.configuration.account).accountId;
-      const region = record(value.configuration.location).region;
-      const role = record(
-        record(value.configuration.extensions).discovery,
-      ).roleArn;
-      if (
-        value.customerId !== customerId ||
-        value.status !== "ACTIVE" ||
-        value.approvedStatus !== "ACTIVE" ||
-        value.approvedVersion !== value.version ||
-        value.cloudProvider !== "AWS" ||
-        value.kubernetesDistribution !== "EKS" ||
-        typeof accountId !== "string" ||
-        !/^[0-9]{12}$/.test(accountId) ||
-        typeof region !== "string" ||
-        ![
-          "ap-south-1",
-          "ap-southeast-1",
-          "eu-west-1",
-          "us-east-1",
-          "us-west-2",
-        ].includes(region) ||
-        typeof role !== "string" ||
-        !role.startsWith(`arn:aws:iam::${accountId}:role/`)
-      ) {
-        setAccountReuseError(
-          "The selected environment has no matching approved AWS connection. Enter the authorized account details manually.",
-        );
-        return;
-      }
-      revisionRef.current += 1;
-      setConnectionRevision(revisionRef.current);
-      setInput({
-        customerId,
-        accountId,
-        regions: [region],
-        roleArn: role,
-        externalId: "",
-      });
-      setApplied(false);
-      onInvalidate?.(true);
-      setAccountReuseError("");
-    },
-  });
   const reuseMutation = useMutation({
     mutationFn: async ({
       id,
@@ -1203,7 +1184,46 @@ export function AwsDiscoveryPanel({
       id: string;
       revision: number;
       selectionRevision: number;
-    }) => environments.get(id),
+    }) => {
+      const current = await environments.get(id);
+      if (
+        current.customerId !== customerId ||
+        current.status !== "ACTIVE" ||
+        current.approvedStatus !== "ACTIVE" ||
+        !current.approvedVersion
+      ) {
+        throw new Error(
+          "Select an active approved environment for this customer.",
+        );
+      }
+      const approvedSnapshot = await environments.version(
+        id,
+        current.approvedVersion,
+      );
+      const rechecked = await environments.get(id);
+      if (
+        rechecked.customerId !== customerId ||
+        rechecked.status !== "ACTIVE" ||
+        rechecked.approvedStatus !== "ACTIVE" ||
+        rechecked.approvedVersion !== current.approvedVersion ||
+        rechecked.version !== current.version ||
+        approvedSnapshot.environmentId !== id ||
+        approvedSnapshot.customerId !== customerId ||
+        approvedSnapshot.version !== current.approvedVersion ||
+        approvedSnapshot.status !== "APPROVED" ||
+        approvedSnapshot.cloudProvider !== "AWS" ||
+        approvedSnapshot.kubernetesDistribution !== "EKS"
+      ) {
+        throw new Error(
+          "The approved baseline changed during selection. Refresh and try again.",
+        );
+      }
+      return {
+        ...rechecked,
+        version: current.approvedVersion,
+        configuration: approvedSnapshot.configuration,
+      };
+    },
     onSuccess: (value, request) => {
       if (request.revision !== revisionRef.current) return;
       if (request.selectionRevision !== selectionRevision.current) return;
@@ -1237,95 +1257,121 @@ export function AwsDiscoveryPanel({
           <div>
             <h2>Cloud connection</h2>
             <p className="muted">
-              Connect your AWS account for read-only cloud discovery access.
+              Choose a customer account and deployment region.
             </p>
           </div>
           <span className="security-chip">
             <LockKeyhole size={15} /> STS temporary access
           </span>
         </div>
-        <div className="onboarding-reuse-options">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setAccountReuseOpen(true)}
-          >
-            Use existing account
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setAccountReuseOpen(false);
-              setAccountReuseId("");
-              setAccountReuseError("");
-            }}
-          >
-            Connect account manually
-          </Button>
-        </div>
-        {accountReuseOpen && (
-          <div className="account-setup-next-step">
-            <label className="field">
-              Existing approved environment
-              <select
-                value={accountReuseId}
-                onChange={(event) => setAccountReuseId(event.target.value)}
-              >
-                <option value="">Select existing environment</option>
-                {approved.data?.items
-                  .filter(
-                    (item) =>
-                      item.customerId === customerId &&
-                      item.status === "ACTIVE" &&
-                      item.approvedStatus === "ACTIVE" &&
-                      item.approvedVersion === item.version,
-                  )
-                  .map((item) => (
-                    <option key={item.environmentId} value={item.environmentId}>
-                      {item.environmentName} · v{item.version}
+        <div className="registered-connection-card">
+          <h3>
+            <ShieldCheck size={18} /> Customer cloud account
+          </h3>
+          <p className="muted">
+            Select an authorized AWS account. Discovery uses a new temporary
+            session without asking for credentials.
+          </p>
+          {!manualConnection && (
+            <>
+              {registered.error && (
+                <ErrorNotice
+                  error={registered.error}
+                  onRetry={() => void registered.refetch()}
+                />
+              )}
+              <label className="field">
+                Connected AWS account *
+                <select
+                  value={connectionId}
+                  disabled={!customerId || registered.isPending}
+                  onChange={(event) => selectConnection(event.target.value)}
+                >
+                  <option value="">
+                    {registered.isFetching
+                      ? "Loading accounts…"
+                      : "Select a connected AWS account"}
+                  </option>
+                  {registeredAccounts.map((account) => (
+                    <option
+                      key={account.connectionId}
+                      value={account.connectionId}
+                    >
+                      {account.accountId} · Connected
                     </option>
                   ))}
-              </select>
-            </label>
-            {approved.error && <ErrorNotice error={approved.error} />}
-            {accountReuseMutation.error && (
-              <ErrorNotice error={accountReuseMutation.error} />
-            )}
-            <Button
-              type="button"
-              disabled={!accountReuseId || accountReuseMutation.isPending}
-              onClick={() =>
-                accountReuseMutation.mutate({
-                  id: accountReuseId,
-                  revision: revisionRef.current,
-                })
-              }
-            >
-              Use connection reference
-            </Button>
-            {accountReuseError && <p role="alert">{accountReuseError}</p>}
-            <p className="muted">
-              Re-enter the authorized External ID to refresh discovery. No
-              secret is copied or displayed.
-            </p>
-          </div>
-        )}
+                </select>
+              </label>
+              {selectedConnection && (
+                <div className="registered-connection-status">
+                  <CheckCircle2 size={16} /> AWS discovery role verified
+                </div>
+              )}
+              {customerId && (
+                <Link
+                  href={`/customers/${customerId}#cloud-accounts`}
+                  className="button button-secondary"
+                >
+                  <CloudCog size={16} /> Manage cloud accounts
+                </Link>
+              )}
+              {customerId &&
+                !registered.isFetching &&
+                !registered.error &&
+                !registeredAccounts.length && (
+                  <p className="muted">
+                    No verified accounts yet. Connect or adopt the account once
+                    in the customer profile.
+                  </p>
+                )}
+              <button
+                type="button"
+                className="onboarding-advanced-link"
+                onClick={() => {
+                  selectConnection("");
+                  setManualConnection(true);
+                }}
+              >
+                Advanced: legacy manual discovery
+              </button>
+            </>
+          )}
+          {manualConnection && (
+            <>
+              <p className="notice">
+                Legacy discovery is retained for existing integrations. For
+                repeat use, register the account at the customer level.
+              </p>
+              <button
+                type="button"
+                className="onboarding-advanced-link"
+                onClick={() => {
+                  selectConnection("");
+                  setManualConnection(false);
+                }}
+              >
+                Use connected customer account
+              </button>
+            </>
+          )}
+        </div>
         <div className="environment-identity-grid discovery-connection-grid">
-          <label className="field">
-            AWS account ID *
-            <input
-              required
-              title="12-digit customer AWS account identifier"
-              inputMode="numeric"
-              pattern="[0-9]{12}"
-              maxLength={12}
-              value={input.accountId}
-              onChange={(event) => set("accountId", event.target.value)}
-              placeholder="123456789012"
-            />
-            <small>12-digit customer AWS account identifier</small>
-          </label>
+          {manualConnection && (
+            <label className="field">
+              AWS account ID *
+              <input
+                required
+                title="12-digit customer AWS account identifier"
+                inputMode="numeric"
+                pattern="[0-9]{12}"
+                maxLength={12}
+                value={input.accountId}
+                onChange={(event) => set("accountId", event.target.value)}
+                placeholder="123456789012"
+              />
+              <small>12-digit customer AWS account identifier</small>
+            </label>
+          )}
           <label className="field">
             Primary region *
             <select
@@ -1333,48 +1379,45 @@ export function AwsDiscoveryPanel({
               value={input.regions[0]}
               onChange={(event) => set("regions", [event.target.value])}
             >
-              {[
-                "ap-south-1",
-                "ap-southeast-1",
-                "eu-west-1",
-                "us-east-1",
-                "us-west-2",
-              ].map((value) => (
-                <option key={value}>{value}</option>
-              ))}
+              {Array.from(new Set([...awsRegions, input.regions[0]])).map(
+                (value) => (
+                  <option key={value}>{value}</option>
+                ),
+              )}
             </select>
             <small>One AWS region per environment profile</small>
           </label>
-          <label className="field discovery-wide-field">
-            Discovery role ARN *
-            <input
-              required
-              maxLength={2048}
-              title="Read-only role trusted by the Navigan discovery Lambda"
-              value={input.roleArn}
-              onChange={(event) => set("roleArn", event.target.value)}
-              placeholder="arn:aws:iam::123456789012:role/NaviganDiscoveryRole"
-            />
-            <small>
-              Read-only role trusted by the Navigan discovery Lambda
-            </small>
-          </label>
-          <label className="field discovery-wide-field">
-            External ID *
-            <input
-              required
-              type="password"
-              maxLength={1224}
-              value={input.externalId}
-              onChange={(event) => set("externalId", event.target.value)}
-              autoComplete="new-password"
-              placeholder="Enter external ID"
-            />
-            <small>
-              Used by AWS STS and securely registered for later cluster
-              requests.
-            </small>
-          </label>
+          {manualConnection && (
+            <>
+              <label className="field discovery-wide-field">
+                Discovery role ARN *
+                <input
+                  required
+                  maxLength={2048}
+                  title="Read-only role trusted by the Navigan discovery Lambda"
+                  value={input.roleArn}
+                  onChange={(event) => set("roleArn", event.target.value)}
+                  placeholder="arn:aws:iam::123456789012:role/NaviganDiscoveryRole"
+                />
+                <small>
+                  Read-only role trusted by the Navigan discovery Lambda
+                </small>
+              </label>
+              <label className="field discovery-wide-field">
+                External ID *
+                <input
+                  required
+                  type="password"
+                  maxLength={1224}
+                  value={input.externalId}
+                  onChange={(event) => set("externalId", event.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Enter external ID"
+                />
+                <small>Used only for this authorized discovery session.</small>
+              </label>
+            </>
+          )}
         </div>
         <div className="account-setup-panel resource-strategy-panel">
           <div className="account-setup-heading">
@@ -1494,7 +1537,7 @@ export function AwsDiscoveryPanel({
               !customerId ||
               !/^[0-9]{12}$/.test(input.accountId) ||
               !input.roleArn ||
-              !input.externalId ||
+              (manualConnection ? !input.externalId : !selectedConnection) ||
               (resourceStrategy === "DEDICATED" &&
                 namedResourceTypes.length !== managedResourceDefinitions.length)
             }
@@ -1756,14 +1799,14 @@ export function AwsDiscoveryPanel({
                                 item.customerId === customerId &&
                                 item.status === "ACTIVE" &&
                                 item.approvedStatus === "ACTIVE" &&
-                                item.approvedVersion === item.version,
+                                Boolean(item.approvedVersion),
                             )
                             .map((item) => (
                               <option
                                 key={item.environmentId}
                                 value={item.environmentId}
                               >
-                                {item.environmentName} · v{item.version}
+                                {item.environmentName} · v{item.approvedVersion}
                               </option>
                             ))}
                         </select>

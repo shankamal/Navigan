@@ -62,6 +62,13 @@ GRANT UPDATE(published_at,attempts,last_error) ON platform.event_outbox TO navig
 GRANT USAGE ON SCHEMA environment_management TO navigan_prod_api;
 GRANT SELECT ON environment_management.environment_types TO navigan_prod_api;
 GRANT SELECT,INSERT,UPDATE ON environment_management.environments TO navigan_prod_api;
+DO $$ BEGIN
+ IF to_regclass('environment_management.cloud_connections') IS NOT NULL THEN
+  GRANT SELECT,INSERT,UPDATE ON environment_management.cloud_connections TO navigan_prod_api;
+  GRANT SELECT,INSERT ON environment_management.cloud_connection_history TO navigan_prod_api;
+  GRANT SELECT ON environment_management.cloud_offboarding_activity TO navigan_prod_api;
+ END IF;
+END $$;
 GRANT SELECT,INSERT ON environment_management.environment_versions, environment_management.environment_status_history, environment_management.environment_reviews, environment_management.environment_audit_log TO navigan_prod_api;
 GRANT SELECT,INSERT,UPDATE ON environment_management.bootstrap_remediation_requests TO navigan_prod_api;
 GRANT SELECT,INSERT ON environment_management.bootstrap_remediation_history TO navigan_prod_api;

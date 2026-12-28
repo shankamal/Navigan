@@ -1,0 +1,160 @@
+.customer-cloud-accounts {
+  display: grid;
+  gap: 1.25rem;
+}
+.cloud-accounts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.cloud-accounts-header h2,
+.cloud-accounts-header h3 {
+  margin: 0;
+}
+.cloud-accounts-header p {
+  margin: 0.35rem 0 0;
+  color: var(--muted, #64748b);
+}
+.cloud-accounts-trust {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  background: #f5f8f5;
+  border: 1px solid #dbe7dc;
+  padding: 0.9rem 1rem;
+  border-radius: 8px;
+  color: #315b36;
+  font-size: 0.87rem;
+}
+.cloud-accounts-empty {
+  text-align: center;
+  padding: 3rem 1rem;
+  border: 1px dashed #d3dce1;
+  border-radius: 10px;
+  color: #526271;
+}
+.cloud-accounts-empty svg {
+  margin: 0 auto 0.75rem;
+  color: #3b7145;
+}
+.cloud-accounts-empty h3 {
+  margin: 0.25rem 0;
+  color: #1d2833;
+}
+.cloud-accounts-list {
+  display: grid;
+  gap: 0.65rem;
+}
+.cloud-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  border: 1px solid #dce3e8;
+  border-radius: 9px;
+  padding: 1rem;
+}
+.cloud-account-row strong,
+.cloud-account-row small,
+.cloud-mode-options small {
+  display: block;
+}
+.cloud-account-row small,
+.cloud-mode-options small {
+  color: #65717e;
+  margin-top: 0.3rem;
+}
+.cloud-account-status {
+  border: 1px solid #eee0bb;
+  color: #735914;
+  background: #fff9ee;
+  border-radius: 20px;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.8rem;
+}
+.cloud-account-status.verified {
+  background: #eef7ee;
+  border-color: #cfe4ce;
+  color: #2e6338;
+}
+.cloud-account-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+.cloud-account-setup {
+  display: grid;
+  gap: 1rem;
+  background: #fff;
+  border: 1px solid #cddbd0;
+  border-radius: 10px;
+  padding: 1.25rem;
+}
+.cloud-mode-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.8rem;
+}
+.cloud-mode-options button {
+  text-align: left;
+  padding: 1rem;
+  border: 1px solid #d5dde4;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d2833;
+  cursor: pointer;
+}
+.cloud-mode-options button[aria-pressed="true"] {
+  border-color: #38723f;
+  box-shadow: 0 0 0 1px #38723f;
+  background: #f8fbf8;
+}
+.cloud-setup-steps {
+  padding-left: 1.25rem;
+  line-height: 1.7;
+}
+.cloud-account-setup code {
+  overflow-wrap: anywhere;
+}
+
+.cloud-offboard-panel {
+  display: grid;
+  gap: 1rem;
+}
+.cloud-offboard-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.cloud-offboard-totals strong {
+  padding: 0.65rem 1rem;
+  background: var(--surface-muted, #f4f6f7);
+  border: 1px solid var(--border, #dbe2e6);
+  border-radius: 0.5rem;
+}
+.cloud-offboard-inventory {
+  display: grid;
+  gap: 0.4rem;
+  max-height: 18rem;
+  overflow: auto;
+}
+.cloud-offboard-inventory > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem;
+  border-bottom: 1px solid var(--border, #dbe2e6);
+}
+.cloud-offboard-panel textarea {
+  width: 100%;
+  min-height: 4rem;
+}
+.cloud-offboard-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}

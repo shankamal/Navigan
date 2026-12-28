@@ -174,3 +174,17 @@ describe("Same-origin API proxy", () => {
     expect((await forwardRequest(post, ["customers"])).status).toBe(413);
   });
 });
+
+it("allows only the scoped cloud-connection collection and verify routes", () => {
+  const collection = ["environments", "cloud-connections"];
+  expect(isAllowedRoute("GET", collection)).toBe(true);
+  expect(isAllowedRoute("POST", collection)).toBe(true);
+  expect(isAllowedRoute("DELETE", collection)).toBe(false);
+  const verify = [...collection, "CAC-" + "a".repeat(32), "verify"];
+  expect(isAllowedRoute("POST", verify)).toBe(true);
+  expect(isAllowedRoute("GET", verify)).toBe(false);
+  const offboard = [...collection, "CAC-" + "a".repeat(32), "offboard"];
+  expect(isAllowedRoute("POST", offboard)).toBe(true);
+  expect(isAllowedRoute("GET", offboard)).toBe(false);
+  expect(isAllowedRoute("POST", [...collection, "bad", "verify"])).toBe(false);
+});
