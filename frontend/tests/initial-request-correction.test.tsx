@@ -30,6 +30,8 @@ it("saves the same failed request with an eligible type, version and reason", as
     environmentId: "ENV-example",
     environmentApprovedVersion: 3,
   } as Cluster;
+  const saved = { ...cluster, version: 10, status: "DRAFT" } as Cluster;
+  vi.mocked(clusters.correctInitialRequest).mockResolvedValueOnce(saved);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <InitialRequestCorrection
@@ -49,7 +51,7 @@ it("saves the same failed request with an eligible type, version and reason", as
   });
   expect(clusters.correctInitialRequest).not.toHaveBeenCalled();
   fireEvent.click(save);
-  await waitFor(() => expect(corrected).toHaveBeenCalledOnce());
+  await waitFor(() => expect(corrected).toHaveBeenCalledExactlyOnceWith(saved));
   expect(clusters.correctInitialRequest).toHaveBeenCalledWith(
     "CLU-example",
     9,

@@ -3960,10 +3960,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
   };
   const authorizeGitHubOrganization = async () => {
     if (
-      reviewNeedsGitHub &&
       actionComments.trim() &&
       !window.confirm(
-        "Connecting to GitHub will discard your unsaved rejection reason. Continue?",
+        "Connecting to GitHub will discard your unsaved review comments. Continue?",
       )
     )
       return;
@@ -4155,6 +4154,43 @@ export function ClusterRequestPage({ id }: { id: string }) {
         </Link>
       </div>
       {Boolean(error) && <ErrorNotice error={error} />}
+      {error instanceof ApiError &&
+        typeof error.details?.githubStage === "string" &&
+        [
+          "INSTALLATION_LOOKUP",
+          "REGISTERED_REPOSITORY_TOKEN",
+          "REGISTERED_REPOSITORY_READ",
+          "PROVISIONING_TOKEN",
+          "REPOSITORY_CREATE",
+          "EXISTING_REPOSITORY_READ",
+        ].includes(error.details.githubStage) && (
+          <p className="notice" role="status">
+            GitHub check:{" "}
+            {error.details.githubStage.toLowerCase().replaceAll("_", " ")}
+            {typeof error.details.githubStatus === "number"
+              ? ` · HTTP ${error.details.githubStatus}`
+              : ""}
+            . {row.status === "UNDER_REVIEW" && "Approval has not completed."}
+          </p>
+        )}
+      {row.status === "DRAFT" && Boolean(workflow.initialCorrection) && (
+        <div className="notice notice-success" role="status">
+          Corrected draft saved. Review the updated configuration and submit for
+          independent architecture review.
+          {activeTab !== "overview" && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                const parameters = new URLSearchParams(searchParams.toString());
+                parameters.set("tab", "overview");
+                router.replace(`?${parameters.toString()}`, { scroll: false });
+              }}
+            >
+              Go to review
+            </Button>
+          )}
+        </div>
+      )}
       <nav className="cluster-workspace-tabs" aria-label="Cluster workspace">
         {[
           ["overview", "Overview"],
@@ -6448,6 +6484,32 @@ export function ClusterRequestPage({ id }: { id: string }) {
                       : `Sign in to GitHub as an owner of ${organization}. Install the app if prompted. Navigan checks membership and creates or verifies the private repository. Planning waits for approval.`
                   : "Comments are saved in the request audit history."}
               </p>
+              {["DRAFT", "REJECTED", "SUBMITTED", "UNDER_REVIEW"].includes(
+                row.status,
+              ) &&
+                organization && (
+                  <div className="notice">
+                    <strong>GitHub repository readiness</strong>
+                    <p>
+                      {organization}
+                      {typeof systemRepository.name === "string" &&
+                      systemRepository.name
+                        ? `/${systemRepository.name}`
+                        : ""}
+                    </p>
+                    <p>
+                      {systemRepository.connectionStatus === "ACTIVE" &&
+                      systemRepository.ownerVerified === true
+                        ? "Organization owner authorization is recorded. Live repository access still needs verification before planning."
+                        : "Organization owner authorization is required before planning. The platform architect can connect during review."}
+                    </p>
+                    <p>
+                      Confirm repository access (or permission to create it) and
+                      approved GitHub App permissions with the organization
+                      owner before submitting or approving this request.
+                    </p>
+                  </div>
+                )}
               {needsAccessPlan && certificationPassed && (
                 <p role="alert">
                   Automatic installer access{" "}
@@ -6463,7 +6525,20 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   key={row.version}
                   cluster={row}
                   failedType={failedType}
-                  onCorrected={async () => {
+                  onCorrected={async (corrected) => {
+                    setError(undefined);
+                    setActionComments("");
+                    setReviewedPlan("");
+                    const parameters = new URLSearchParams(
+                      searchParams.toString(),
+                    );
+                    parameters.set("tab", "overview");
+                    router.replace(`?${parameters.toString()}`, {
+                      scroll: false,
+                    });
+                    // Use the saved version immediately; do not leave the failed
+                    // Operations panel visible while a refetch is in flight.
+                    queryClient.setQueryData(["cluster", id], corrected);
                     await queryClient.invalidateQueries({
                       queryKey: ["cluster", id],
                     });
@@ -6544,6 +6619,26 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     {row.status === "APPROVED" ? " and start planning" : ""}
                   </button>
                 )}
+                {canApproveCluster &&
+                  row.status === "UNDER_REVIEW" &&
+                  !githubAuthorizationRequired &&
+                  organization &&
+                  error instanceof ApiError &&
+                  [
+                    "GITHUB_INSTALLATION_NOT_VERIFIED",
+                    "GITHUB_ORGANIZATION_MISMATCH",
+                    "GITHUB_APP_PERMISSIONS_INSUFFICIENT",
+                    "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
+                    "GITHUB_REPOSITORY_PROVISIONING_FAILED",
+                  ].includes(error.code) && (
+                    <Button
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void authorizeGitHubOrganization()}
+                    >
+                      Reconnect {organization}
+                    </Button>
+                  )}
                 {reviewNeedsGitHub && actions.includes("reject") && (
                   <details>
                     <summary>Return for changes</summary>

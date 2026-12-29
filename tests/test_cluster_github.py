@@ -289,3 +289,86 @@ def test_mismatched_registered_organization_cannot_retire_other_sessions():
     with pytest.raises(ApiError, match="registered"):
         Repository(db, MagicMock()).begin_github_authorization(cluster, "a" * 64)
     db.execute.assert_called_once()
+
+
+@pytest.mark.parametrize("stage,status,code", [
+    ("REGISTERED_REPOSITORY_TOKEN", 401, "GITHUB_APP_AUTHENTICATION_FAILED"),
+    ("REGISTERED_REPOSITORY_TOKEN", 422, "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED"),
+    ("REGISTERED_REPOSITORY_READ", 403, "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED"),
+    ("REGISTERED_REPOSITORY_READ", 404, "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED"),
+    ("REGISTERED_REPOSITORY_READ", 429, "GITHUB_REPOSITORY_CHECK_UNAVAILABLE"),
+    ("REGISTERED_REPOSITORY_READ", 503, "GITHUB_REPOSITORY_CHECK_UNAVAILABLE"),
+])
+def test_registered_github_errors_show_safe_stage_without_recreation(stage, status, code):
+    app = GitHubApp(MagicMock())
+    failure = ApiError(status, "GITHUB_API_REQUEST_FAILED", "raw secret-bearing provider response")
+    failure.github_details = "private-provider-content"
+    app.repository_token = MagicMock(return_value={"token": "test-token"})
+    app._request = MagicMock(return_value={"private": True, "id": 91})
+    failing = app.repository_token if stage.endswith("TOKEN") else app._request
+    failing.side_effect = failure
+    with pytest.raises(ApiError) as exc:
+        app.ensure_private_repository(12, "sample-org", "original", registered=True)
+    error = exc.value
+    assert error.code == code
+    assert error.status == (502 if status >= 429 else 409)
+    assert error.details == {"githubStage": stage, "githubStatus": status}
+    serialized = json.dumps(error.payload("reference"))
+    assert "raw secret" not in serialized and "private-provider-content" not in serialized
+    assert "test-token" not in serialized
+    assert "replacement" in error.message.lower()
+    if stage.endswith("TOKEN"):
+        app._request.assert_not_called()
+    else:
+        app._request.assert_called_once_with("GET", "/repos/sample-org/original", "test-token")
+
+
+@pytest.mark.parametrize("status,stage", [(403, "REPOSITORY_CREATE"), (422, "EXISTING_REPOSITORY_READ")])
+def test_new_repository_failure_identifies_create_or_read_without_extra_requests(status, stage):
+    app = GitHubApp(MagicMock())
+    app.installation_token = MagicMock(return_value="test-token")
+    app._request = MagicMock(side_effect=[
+        ApiError(status, "GITHUB_API_REQUEST_FAILED", "upstream detail"),
+        ApiError(404, "GITHUB_API_REQUEST_FAILED", "private detail"),
+    ])
+    with pytest.raises(ApiError) as exc:
+        app.ensure_private_repository(12, "sample-org", "original")
+    assert exc.value.code == "GITHUB_REPOSITORY_PROVISIONING_FAILED"
+    assert exc.value.details["githubStage"] == stage
+    assert app._request.call_count == (2 if status == 422 else 1)
+    assert app._request.call_args_list[0].args[0] == "POST"
+
+
+def test_upstream_installation_unauthorized_does_not_expire_navigan_session():
+    app = GitHubApp(MagicMock())
+    app._jwt = MagicMock(return_value="test-only")
+    app._request = MagicMock(side_effect=ApiError(401, "GITHUB_API_REQUEST_FAILED", "private detail"))
+    with pytest.raises(ApiError) as exc:
+        app.installation(12)
+    assert exc.value.status == 409
+    assert exc.value.code == "GITHUB_APP_AUTHENTICATION_FAILED"
+    assert exc.value.details == {"githubStage": "INSTALLATION_LOOKUP", "githubStatus": 401}
+
+
+def test_registered_repository_failure_does_not_save_approval_or_start_plan(flow, monkeypatch):
+    service, app, value = flow
+    monkeypatch.setattr("navigan.modules.cluster_management.service.GitHubApp", lambda: app)
+    value["workflow"] = {"submitted": {"by": "engineer"}}
+    service.repo.active_github_connection.return_value = {
+        "connection_id": "GHC-test", "installation_id": 12, "permissions": {
+            "_naviganOwner": {"organizationId": 9},
+        },
+    }
+    service.repo.system_repository.return_value["repository_id"] = 123
+    app.ensure_private_repository.side_effect = ApiError(
+        409, "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED", "Restore original repository access.",
+        {"githubStage": "REGISTERED_REPOSITORY_TOKEN", "githubStatus": 404},
+    )
+    with pytest.raises(ApiError) as exc:
+        service.change("CLU-test", "approve", {"version": value["version"], "comments": "Reviewed"})
+    assert exc.value.code == "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED"
+    app.ensure_private_repository.assert_called_once_with(12, "keystone", "demo-system", registered=True)
+    service.repo.save.assert_not_called()
+    service.repo.record.assert_not_called()
+    service.repo.mark_system_repository_active.assert_not_called()
+    service.provisioner.start.assert_not_called()

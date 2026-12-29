@@ -98,13 +98,17 @@ class GitHubApp:
                 "GET", f"/app/installations/{installation_id}", self._jwt()
             )
         except ApiError as error:
+            if error.status == 401 and error.code == "GITHUB_API_REQUEST_FAILED":
+                raise self._repository_diagnostic(error, "INSTALLATION_LOOKUP") from None
             if error.status in {401, 403, 404}:
                 raise ApiError(
                     422,
                     "GITHUB_INSTALLATION_NOT_VERIFIED",
-                    "The selected GitHub App installation could not be verified.",
+                    "The selected GitHub App installation could not be verified. "
+                    "Ask the organization owner to confirm it is installed and active, then reconnect if needed.",
+                    {"githubStage": "INSTALLATION_LOOKUP", "githubStatus": error.status},
                 ) from None
-            raise
+            raise self._repository_diagnostic(error, "INSTALLATION_LOOKUP") from None
 
     def installation_token_details(
         self, installation_id, *, permissions=None, repositories=None
@@ -140,11 +144,76 @@ class GitHubApp:
             repositories=[repository_name],
         )
 
+    @staticmethod
+    def _repository_diagnostic(error, stage):
+        # Only translate provider failures. Keep local validation and governance
+        # errors intact; never return the provider body, request path or token.
+        if error.code not in {
+            "GITHUB_API_REQUEST_FAILED", "GITHUB_API_UNAVAILABLE",
+            "GITHUB_INSTALLATION_TOKEN_UNAVAILABLE",
+        }:
+            return error
+        status = error.status
+        details = {"githubStage": stage}
+        if error.code == "GITHUB_API_REQUEST_FAILED":
+            details["githubStatus"] = status
+        if status == 429 or status >= 500 or error.code == "GITHUB_API_UNAVAILABLE":
+            return ApiError(
+                502, "GITHUB_REPOSITORY_CHECK_UNAVAILABLE",
+                "GitHub could not complete the repository check. "
+                "Wait and retry after checking GitHub service availability or rate limits. "
+                "Do not create a replacement repository.", details,
+            )
+        if status == 401:
+            return ApiError(
+                409, "GITHUB_APP_AUTHENTICATION_FAILED",
+                "GitHub did not accept the application or installation credentials. "
+                "Ask the Navigan platform administrator to verify the configured GitHub App authentication "
+                "before retrying. Do not change AWS permissions or create a replacement repository.",
+                details,
+            )
+        if stage in {"REGISTERED_REPOSITORY_TOKEN", "REGISTERED_REPOSITORY_READ"}:
+            message = (
+                "GitHub rejected the registered repository access check. "
+                "Ask the organization owner to verify that the original private repository still exists "
+                "and is included in the Navigan GitHub App installation with the approved permissions. "
+                "Restore access to that repository before retrying; do not create a replacement."
+            )
+            code = "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED"
+        elif stage == "INSTALLATION_LOOKUP":
+            message = (
+                "GitHub rejected the installation check. Ask the organization owner to verify "
+                "the Navigan GitHub App is installed, active and authorized for this organization. "
+                "Reconnect the organization if needed before retrying."
+            )
+            code = "GITHUB_INSTALLATION_NOT_VERIFIED"
+        else:
+            message = (
+                "GitHub rejected the private repository provisioning check. "
+                "Ask the organization owner to verify the Navigan GitHub App installation, "
+                "repository administration and contents permissions, and organization repository-creation policy. "
+                "If the repository already exists, grant the app access to that exact repository before retrying."
+            )
+            code = "GITHUB_REPOSITORY_PROVISIONING_FAILED"
+        # An upstream 401/403 is not a Navigan sign-in or RBAC failure.
+        return ApiError(409, code, message, details)
+
+    def _repository_call(self, stage, operation, *args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except ApiError as error:
+            raise self._repository_diagnostic(error, stage) from None
+
     def ensure_private_repository(self, installation_id, organization, name, *, registered=False):
         if registered:
             # A rename or transfer must never cause a second repository to be created.
-            token = self.repository_token(installation_id, name)["token"]
-            repository = self._request("GET", f"/repos/{organization}/{name}", token)
+            token = self._repository_call(
+                "REGISTERED_REPOSITORY_TOKEN", self.repository_token, installation_id, name
+            )["token"]
+            repository = self._repository_call(
+                "REGISTERED_REPOSITORY_READ", self._request,
+                "GET", f"/repos/{organization}/{name}", token,
+            )
         else:
             repository = self._create_or_find_repository(installation_id, organization, name)
         if repository.get("private") is not True or repository.get("visibility", "private") != "private":
@@ -161,7 +230,9 @@ class GitHubApp:
         return repository
 
     def _create_or_find_repository(self, installation_id, organization, name):
-        token = self.installation_token(installation_id)
+        token = self._repository_call(
+            "PROVISIONING_TOKEN", self.installation_token, installation_id
+        )
         try:
             return self._request(
                 "POST",
@@ -179,8 +250,11 @@ class GitHubApp:
             )
         except ApiError as error:
             if error.status != 422:
-                raise
-            return self._request("GET", f"/repos/{organization}/{name}", token)
+                raise self._repository_diagnostic(error, "REPOSITORY_CREATE") from None
+            return self._repository_call(
+                "EXISTING_REPOSITORY_READ", self._request,
+                "GET", f"/repos/{organization}/{name}", token,
+            )
 
     def read_repository_file(self, installation_id, organization, repository_name, path, *, branch="main"):
         """Read an existing file with a token restricted to the selected system repo."""
