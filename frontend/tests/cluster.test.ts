@@ -42,6 +42,27 @@ describe("Cluster API contract", () => {
     ).toEqual(["approve", "reject"]);
   });
 
+  it.each([
+    [true, true, ["plan", "delete"]],
+    [true, false, ["plan"]],
+    [false, true, ["delete"]],
+    [false, false, []],
+  ] as const)(
+    "keeps failed-cluster review and deletion permissions independent (%s, %s)",
+    (canReview, canDelete, expected) => {
+      expect(
+        clusterLifecycleActions({
+          status: "FAILED",
+          canSubmit: false,
+          canReview,
+          canDelete,
+          canOperate: false,
+          certificationPassed: false,
+        }),
+      ).toEqual(expected);
+    },
+  );
+
   it("keeps Terraform history visible during platform bootstrap", () => {
     expect(
       shouldShowClusterExecutionPanel({

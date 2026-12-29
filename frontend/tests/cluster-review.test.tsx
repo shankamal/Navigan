@@ -148,6 +148,81 @@ describe("Architect next action", () => {
   );
 });
 
+describe("Failed stop cleanup", () => {
+  const failedStop = {
+    version: 7,
+    workflow: {
+      lastExecution: { mode: "stop", status: "FAILED" },
+    },
+  };
+
+  it("offers the existing delete action with reason and explicit confirmation", async () => {
+    const action = vi
+      .spyOn(clusters, "action")
+      .mockImplementation(() => new Promise(() => {}));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const { view } = panel("FAILED", "ACTIVE", architect, true, failedStop);
+      expect(
+        view.getByRole("button", { name: "Generate certified plan" }),
+      ).toBeEnabled();
+      const remove = view.getByRole("button", { name: "Delete cluster" });
+      expect(remove).toBeDisabled();
+      fireEvent.change(view.getByLabelText(/Action comments/), {
+        target: { value: "  " },
+      });
+      expect(remove).toBeDisabled();
+      fireEvent.change(view.getByLabelText(/Action comments/), {
+        target: { value: "Keystone cleanup" },
+      });
+      expect(remove).toBeEnabled();
+      fireEvent.click(remove);
+      expect(confirm).toHaveBeenCalledWith(
+        "Permanently destroy this cluster through its recorded Terraform state? This cannot be undone.",
+      );
+      expect(action).not.toHaveBeenCalled();
+      confirm.mockReturnValue(true);
+      fireEvent.click(remove);
+      await waitFor(() =>
+        expect(action).toHaveBeenCalledExactlyOnceWith(
+          "CLU-test",
+          "delete",
+          7,
+          "Keystone cleanup",
+          undefined,
+        ),
+      );
+    } finally {
+      action.mockRestore();
+      confirm.mockRestore();
+    }
+  });
+
+  it.each([
+    engineer,
+    administrator,
+    { ...architect, privileges: ["cluster.view", "cluster.review"] },
+  ])(
+    "does not expose deletion without architect role and decommission access ($displayName)",
+    (identity) => {
+      const { view } = panel("FAILED", "ACTIVE", identity, true, failedStop);
+      expect(view.queryByRole("button", { name: "Delete cluster" })).toBeNull();
+    },
+  );
+
+  it("exposes deletion alone to an architect with decommission but not review access", () => {
+    const identity = {
+      ...architect,
+      privileges: ["cluster.view", "cluster.decommission"],
+    };
+    const { view } = panel("FAILED", "ACTIVE", identity, true, failedStop);
+    expect(view.getByRole("button", { name: "Delete cluster" })).toBeDisabled();
+    expect(
+      view.queryByRole("button", { name: "Generate certified plan" }),
+    ).toBeNull();
+  });
+});
+
 const failedSystem = {
   environmentId: "ENV-test",
   terraformModuleVersion: "1.1.0",
