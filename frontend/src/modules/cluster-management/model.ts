@@ -80,14 +80,16 @@ export function clusterLifecycleActions({
   if (canReview && status === "SUBMITTED") return ["review"];
   if (canReview && canApprove && status === "UNDER_REVIEW")
     return githubPending ? ["reject"] : ["approve", "reject"];
-  if (canReview && status === "FAILED") return ["plan"];
+  if (status === "FAILED") {
+    if (canReview) return canDelete ? ["plan", "delete"] : ["plan"];
+    return canDelete ? ["delete"] : [];
+  }
   if (canReview && status === "PLAN_READY")
     return certificationPassed ? ["apply"] : ["plan"];
   if (canOperate && status === "ACTIVE")
     return canDelete ? ["stop", "delete"] : ["stop"];
   if (canOperate && status === "STOPPED")
     return canDelete ? ["start", "delete"] : ["start"];
-  if (canDelete && status === "FAILED") return ["delete"];
   return [];
 }
 

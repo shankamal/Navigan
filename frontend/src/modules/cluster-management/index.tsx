@@ -3897,7 +3897,12 @@ export function ClusterRequestPage({ id }: { id: string }) {
           canApprove: canApproveCluster,
           githubPending: githubAuthorizationRequired,
           canOperate,
-          canDelete,
+          // The failed-cluster delete API requires an architect as well as
+          // decommission permission; do not expose the new action to other roles.
+          canDelete:
+            canDelete &&
+            (row.status !== "FAILED" ||
+              identity?.roles.includes("PLATFORM_ARCHITECT") === true),
           certificationPassed: certificationPassed && !needsAccessPlan,
         });
   const actionPanelTab =
