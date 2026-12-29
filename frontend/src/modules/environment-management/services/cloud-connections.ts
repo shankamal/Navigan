@@ -38,6 +38,7 @@ export type CapacityEligibility = {
 };
 const connectionSchema = z.object({
   accountPlan: accountPlanSchema.optional(),
+  reonboarding: z.boolean().optional(),
   connectionId: z.string(),
   customerId: z.string(),
   cloudProvider: z.literal("AWS"),

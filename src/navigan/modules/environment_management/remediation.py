@@ -18,7 +18,7 @@ class BootstrapRemediationService:
     def create(self, body):
         self.principal.require("CLOUD_ENGINEER")
         self.repo.validate_parent(body["customerId"], "AWS", active=True)
-        assert_account_available(self.db, body["accountId"])
+        assert_account_available(self.db, body["accountId"], body["customerId"])
         now = datetime.now(timezone.utc)
         existing = self.db.execute(
             "SELECT request_id FROM environment_management.bootstrap_remediation_requests "

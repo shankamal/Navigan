@@ -26,6 +26,7 @@ def public(row):
         "verifiedAt": row["verified_at"],
         **({"accountPlan": row["account_plan"]} if row.get("account_plan") else {}),
         **({"offboarding": row["offboarding"]} if row.get("offboarding") else {}),
+        **({"reonboarding": True} if row.get("reconnect_after") else {}),
     }
 
 
@@ -222,7 +223,7 @@ class CloudConnections:
         account_lock(self.db, account)
         conflict = self.db.execute(
             "SELECT 1 FROM environment_management.cloud_connections "
-            "WHERE account_id=%s AND customer_id<>%s AND status<>'PENDING' "
+            "WHERE account_id=%s AND customer_id<>%s AND status NOT IN ('PENDING','OFFBOARDED') "
             "UNION ALL SELECT 1 FROM environment_management.environments e "
             "JOIN environment_management.environment_versions v "
             "ON v.environment_id=e.environment_id AND v.version=e.approved_version "
@@ -241,7 +242,7 @@ class CloudConnections:
             "SELECT c.*, (SELECT h.evidence->'accountPlan' FROM environment_management.cloud_connection_history h "
             "WHERE h.connection_id=c.connection_id AND h.evidence ? 'accountPlan' "
             "ORDER BY h.occurred_at DESC,h.event_id DESC LIMIT 1) AS account_plan "
-            "FROM environment_management.cloud_connections c WHERE customer_id=%s ORDER BY account_id",
+            "FROM environment_management.cloud_connections c WHERE customer_id=%s ORDER BY account_id,(status='OFFBOARDED'),created_at DESC,connection_id",
             [customer],
         ).fetchall()]
         # Approved immutable environment snapshots are evidence that an account
@@ -287,14 +288,15 @@ class CloudConnections:
             },
         }
 
-    def _adopt_pending(self, row, body):
+    def _adopt_pending(self, row, body, *, availability_checked=False):
         # The caller holds the customer/account and row locks. Do not overwrite
         # a secret, replace the connection ID or touch an existing AWS role.
         customer, account, connection = row["customer_id"], row["account_id"], row["connection_id"]
         external = body.get("externalId")
         if not isinstance(external, str) or not external:
             raise ApiError(422, "CLOUD_CONNECTION_NOT_AUTHORIZED", "Provide the original authorized discovery External ID.")
-        assert_account_available(self.db, account)
+        if not availability_checked:
+            assert_account_available(self.db, account)
         plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": account,
                       "roleArn": row["discovery_role_arn"], "externalId": external}), body.get("acknowledgeFreePlan", False))
         self._reserve_verified_account(customer, account)
@@ -326,6 +328,43 @@ class CloudConnections:
         audit(self, updated, "ADOPT_PENDING", {"status": "VERIFIED", "previousStatus": "PENDING", "accountPlan": plan})
         return public({**updated, "account_plan": plan})
 
+    def _offboarded_history(self, account):
+        rows = list(self.db.execute(
+            "SELECT * FROM environment_management.cloud_connections WHERE account_id=%s "
+            "AND status='OFFBOARDED' ORDER BY offboarding->>'completedAt' DESC,connection_id DESC",
+            [account],
+        ).fetchall())
+        for old in rows:
+            evidence = old.get("offboarding") or {}
+            if not (evidence.get("completedAt") and evidence.get("completedBy")
+                    and evidence.get("revocationEvidence") and evidence.get("discoveryAssumption") == "DENIED"):
+                raise ApiError(409, "REONBOARDING_HANDOVER_UNVERIFIED",
+                               "Complete and verify the previous account handover before reconnecting.")
+        return rows
+
+    def _deny_previous_discovery(self, history):
+        # Verify that a new grant has not revived any completed grants. The old
+        # External IDs remain private and are never returned to the new tenant.
+        if not history:
+            return
+        sts = self.aws.client("sts", config=AWS_CONFIG)
+        for old in history:
+            external = self._external_id(old)
+            try:
+                sts.assume_role(RoleArn=old["discovery_role_arn"],
+                                RoleSessionName=f"navigan-{old['customer_id']}"[:64],
+                                DurationSeconds=900, ExternalId=external)
+            except ClientError as error:
+                if error.response.get("Error", {}).get("Code") in {"AccessDenied", "AccessDeniedException"}:
+                    continue
+                raise ApiError(503, "REONBOARDING_REVOCATION_UNVERIFIED",
+                               "AWS could not verify that previous discovery access remains revoked.") from None
+            except Exception:
+                raise ApiError(503, "REONBOARDING_REVOCATION_UNVERIFIED",
+                               "AWS could not verify that previous discovery access remains revoked.") from None
+            raise ApiError(409, "REONBOARDING_PREVIOUS_ACCESS_ACTIVE",
+                           "The customer administrator must remove previous discovery authorization before verifying the new connection.")
+
     def create(self, body):
         customer, account = body["customerId"], body["accountId"]
         self._parent(customer)
@@ -334,21 +373,32 @@ class CloudConnections:
             "SELECT c.*, (SELECT h.evidence->'accountPlan' FROM environment_management.cloud_connection_history h "
             "WHERE h.connection_id=c.connection_id AND h.evidence ? 'accountPlan' "
             "ORDER BY h.occurred_at DESC,h.event_id DESC LIMIT 1) AS account_plan "
-            "FROM environment_management.cloud_connections c WHERE customer_id=%s AND account_id=%s FOR UPDATE OF c",
+            "FROM environment_management.cloud_connections c WHERE customer_id=%s AND account_id=%s "
+            "AND status<>'OFFBOARDED' FOR UPDATE OF c",
             [customer, account],
         ).fetchone()
-        if row:
-            if row["status"] == "PENDING" and body["mode"] == "GUIDED":
-                assert_account_available(self.db, account)
+        # A verified current connection retains its original idempotent behavior.
+        if row and row["status"] == "VERIFIED":
+            return public(row)
+        if row and row["status"] != "PENDING":
+            raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "Complete the current account offboarding before reconnecting.")
+        assert_account_available(self.db, account, registration=True)
+        history = self._offboarded_history(account)
+        previous = history[0]["connection_id"] if history else None
+        if previous:
+            if body["mode"] != "GUIDED":
+                raise ApiError(409, "REONBOARDING_GUIDED_REQUIRED",
+                               "Use guided setup to reconnect with fresh customer-authorized discovery access.")
+            # Block conflicting verified ownership before generating new inputs.
+            self._reserve_verified_account(customer, account)
+        if row and row["status"] == "PENDING":
+            if body["mode"] == "GUIDED" and row.get("reconnect_after") == previous:
                 return self._setup(row, self._external_id(row))
-            if row["status"] == "PENDING" and body["mode"] == "ADOPT":
-                return self._adopt_pending(row, body)
-            if row["status"] == "VERIFIED":
-                return public(row)
-            if row["status"] != "PENDING":
-                raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "Offboarding or offboarded accounts cannot be reconnected automatically.")
-            raise ApiError(409, "CLOUD_CONNECTION_PENDING", "Complete the existing registration or adopt the authorized discovery role.")
-        assert_account_available(self.db, account)
+            if body["mode"] == "ADOPT":
+                return self._adopt_pending(row, body, availability_checked=True)
+            # A pending registration predating the most recent offboarding is
+            # not authorization to reconnect. Refresh only this pending row's
+            # private grant; never mutate a completed connection.
         if body["mode"] == "GUIDED" and not os.environ.get("NAVIGAN_DISCOVERY_PRINCIPAL_ARN"):
             raise ApiError(503, "DISCOVERY_PRINCIPAL_UNAVAILABLE", "Discovery setup is not configured.")
         role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
@@ -358,24 +408,40 @@ class CloudConnections:
         if verified:
             plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": account, "roleArn": role, "externalId": external}), body.get("acknowledgeFreePlan", False))
             self._reserve_verified_account(customer, account)
-        connection = "CAC-" + uuid.uuid4().hex
-        # The name is tenant/connection specific. Never overwrite a secret.
-        # A database failure can leave an unreferenced secret; it cannot grant access.
+        connection = row["connection_id"] if row else "CAC-" + uuid.uuid4().hex
+        # Use the existing immutable secret naming and permissions when
+        # refreshing an old pending grant. Never replace the old secret.
+        name = f"navigan/discovery/{customer}/{connection}"
+        if row:
+            name += f"/adoption-{uuid.uuid4().hex}"
         try:
             arn = self.aws.client("secretsmanager", config=AWS_CONFIG).create_secret(
-                Name=f"navigan/discovery/{customer}/{connection}",
-                SecretString=external,
-                Tags=[{"Key": "CustomerId", "Value": customer}, {"Key": "ConnectionId", "Value": connection}],
+                Name=name, SecretString=external,
+                Tags=[{"CustomerId": customer, "ConnectionId": connection}],
             )["ARN"]
+            if previous and not re.fullmatch(
+                r"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:" + re.escape(name) + r"-[A-Za-z0-9]{6}", arn
+            ):
+                raise ValueError("Secret binding mismatch.")
         except Exception:
             raise ApiError(503, "CLOUD_CONNECTION_STORAGE_UNAVAILABLE", "Connection could not be registered securely. Contact the administrator.") from None
-        row = self.db.execute(
-            "INSERT INTO environment_management.cloud_connections "
-            "(connection_id,customer_id,account_id,discovery_role_arn,external_id_secret_arn,default_region,status,created_by,verified_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() ELSE NULL END) RETURNING *",
-            [connection, customer, account, role, arn, body["region"], "VERIFIED" if verified else "PENDING", self.principal.user_id, verified],
-        ).fetchone()
-        audit(self, row, "REGISTER", {"status": row["status"], **({"accountPlan": plan} if plan else {})})
+        if row:
+            row = self.db.execute(
+                "UPDATE environment_management.cloud_connections SET external_id_secret_arn=%s,"
+                "default_region=%s,reconnect_after=%s WHERE connection_id=%s AND status='PENDING' RETURNING *",
+                [arn, body["region"], previous, connection],
+            ).fetchone()
+            if not row:
+                raise ApiError(409, "CONCURRENT_UPDATE", "Concurrent update; reload and retry.")
+        else:
+            row = self.db.execute(
+                "INSERT INTO environment_management.cloud_connections "
+                "(connection_id,customer_id,account_id,discovery_role_arn,external_id_secret_arn,default_region,status,created_by,verified_at,reconnect_after) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() ELSE NULL END,%s) RETURNING *",
+                [connection, customer, account, role, arn, body["region"], "VERIFIED" if verified else "PENDING", self.principal.user_id, verified, previous],
+            ).fetchone()
+        audit(self, row, "REONBOARD_REGISTER" if previous else "REGISTER",
+              {"status": row["status"], **({"accountPlan": plan} if plan else {})})
         return public({**row, "account_plan": plan}) if verified else self._setup(row, external)
 
     def verify(self, customer, connection, acknowledge_free_plan=False):
@@ -383,10 +449,15 @@ class CloudConnections:
         row = self._get(customer, connection)
         if row["status"] not in {"PENDING", "VERIFIED"}:
             raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "Offboarding or offboarded accounts cannot be verified.")
-        assert_account_available(self.db, row["account_id"])
+        assert_account_available(self.db, row["account_id"], registration=True)
+        history = self._offboarded_history(row["account_id"])
+        if history and row.get("reconnect_after") != history[0]["connection_id"]:
+            raise ApiError(409, "REONBOARDING_GUIDED_REQUIRED",
+                           "Resume guided setup to obtain fresh discovery authorization before verifying.")
         external = self._external_id(row)
         plan = self._plan_evidence(self._verify({"customerId": customer, "accountId": row["account_id"], "roleArn": row["discovery_role_arn"], "externalId": external}),
                                    acknowledge_free_plan, row.get("account_plan"))
+        self._deny_previous_discovery(history)
         self._reserve_verified_account(customer, row["account_id"])
         row = self.db.execute(
             "UPDATE environment_management.cloud_connections SET status='VERIFIED', verified_at=now() "

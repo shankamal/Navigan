@@ -260,7 +260,7 @@ def execute(event, principal, correlation, tx=transaction):
             account_id = str(cfg.get("account", {}).get("accountId", ""))
             if not re.fullmatch(r"[0-9]{12}", account_id):
                 raise ApiError(409, "AWS_ACCOUNT_NOT_CONFIGURED", "The approved environment has no valid AWS account association.")
-            assert_account_available(db, account_id)
+            assert_account_available(db, account_id, environment["customer_id"])
             options = provisioning_options(environment["customer_id"], account_id)
             if version and environment.get("distribution_code", "EKS") == "EKS":
                 options["capacityEligibility"] = CloudConnections(repo).capacity_options(environment["customer_id"], cfg)
@@ -311,7 +311,7 @@ def execute(event, principal, correlation, tx=transaction):
                     value = service.create(body)
                 elif decision == "verify":
                     current = service.get(request_id)
-                    assert_account_available(db, current["accountId"])
+                    assert_account_available(db, current["accountId"], current["customerId"])
                     discovery = discover_aws(
                         {
                             "customerId": current["customerId"],
@@ -324,7 +324,8 @@ def execute(event, principal, correlation, tx=transaction):
                     value = service.verify(request_id, body, discovery)
                 else:
                     if decision == "approve":
-                        assert_account_available(db, service.get(request_id)["accountId"])
+                        current = service.get(request_id)
+                        assert_account_available(db, current["accountId"], current["customerId"])
                     value = service.decide(request_id, decision, body)
                 status = 201 if not request_id else 200
                 repo.customers.idempotency_put(
