@@ -1,15 +1,21 @@
-import { fireEvent, render, within } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { clusters } from "@/modules/cluster-management/service";
 import { ClusterRequestPage } from "@/modules/cluster-management";
+import { ApiError } from "@/shared/api/client";
+import type { Cluster } from "@/modules/cluster-management/model";
 import { administrator, architect, engineer } from "./fixtures";
 
 const auth = vi.hoisted(() => ({ useAuth: vi.fn() }));
 vi.mock("@/shared/auth/auth-provider", () => auth);
+const navigation = vi.hoisted(() => ({
+  replace: vi.fn(),
+  params: new URLSearchParams(),
+}));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: vi.fn(), replace: navigation.replace }),
+  useSearchParams: () => navigation.params,
 }));
 
 function panel(
@@ -78,7 +84,7 @@ function panel(
   const element = container.querySelector<HTMLElement>(
     ".cluster-action-panel",
   )!;
-  return { element, view: within(element), page: within(container) };
+  return { element, view: within(element), page: within(container), client };
 }
 
 describe("Architect next action", () => {
@@ -661,4 +667,134 @@ it("rechecks manual access without launching an installation or presenting old e
   expect(start).not.toHaveBeenCalled();
   check.mockRestore();
   start.mockRestore();
+});
+
+it("returns a saved corrected draft to Overview, with the new version and submit action", async () => {
+  navigation.params = new URLSearchParams("tab=operations");
+  navigation.replace.mockImplementation((url: string) => {
+    navigation.params = new URLSearchParams(url);
+  });
+  const correction = vi.spyOn(clusters, "correctInitialRequest");
+  try {
+    const { page, client } = panel(
+      "FAILED",
+      "ACTIVE",
+      engineer,
+      true,
+      {
+        ...failedSystem,
+        workflow: {
+          ...failedSystem.workflow,
+          lastExecution: {
+            ...failedSystem.workflow.lastExecution,
+            mode: "plan",
+          },
+        },
+      },
+      (cache, id) => {
+        const before = cache.getQueryData<Cluster>(["cluster", id])!;
+        correction.mockResolvedValue({
+          ...before,
+          version: 2,
+          status: "DRAFT",
+          planSha256: null,
+          providerExecutionId: null,
+          workflow: {
+            initialCorrection: {
+              fromInstanceType: "t3.medium",
+              toInstanceType: "c7i-flex.large",
+            },
+          },
+        } as Cluster);
+        cache.setQueryData(
+          ["cluster-initial-correction-options", "ENV-test", 1],
+          {
+            environmentApprovedVersion: 4,
+            capacityEligibility: {
+              status: "OBSERVED",
+              eligibleInstanceTypes: ["c7i-flex.large"],
+            },
+          },
+        );
+      },
+    );
+    fireEvent.change(page.getByLabelText("Replacement instance type"), {
+      target: { value: "c7i-flex.large" },
+    });
+    fireEvent.change(page.getByLabelText("Correction reason"), {
+      target: { value: "Eligible capacity" },
+    });
+    fireEvent.click(page.getByRole("button", { name: "Save corrected draft" }));
+    await waitFor(() =>
+      expect(navigation.replace).toHaveBeenCalledWith("?tab=overview", {
+        scroll: false,
+      }),
+    );
+    expect(await page.findByText(/Corrected draft saved/)).toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(page.getByRole("button", { name: "Submit" })).toBeEnabled();
+    expect(client.getQueryData<Cluster>(["cluster", "CLU-test"])?.version).toBe(
+      2,
+    );
+    expect(
+      page.queryByRole("button", { name: "Save corrected draft" }),
+    ).toBeNull();
+  } finally {
+    correction.mockRestore();
+    navigation.params = new URLSearchParams();
+    navigation.replace.mockReset();
+  }
+});
+
+it("shows stored owner authorization as advisory before submission", () => {
+  const { view } = panel("DRAFT", "ACTIVE", engineer);
+  expect(view.getByText("GitHub repository readiness")).toBeInTheDocument();
+  expect(
+    view.getByText(/Live repository access still needs verification/),
+  ).toBeInTheDocument();
+  expect(view.getByRole("button", { name: "Submit" })).toBeEnabled();
+  expect(view.queryByRole("button", { name: /Connect sample-org/ })).toBeNull();
+});
+
+it("shows a safe approval failure stage, preserves review, and offers governed reconnect", async () => {
+  const action = vi
+    .spyOn(clusters, "action")
+    .mockRejectedValueOnce(
+      new ApiError(
+        "Restore access to the original private repository.",
+        409,
+        "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
+        "safe-reference",
+        { githubStage: "REGISTERED_REPOSITORY_TOKEN", githubStatus: 404 },
+      ),
+    );
+  try {
+    const { view, page, client } = panel("UNDER_REVIEW", "ACTIVE");
+    fireEvent.click(
+      view.getByRole("button", { name: "Approve and generate plan" }),
+    );
+    expect(
+      await page.findByText(
+        "Restore access to the original private repository.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      page.getByText(/registered repository token · HTTP 404/),
+    ).toBeInTheDocument();
+    expect(
+      view.getByRole("button", { name: "Reconnect sample-org" }),
+    ).toBeEnabled();
+    expect(client.getQueryData<Cluster>(["cluster", "CLU-test"])?.status).toBe(
+      "UNDER_REVIEW",
+    );
+    expect(
+      view.queryByRole("button", { name: "Apply certified plan" }),
+    ).toBeNull();
+    expect(action).toHaveBeenCalledOnce();
+  } finally {
+    action.mockRestore();
+  }
 });

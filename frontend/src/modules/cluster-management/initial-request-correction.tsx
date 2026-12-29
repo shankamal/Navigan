@@ -15,7 +15,7 @@ export function InitialRequestCorrection({
 }: {
   cluster: Cluster;
   failedType: string;
-  onCorrected: () => Promise<void>;
+  onCorrected: (corrected: Cluster) => Promise<void>;
 }) {
   const options = useQuery({
     queryKey: [
@@ -44,14 +44,14 @@ export function InitialRequestCorrection({
     setBusy(true);
     setError(undefined);
     try {
-      await clusters.correctInitialRequest(
+      const corrected = await clusters.correctInitialRequest(
         cluster.clusterId,
         cluster.version,
         selected,
         revision,
         reason.trim(),
       );
-      await onCorrected();
+      await onCorrected(corrected);
     } catch (failure) {
       setError(failure);
     } finally {
