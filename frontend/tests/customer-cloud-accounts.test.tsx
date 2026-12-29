@@ -434,3 +434,65 @@ it("requires explicit acknowledgement for a detected Free Plan before retrying v
     true,
   );
 });
+
+describe("completed account re-onboarding", () => {
+  const archived = { ...connection, status: "OFFBOARDED" as const };
+  it("offers fresh guided authorization and preserves the historical row", async () => {
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [archived],
+      legacyCandidates: [],
+    });
+    vi.mocked(cloudConnections.create).mockResolvedValue({
+      ...connection,
+      connectionId: "CAC-" + "b".repeat(32),
+      status: "PENDING",
+      verifiedAt: null,
+      reonboarding: true,
+      setup: {
+        discoveryExternalId: "fresh-private-fixture",
+        naviganDiscoveryPrincipalArn:
+          "arn:aws:iam::111111111111:role/discovery",
+      },
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reconnect AWS account" }),
+    );
+    expect(screen.getByLabelText("AWS account ID")).toHaveValue(
+      connection.accountId,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Adopt existing connection/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Prepare customer setup" }),
+    );
+    await screen.findByText(/A fresh account connection is required/);
+    expect(cloudConnections.create).toHaveBeenCalledWith({
+      customerId,
+      accountId: connection.accountId,
+      region: connection.defaultRegion,
+      mode: "GUIDED",
+    });
+    expect(screen.queryByText("fresh-private-fixture")).not.toBeInTheDocument();
+    expect(screen.getByText("Offboarded")).toBeInTheDocument();
+  });
+
+  it("does not offer historical reconnect when a current connection exists", async () => {
+    vi.mocked(cloudConnections.inventory).mockResolvedValue({
+      items: [
+        connection,
+        { ...archived, connectionId: "CAC-" + "b".repeat(32) },
+      ],
+      legacyCandidates: [],
+    });
+    mount();
+    await screen.findByText("Offboarded");
+    expect(
+      screen.queryByRole("button", { name: "Reconnect AWS account" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "View offboarding" }),
+    ).toBeInTheDocument();
+  });
+});

@@ -295,3 +295,53 @@ def test_adopted_secret_binding_rejects_unrelated_references(arn):
         service._external_id({**row(), "external_id_secret_arn": arn})
     assert exc.value.code == "CLOUD_CONNECTION_SECRET_UNAVAILABLE"
     aws.client.assert_not_called()
+
+
+def historical_row():
+    return {**row("OFFBOARDED"), "offboarding": {"completedAt": "2026-12-29T12:00:00Z",
+            "completedBy": "architect", "revocationEvidence": "handover", "discoveryAssumption": "DENIED"}}
+
+
+@pytest.mark.parametrize("previous_access", ["allowed", "denied", "unreachable"])
+def test_reonboarding_checks_old_discovery_grant_without_leaking_credentials(previous_access):
+    service, _, aws = fixture()
+    client = aws.client.return_value
+    if previous_access == "denied":
+        client.assume_role.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        service._deny_previous_discovery([historical_row()])
+    else:
+        if previous_access == "unreachable":
+            client.assume_role.side_effect = RuntimeError("private transport details")
+        with pytest.raises(ApiError) as exc:
+            service._deny_previous_discovery([historical_row()])
+        assert exc.value.code == ("REONBOARDING_PREVIOUS_ACCESS_ACTIVE" if previous_access == "allowed"
+                                  else "REONBOARDING_REVOCATION_UNVERIFIED")
+        assert "private" not in str(exc.value)
+    assert client.assume_role.call_args.kwargs["ExternalId"] == "private-discovery-id"
+    assert client.assume_role.call_args.kwargs["RoleArn"] == ROLE
+
+
+def test_stale_pending_grant_needs_new_authorization_before_verify():
+    service, repo, aws = fixture()
+    repo.db.execute.return_value.fetchone.side_effect = [row("PENDING"), None]
+    repo.db.execute.return_value.fetchall.return_value = [historical_row()]
+    with pytest.raises(ApiError) as exc:
+        service.verify(CUSTOMER, CONNECTION)
+    assert exc.value.code == "REONBOARDING_GUIDED_REQUIRED"
+    aws.client.assert_not_called()
+
+
+def test_reonboarding_rejects_adoption_and_incomplete_handover():
+    service, repo, aws = fixture()
+    repo.db.execute.return_value.fetchone.side_effect = [None, None]
+    repo.db.execute.return_value.fetchall.return_value = [historical_row()]
+    with pytest.raises(ApiError) as exc:
+        service.create(ADOPT_BODY)
+    assert exc.value.code == "REONBOARDING_GUIDED_REQUIRED"
+    aws.client.assert_not_called()
+    repo.db.execute.return_value.fetchone.side_effect = [None, None]
+    repo.db.execute.return_value.fetchall.return_value = [{**historical_row(), "offboarding": {}}]
+    with pytest.raises(ApiError) as exc:
+        service.create({**ADOPT_BODY, "mode": "GUIDED", "externalId": None})
+    assert exc.value.code == "REONBOARDING_HANDOVER_UNVERIFIED"
+    aws.client.assert_not_called()

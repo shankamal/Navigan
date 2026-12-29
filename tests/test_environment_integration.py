@@ -410,7 +410,8 @@ def test_pending_adoption_preserves_registration_and_reuses_authorized_discovery
     assert all(entry.args[0] in {"sts", "secretsmanager"} for entry in aws.client.call_args_list)
 
 
-def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeypatch):
+@pytest.mark.parametrize("same_customer", [True, False])
+def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeypatch, same_customer):
     import boto3
     from unittest.mock import MagicMock
     from botocore.exceptions import ClientError
@@ -440,6 +441,13 @@ def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeyp
     })
     assert status == 200, connected
     reference = connected["connectionId"]
+    target = customer if same_customer else parent("AWS")["customerId"]
+    guided = {"customerId": target, "accountId": account, "mode": "GUIDED", "region": "ap-south-1"}
+    monkeypatch.setenv("NAVIGAN_DISCOVERY_PRINCIPAL_ARN", "arn:aws:iam::111111111111:role/discovery")
+    stale = None
+    if not same_customer:
+        status, stale, _ = call("POST", "/cloud-connections", guided)
+        assert status == 200 and stale["status"] == "PENDING", stale
     route = f"/cloud-connections/{reference}/offboard"
     configuration = json.loads(json.dumps(example("EKS")).replace("123456789012", account))
     env_body = {"customerId": customer, "cloudProvider": "AWS", "kubernetesDistribution": "EKS",
@@ -485,6 +493,7 @@ def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeyp
     assert [e["id"] for e in plan["environments"]] == [env_id]
     assert action("REQUEST", planDigest="0"*64, reason="Handover")[0] == 409
     assert action("REQUEST", planDigest=plan["digest"], reason="Customer handover")[0] == 200
+    assert call("POST", "/cloud-connections", guided)[0] == 409
     assert action("APPROVE", planDigest=plan["digest"])[0] == 403
     assert action("APPROVE", pa=True, actor="maker", planDigest=plan["digest"])[0] == 403
     assert call("POST", "/discover/aws", {"customerId": customer, "accountId": account,
@@ -509,8 +518,63 @@ def test_offboard_preserves_cluster_and_workers_and_blocks_legacy_access(monkeyp
     assert status == 200 and done["connection"]["status"] == "OFFBOARDED", done
     assert external not in json.dumps(done)
     assert call("POST", "/discover/aws", {"customerId": customer, "connectionId": reference, "regions": ["ap-south-1"]})[0] == 409
-    assert call("POST", "/cloud-connections", {"customerId": customer, "accountId": account, "mode": "GUIDED", "region": "ap-south-1"})[0] == 409
+    # A completed account can only reconnect via fresh guided setup.
+    if stale:
+        assert call("POST", f"/cloud-connections/{stale['connectionId']}/verify", {"customerId": target})[0] == 409
+    assert call("POST", "/cloud-connections", {**guided, "mode": "ADOPT", "externalId": external})[0] == 409
     with transaction() as db:
+        old = db.execute("SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [reference]).fetchone()
+    secrets_by_arn = {old["external_id_secret_arn"]: external}
+    def store_secret(**kw):
+        arn = f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{kw['Name']}-Abc123"
+        secrets_by_arn[arn] = kw["SecretString"]
+        return {"ARN": arn}
+    client.create_secret.side_effect = store_secret
+    client.get_secret_value.side_effect = lambda **kw: {"SecretString": secrets_by_arn[kw["SecretId"]]}
+    status, new, _ = call("POST", "/cloud-connections", guided)
+    assert status == 200 and new["status"] == "PENDING" and new["reonboarding"], new
+    new_id = new["connectionId"]
+    assert new_id != reference
+    fresh = new["setup"]["discoveryExternalId"]
+    assert fresh != external
+    if stale:
+        assert new_id == stale["connectionId"] and fresh != stale["setup"]["discoveryExternalId"]
+    status, resumed, _ = call("POST", "/cloud-connections", guided)
+    assert status == 200 and resumed["connectionId"] == new_id
+    assert resumed["setup"]["discoveryExternalId"] == fresh
+    verify_route = f"/cloud-connections/{new_id}/verify"
+    assert call("POST", verify_route, {"customerId": target})[0] == 422
+    assert call("POST", body={**env_body, "customerId": target, "environmentName": "Blocked before reauthorization"})[0] == 409
+    aws.Session.return_value.client.return_value.get_caller_identity.return_value = {
+        "Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/NaviganDiscoveryRole/navigan-{target}"
+    }
+    def assume_new(**kwargs):
+        if kwargs.get("ExternalId") not in allowed:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "fixture", "SecretAccessKey": "fixture", "SessionToken": "fixture"}}
+    allowed = {fresh, external}
+    client.assume_role.side_effect = assume_new
+    status, failed, _ = call("POST", verify_route, {"customerId": target})
+    assert status == 409, failed
+    assert failed["error"]["code"] == "REONBOARDING_PREVIOUS_ACCESS_ACTIVE"
+    allowed = {fresh}
+    status, verified, _ = call("POST", verify_route, {"customerId": target})
+    assert status == 200 and verified["status"] == "VERIFIED", verified
+    assert fresh not in json.dumps(verified) and external not in json.dumps(verified)
+    # A second customer's registration cannot take over the current verified claim.
+    rival = parent("AWS")["customerId"] if same_customer else customer
+    assert call("POST", "/cloud-connections", {**guided, "customerId": rival})[0] == 409
+    assert call("POST", body={**env_body, "customerId": rival, "environmentName": "Wrong tenant"})[0] == 409
+    assert call("POST", "/discover/aws", {"customerId": target, "accountId": account,
+        "roleArn": connected["roleArn"], "externalId": fresh, "regions": ["ap-south-1"]})[0] == 409
+    assert call("POST", f"/cloud-connections/{reference}/verify", body)[0] == 409
+    assert call("POST", body={**env_body, "customerId": target, "environmentName": "Fresh environment"})[0] == 201
+    with transaction() as db:
+        assert db.execute("SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [reference]).fetchone() == old
+        current = db.execute("SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [new_id]).fetchone()
+        assert current["reconnect_after"] == reference and current["external_id_secret_arn"] != old["external_id_secret_arn"]
+        assert db.execute("SELECT status FROM environment_management.environments WHERE environment_id=%s", [env_id]).fetchone()["status"] == "DEACTIVATED"
+        assert db.execute("SELECT workflow->>'ownershipStatus' AS ownership FROM cluster_management.clusters WHERE cluster_id=%s", [cluster_id]).fetchone()["ownership"] == "ARCHIVED"
         history = db.execute("SELECT action FROM environment_management.cloud_connection_history WHERE connection_id=%s ORDER BY occurred_at", [reference]).fetchall()
         assert [e["action"] for e in history] == ["REGISTER", "REQUEST", "APPROVE", "COMPLETE"]
     # Only STS/secret clients were used; no AWS infrastructure actions.

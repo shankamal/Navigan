@@ -16,15 +16,24 @@ def account_lock(db, account):
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ["cloud-account:" + account])
 
 
-def assert_account_available(db, account):
+def assert_account_available(db, account, customer=None, *, registration=False):
     if not account:
         return
     account_lock(db, account)
+    # Never allow access while relinquishment is in progress. A completed
+    # handover is historical, but legacy paths must remain closed until a
+    # newly verified connection exists for the explicitly scoped customer.
     if db.execute(
-        "SELECT 1 FROM environment_management.cloud_connections WHERE account_id=%s "
-        "AND status IN ('OFFBOARD_REQUESTED','OFFBOARDING','OFFBOARDED')", [account]
+        "SELECT 1 FROM environment_management.cloud_connections c WHERE c.account_id=%s "
+        "AND (c.status IN ('OFFBOARD_REQUESTED','OFFBOARDING') OR "
+        "(c.status='OFFBOARDED' AND NOT %s AND NOT EXISTS ("
+        "SELECT 1 FROM environment_management.cloud_connections n "
+        "WHERE n.account_id=c.account_id AND n.customer_id=%s AND n.status='VERIFIED' "
+        "AND n.reconnect_after IS NOT NULL))) LIMIT 1",
+        [account, registration, customer],
     ).fetchone():
-        raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING", "This AWS account is being offboarded or is offboarded. Contact the platform administrator.")
+        raise ApiError(409, "CLOUD_ACCOUNT_OFFBOARDING",
+                       "Account offboarding is in progress or fresh registered discovery authorization is required.")
 
 
 def audit(service, row, action, evidence):

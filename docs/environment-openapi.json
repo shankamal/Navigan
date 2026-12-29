@@ -5820,6 +5820,9 @@
           "offboarding": {
             "type": "object"
           },
+          "reonboarding": {
+            "type": "boolean"
+          },
           "accountPlan": {
             "$ref": "#/components/schemas/AwsAccountPlan"
           }

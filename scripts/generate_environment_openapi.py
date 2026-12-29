@@ -297,6 +297,7 @@ components["CloudConnection"] = {
         "status": {"enum": ["PENDING", "VERIFIED", "OFFBOARD_REQUESTED", "OFFBOARDING", "OFFBOARDED"]},
         "verifiedAt": {"type": ["string", "null"]},
         "offboarding": {"type": "object"},
+        "reonboarding": {"type": "boolean"},
         "accountPlan": {"$ref": "#/components/schemas/AwsAccountPlan"},
     },
 }

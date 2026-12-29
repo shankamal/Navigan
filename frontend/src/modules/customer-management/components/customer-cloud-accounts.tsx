@@ -41,6 +41,7 @@ export function CustomerCloudAccounts({
   });
   const [mode, setMode] = useState<"GUIDED" | "ADOPT">("GUIDED");
   const [adoptingPending, setAdoptingPending] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [open, setOpen] = useState(false);
   const [account, setAccount] = useState("");
   const [region, setRegion] = useState("ap-south-1");
@@ -121,6 +122,7 @@ export function CustomerCloudAccounts({
     setOpen(false);
     setMode("GUIDED");
     setAdoptingPending(false);
+    setReconnecting(false);
     setRegion("ap-south-1");
   };
   async function register(
@@ -172,6 +174,13 @@ export function CustomerCloudAccounts({
               externalId,
             ),
         });
+      } else if (error.code === "REONBOARDING_GUIDED_REQUIRED") {
+        setMode("GUIDED");
+        setAdoptingPending(false);
+        setReconnecting(true);
+        setNotice(
+          "This account needs fresh customer authorization. Prepare guided setup to continue.",
+        );
       } else {
         setError(error);
       }
@@ -417,22 +426,24 @@ export function CustomerCloudAccounts({
                     >
                       Resume setup
                     </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() => {
-                        reset();
-                        setOffboardItem(undefined);
-                        setAccount(item.accountId);
-                        setRegion(item.defaultRegion);
-                        setMode("ADOPT");
-                        setAdoptingPending(true);
-                        setOpen(true);
-                      }}
-                    >
-                      Adopt existing connection
-                    </Button>
+                    {!item.reonboarding && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          reset();
+                          setOffboardItem(undefined);
+                          setAccount(item.accountId);
+                          setRegion(item.defaultRegion);
+                          setMode("ADOPT");
+                          setAdoptingPending(true);
+                          setOpen(true);
+                        }}
+                      >
+                        Adopt existing connection
+                      </Button>
+                    )}
                   </>
                 )}
                 {canEngineer &&
@@ -446,6 +457,34 @@ export function CustomerCloudAccounts({
                       {item.status === "VERIFIED"
                         ? "Recheck access"
                         : "Verify connection"}
+                    </Button>
+                  )}
+                {canEngineer &&
+                  item.status === "OFFBOARDED" &&
+                  !accounts.data?.items.some(
+                    (other) =>
+                      other.accountId === item.accountId &&
+                      other.status !== "OFFBOARDED",
+                  ) &&
+                  accounts.data?.items.find(
+                    (other) =>
+                      other.accountId === item.accountId &&
+                      other.status === "OFFBOARDED",
+                  )?.connectionId === item.connectionId && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        reset();
+                        setOffboardItem(undefined);
+                        setAccount(item.accountId);
+                        setRegion(item.defaultRegion);
+                        setReconnecting(true);
+                        setOpen(true);
+                      }}
+                    >
+                      Reconnect AWS account
                     </Button>
                   )}
                 {((canEngineer && item.status === "VERIFIED") ||
@@ -661,9 +700,11 @@ export function CustomerCloudAccounts({
             <h3>
               {setup?.setup
                 ? "Authorize discovery access"
-                : adoptingPending
-                  ? "Adopt existing connection"
-                  : "Connect AWS account"}
+                : reconnecting
+                  ? "Reconnect AWS account"
+                  : adoptingPending
+                    ? "Adopt existing connection"
+                    : "Connect AWS account"}
             </h3>
             <Button
               type="button"
@@ -676,6 +717,14 @@ export function CustomerCloudAccounts({
           </div>
           {setup?.setup ? (
             <>
+              {setup.reonboarding && (
+                <p role="status">
+                  A fresh account connection is required. Previous management
+                  records remain archived. Ask the customer AWS administrator to
+                  authorize the new discovery External ID and remove all
+                  previous Navigan discovery grants before verifying.
+                </p>
+              )}
               <ol className="cloud-setup-steps">
                 <li>
                   Download the guided setup package and discovery inputs. Keep
@@ -722,7 +771,13 @@ export function CustomerCloudAccounts({
             </>
           ) : (
             <>
-              {!adoptingPending && (
+              {reconnecting && (
+                <p>
+                  Reconnect with new customer-authorized discovery access.
+                  Historical records and archived resources remain unchanged.
+                </p>
+              )}
+              {!adoptingPending && !reconnecting && (
                 <div className="cloud-mode-options">
                   <button
                     type="button"
@@ -761,7 +816,7 @@ export function CustomerCloudAccounts({
                     maxLength={12}
                     value={account}
                     onChange={(e) => setAccount(e.target.value)}
-                    disabled={busy || adoptingPending}
+                    disabled={busy || adoptingPending || reconnecting}
                     placeholder="12-digit AWS account ID"
                   />
                 </label>
