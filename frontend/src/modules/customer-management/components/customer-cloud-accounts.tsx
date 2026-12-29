@@ -700,7 +700,7 @@ export function CustomerCloudAccounts({
               <div className="cloud-account-row-actions">
                 <a
                   className="button button-secondary"
-                  href="/downloads/navigan-aws-account-setup-v1.0.1.zip"
+                  href="/downloads/navigan-aws-account-setup-v1.0.2.zip"
                 >
                   <Download size={16} /> Guided AWS setup
                 </a>

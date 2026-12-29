@@ -102,10 +102,17 @@ def correct_initial_request(service, row, body, function_arn, validate_binding):
     try:
         session.client("eks", region_name=baseline["location"]["region"], config=READ_CONFIG).describe_cluster(name=row["cluster_name"])
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
-            raise denied from None
+        code = error.response.get("Error", {}).get("Code")
+        if code in {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedException"}:
+            raise ApiError(409, "INITIAL_CORRECTION_ACCESS_DENIED",
+                           "Customer provisioning status role cannot verify EKS cluster existence. "
+                           "Ask your AWS administrator to review status-session read permissions. No changes were saved.") from None
+        if code != "ResourceNotFoundException":
+            raise ApiError(409, "INITIAL_CORRECTION_EXISTENCE_UNVERIFIED",
+                           "EKS cluster absence could not be verified. Recheck access and retry after verification. No changes were saved.") from None
     except Exception:
-        raise denied from None
+        raise ApiError(409, "INITIAL_CORRECTION_EXISTENCE_UNVERIFIED",
+                       "EKS cluster absence could not be verified. Recheck access and retry after verification. No changes were saved.") from None
     else:
         raise denied
     updated = copy.deepcopy(row)
