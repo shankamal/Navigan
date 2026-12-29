@@ -94,7 +94,7 @@ describe("customer-level cloud registration", () => {
       screen.getByRole("link", { name: "Guided AWS setup" }),
     ).toHaveAttribute(
       "href",
-      "/downloads/navigan-aws-account-setup-v1.0.1.zip",
+      "/downloads/navigan-aws-account-setup-v1.0.2.zip",
     );
     expect(
       screen.queryByText("generated-private-fixture-id"),
