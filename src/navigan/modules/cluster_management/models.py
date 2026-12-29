@@ -98,6 +98,7 @@ class CreateCluster(Model):
 
 class GitHubAuthorizationRequest(Model):
     version: int = Field(gt=0)
+    prepareRepository: bool | None = None
 
 
 class CompleteGitHubAuthorization(Model):

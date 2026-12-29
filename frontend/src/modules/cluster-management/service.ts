@@ -392,6 +392,17 @@ export const clusters = {
       organization: string;
       repositoryName: string;
     },
+  prepareGitHubRepository: async (id: string, version: number) =>
+    parseResponse(
+      clusterSchema,
+      (
+        await apiClient.post(
+          `${base}/${id}/github/authorize`,
+          { version, prepareRepository: true },
+          { headers: writeHeaders({ key: crypto.randomUUID(), version }) },
+        )
+      ).data,
+    ),
   completeGitHubAuthorization: async (
     id: string,
     version: number,

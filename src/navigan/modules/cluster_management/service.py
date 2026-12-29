@@ -429,6 +429,8 @@ class Service:
 
     def begin_github_authorization(self, identifier, body, github_app=None):
         cluster, repository = self._github_request(identifier, body)
+        if body.get("prepareRepository"):
+            return self.prepare_github_repository(cluster, repository, github_app)
         login = OwnerSignIn.configured()
         flow = login.begin(github_app or GitHubApp(), repository["organization"])
         # The installation redirect is only a hint. Only the distinct OAuth
@@ -437,6 +439,48 @@ class Service:
         details = self.repo.begin_github_authorization(cluster, digest)
         return {**details, **flow, "status": "AUTHORIZATION_REQUIRED", "expiresInSeconds": 900}
 
+    def _verify_connected_github_repository(self, cluster, repository, connection, app):
+        organization = repository["organization"]
+        installation_id = connection["installation_id"]
+        installed = app.installation(installation_id)
+        OwnerSignIn.configured().validate_installation(installed, organization, installation_id)
+        if installed["account"]["id"] != connection["permissions"]["_naviganOwner"]["organizationId"]:
+            raise ApiError(409, "GITHUB_ORGANIZATION_MISMATCH", "Reconnect the approved organization.")
+        self.repo.bind_system_repository_connection(cluster["cluster_id"], connection["connection_id"])
+        verified = self._ensure_system_repository(cluster, installation_id, app)
+        repository.update({
+            "connectionId": connection["connection_id"],
+            "connectionStatus": "ACTIVE",
+            "ownerVerified": True,
+            "status": "ACTIVE",
+            "url": verified["html_url"],
+            "accessVerifiedAt": datetime.now(timezone.utc).isoformat(),
+        })
+
+    def prepare_github_repository(self, cluster, repository, github_app=None):
+        # Same governed authorize route and optimistic version check. This
+        # prepares the repository only; it must not approve or start a plan.
+        self.principal.require("PLATFORM_ARCHITECT")
+        if cluster["status"] not in {"SUBMITTED", "UNDER_REVIEW"}:
+            raise ApiError(409, "GITHUB_READINESS_NOT_AVAILABLE", "Repository preparation is available during architecture review.")
+        if self.principal.user_id in {
+            cluster["created_by"],
+            cluster.get("workflow", {}).get("submitted", {}).get("by"),
+            cluster.get("workflow", {}).get("initialCorrection", {}).get("by"),
+        }:
+            raise ApiError(403, "INDEPENDENT_REVIEW_REQUIRED", "The request author cannot review it.")
+        connection = self.repo.active_github_connection(cluster["customer_id"], repository["organization"])
+        if not connection:
+            raise ApiError(409, "GITHUB_AUTHORIZATION_REQUIRED", "Connect the GitHub organization as its owner before preparing the repository.")
+        old = copy.deepcopy(cluster)
+        self._verify_connected_github_repository(cluster, repository, connection, github_app or GitHubApp())
+        cluster["version"] += 1
+        cluster["updated_by"] = self.principal.user_id
+        cluster["updated_at"] = datetime.now(timezone.utc)
+        self.repo.save(cluster)
+        self.repo.record(old, cluster, "ClusterGitHubRepositoryVerified", {}, self.correlation)
+        return serialize(cluster)
+
     def _ensure_system_repository(self, cluster, installation_id, app):
         identifier = cluster["cluster_id"]
         expected = cluster["configuration"]["platformBaseline"]["repository"]
@@ -444,10 +488,21 @@ class Service:
         if (record["organization_login"].casefold() != expected["organization"].casefold()
                 or record["repository_name"] != expected.get("name")):
             raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "Review the registered system repository.")
-        verified = app.ensure_private_repository(
-            installation_id, record["organization_login"], record["repository_name"],
-            registered=record.get("repository_id") is not None,
-        )
+        try:
+            verified = app.ensure_private_repository(
+                installation_id, record["organization_login"], record["repository_name"],
+                registered=record.get("repository_id") is not None,
+            )
+        except ApiError as error:
+            if error.code in {"GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED", "GITHUB_NEW_REPOSITORY_ACCESS_FAILED", "GITHUB_REPOSITORY_PROVISIONING_FAILED"}:
+                # Only trusted, validated installation identity; never expose credentials or upstream bodies.
+                organization = expected["organization"]
+                if re.fullmatch(r"[A-Za-z0-9-]+", organization) and type(installation_id) is int and installation_id > 0:
+                    raise ApiError(error.status, error.code, error.message, {
+                        **error.details,
+                        "githubSettingsUrl": f"https://github.com/organizations/{organization}/settings/installations/{installation_id}",
+                    }) from None
+            raise
         if record.get("repository_id") is not None and record["repository_id"] != verified["id"]:
             raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "The registered GitHub repository ID changed.")
         self.repo.mark_system_repository_active(identifier, verified)
@@ -489,6 +544,7 @@ class Service:
             {
                 "status": "ACTIVE",
                 "url": github_repository["html_url"],
+                "accessVerifiedAt": datetime.now(timezone.utc).isoformat(),
             }
         )
         if cluster["status"] == "APPROVED":
@@ -667,15 +723,8 @@ class Service:
             )
             if action == "submit":
                 check_initial_capacity(row, approved_snapshot["configuration"])
-            row["status"] = target
-            field = {"submit": "submitted", "review": "reviewStarted", "approve": "approved", "reject": "rejected"}[action]
-            row["workflow"][field] = {
-                "by": self.principal.user_id, "at": datetime.now(timezone.utc).isoformat(),
-                "reason": body.get("reason"), "comments": body.get("comments"),
-            }
-            # Approval is the immutable hand-off to Terraform planning.  Applying
-            # infrastructure remains a separate architect action after the exact
-            # plan artifact and SHA-256 digest have been reviewed.
+            # Repository readiness is checked before recording approval. The
+            # plan and apply remain governed, independent decisions.
             if action == "approve":
                 repository_configuration = (
                     row.get("configuration", {})
@@ -687,44 +736,27 @@ class Service:
                     connection = self.repo.active_github_connection(
                         row["customer_id"], organization
                     )
-                    if connection:
-                        app = GitHubApp()
-                        installed = app.installation(connection["installation_id"])
-                        OwnerSignIn.configured().validate_installation(
-                            installed, organization, connection["installation_id"],
-                        )
-                        if installed["account"]["id"] != connection["permissions"]["_naviganOwner"]["organizationId"]:
-                            raise ApiError(409, "GITHUB_ORGANIZATION_MISMATCH", "Reconnect the approved organization.")
-                        self.repo.bind_system_repository_connection(
-                            row["cluster_id"], connection["connection_id"]
-                        )
-                        github_repository = self._ensure_system_repository(
-                            row, connection["installation_id"], app,
-                        )
-                        repository_configuration.update(
-                            {
-                                "connectionId": connection["connection_id"],
-                                "connectionStatus": "ACTIVE",
-                                "ownerVerified": True,
-                                "status": "ACTIVE",
-                                "url": github_repository["html_url"],
-                            }
-                        )
-                    else:
-                        repository_configuration["ownerVerified"] = False
-                        repository_configuration["connectionStatus"] = (
-                            "AUTHORIZATION_REQUIRED"
-                        )
-                if not organization or connection:
-                    _, snapshot = self.repo.active_environment_snapshot(
-                        row["environment_id"], row["environment_approved_version"]
+                    if not connection:
+                        raise ApiError(409, "GITHUB_AUTHORIZATION_REQUIRED", "Connect the GitHub organization as its owner before approval.")
+                    self._verify_connected_github_repository(
+                        row, repository_configuration, connection, GitHubApp(),
                     )
-                    build_id, prefix = self._start_initial_plan(row, snapshot)
-                    row["provider_execution_id"] = build_id
-                    row["execution_artifact_prefix"] = prefix
-                    row["plan_artifact_key"] = prefix + "/terraform.tfplan"
-                    row["plan_sha256"] = None
-                    row["status"] = "PLAN_RUNNING"
+            row["status"] = target
+            field = {"submit": "submitted", "review": "reviewStarted", "approve": "approved", "reject": "rejected"}[action]
+            row["workflow"][field] = {
+                "by": self.principal.user_id, "at": datetime.now(timezone.utc).isoformat(),
+                "reason": body.get("reason"), "comments": body.get("comments"),
+            }
+            if action == "approve":
+                _, snapshot = self.repo.active_environment_snapshot(
+                    row["environment_id"], row["environment_approved_version"]
+                )
+                build_id, prefix = self._start_initial_plan(row, snapshot)
+                row["provider_execution_id"] = build_id
+                row["execution_artifact_prefix"] = prefix
+                row["plan_artifact_key"] = prefix + "/terraform.tfplan"
+                row["plan_sha256"] = None
+                row["status"] = "PLAN_RUNNING"
         elif action in {"plan", "apply", "stop", "start", "delete"}:
             self.principal.require("PLATFORM_ARCHITECT")
             expected = {

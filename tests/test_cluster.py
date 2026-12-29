@@ -1241,7 +1241,7 @@ def test_approval_automatically_starts_terraform_plan():
     )
 
 
-def test_new_cluster_approval_pauses_for_github_organization_authorization():
+def test_new_cluster_approval_requires_github_organization_authorization():
     value = row("UNDER_REVIEW")
     value["created_by"] = "engineer"
     value["workflow"] = {"submitted": {"by": "engineer"}}
@@ -1256,17 +1256,14 @@ def test_new_cluster_approval_pauses_for_github_organization_authorization():
     repo.active_github_connection.return_value = None
 
     provisioner = MagicMock()
-    updated = Service(repo, "correlation", provisioner).change(
-        "CLU-test", "approve", {"version": 1, "comments": "approved"}
-    )
-
-    assert updated["status"] == "APPROVED"
-    assert (
-        updated["configuration"]["platformBaseline"]["repository"][
-            "connectionStatus"
-        ]
-        == "AUTHORIZATION_REQUIRED"
-    )
+    with pytest.raises(ApiError) as exc:
+        Service(repo, "correlation", provisioner).change(
+            "CLU-test", "approve", {"version": 1, "comments": "approved"}
+        )
+    assert exc.value.code == "GITHUB_AUTHORIZATION_REQUIRED"
+    assert value["status"] == "UNDER_REVIEW"
+    assert "approved" not in value["workflow"]
+    repo.save.assert_not_called()
     provisioner.start.assert_not_called()
 
 
