@@ -3250,15 +3250,53 @@ export function ClusterRequestPage({ id }: { id: string }) {
   const systemRepository = objectValue(platformBaseline.repository);
   const canApproveCluster = hasPermission(identity, "cluster.approve");
   const organization = textValue(systemRepository.organization, "").trim();
-  const githubAuthorizationRequired = needsGitHubConnection(
-    row.status,
-    organization,
-    textValue(systemRepository.connectionStatus, ""),
-    systemRepository.ownerVerified === true,
-  );
+  const githubAuthorizationRequired =
+    needsGitHubConnection(
+      row.status,
+      organization,
+      textValue(systemRepository.connectionStatus, ""),
+      systemRepository.ownerVerified === true,
+    ) ||
+    (row.status === "UNDER_REVIEW" &&
+      !!organization &&
+      error instanceof ApiError &&
+      error.code === "GITHUB_AUTHORIZATION_REQUIRED");
   const reviewNeedsGitHub =
     githubAuthorizationRequired &&
     ["UNDER_REVIEW", "APPROVED"].includes(row.status);
+  const githubAccessError =
+    error instanceof ApiError &&
+    [
+      "GITHUB_INSTALLATION_NOT_VERIFIED",
+      "GITHUB_ORGANIZATION_MISMATCH",
+      "GITHUB_APP_PERMISSIONS_INSUFFICIENT",
+      "GITHUB_AUTHORIZATION_REQUIRED",
+      "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
+      "GITHUB_NEW_REPOSITORY_ACCESS_FAILED",
+      "GITHUB_REPOSITORY_PROVISIONING_FAILED",
+      "GITHUB_REPOSITORY_CHECK_UNAVAILABLE",
+      "GITHUB_APP_AUTHENTICATION_FAILED",
+      "SYSTEM_REPOSITORY_MISMATCH",
+      "GITHUB_REPOSITORY_NOT_PRIVATE",
+    ].includes(error.code);
+  const githubSettingsUrl =
+    error instanceof ApiError &&
+    typeof error.details?.githubSettingsUrl === "string" &&
+    /^https:\/\/github\.com\/organizations\/[A-Za-z0-9-]+\/settings\/installations\/[1-9][0-9]*$/.test(
+      error.details.githubSettingsUrl,
+    )
+      ? error.details.githubSettingsUrl
+      : undefined;
+  const githubReady =
+    systemRepository.status === "ACTIVE" &&
+    systemRepository.ownerVerified === true &&
+    Boolean(systemRepository.accessVerifiedAt) &&
+    !githubAccessError;
+  const githubPreparationRequired =
+    row.status === "UNDER_REVIEW" &&
+    !!organization &&
+    !reviewNeedsGitHub &&
+    !githubReady;
   const nodeGroups = arrayValue(configuration.nodeGroups);
   const recordedSystemGroup = nodeGroups.find(
     (group, index) =>
@@ -3904,7 +3942,7 @@ export function ClusterRequestPage({ id }: { id: string }) {
     setBusy(true);
     setError(undefined);
     try {
-      await clusters.action(
+      const changed = await clusters.action(
         id,
         action,
         row.version,
@@ -3919,6 +3957,45 @@ export function ClusterRequestPage({ id }: { id: string }) {
       );
       setActionComments("");
       setReviewedPlan("");
+      // Review and repository preparation are separate governed operations.
+      // Keep the review state even if GitHub subsequently rejects preparation.
+      if (
+        action === "review" &&
+        changed?.status === "UNDER_REVIEW" &&
+        canApproveCluster &&
+        organization
+      ) {
+        queryClient.setQueryData(["cluster", id], changed);
+        try {
+          const prepared = await clusters.prepareGitHubRepository(
+            id,
+            changed.version,
+          );
+          queryClient.setQueryData(["cluster", id], prepared);
+        } catch (caught) {
+          // The first cluster in an organization legitimately needs owner consent.
+          // If the record claimed authorization, surface the live rejection too.
+          if (!(
+            caught instanceof ApiError &&
+            caught.code === "GITHUB_AUTHORIZATION_REQUIRED" &&
+            systemRepository.connectionStatus !== "ACTIVE"
+          ))
+            throw caught;
+        }
+      }
+      await query.refetch();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const prepareGitHubRepository = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const prepared = await clusters.prepareGitHubRepository(id, row.version);
+      queryClient.setQueryData(["cluster", id], prepared);
       await query.refetch();
     } catch (caught) {
       setError(caught);
@@ -4160,6 +4237,8 @@ export function ClusterRequestPage({ id }: { id: string }) {
           "INSTALLATION_LOOKUP",
           "REGISTERED_REPOSITORY_TOKEN",
           "REGISTERED_REPOSITORY_READ",
+          "NEW_REPOSITORY_TOKEN",
+          "NEW_REPOSITORY_READ",
           "PROVISIONING_TOKEN",
           "REPOSITORY_CREATE",
           "EXISTING_REPOSITORY_READ",
@@ -6464,7 +6543,9 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     : row.status === "SUBMITTED"
                       ? "Begin independent review"
                       : row.status === "UNDER_REVIEW"
-                        ? "Record review decision"
+                        ? githubPreparationRequired
+                          ? "Verify GitHub repository access"
+                          : "Record review decision"
                         : row.status === "PLAN_RUNNING"
                           ? "Terraform checks are running"
                           : row.status === "PLAN_READY"
@@ -6498,16 +6579,35 @@ export function ClusterRequestPage({ id }: { id: string }) {
                         : ""}
                     </p>
                     <p>
-                      {systemRepository.connectionStatus === "ACTIVE" &&
+                      {!githubAuthorizationRequired &&
+                      systemRepository.connectionStatus === "ACTIVE" &&
                       systemRepository.ownerVerified === true
-                        ? "Organization owner authorization is recorded. Live repository access still needs verification before planning."
+                        ? githubReady
+                          ? "Repository access verified. Approval rechecks access before planning."
+                          : "Organization owner authorization is recorded. Navigan prepares and verifies the repository during review."
                         : "Organization owner authorization is required before planning. The platform architect can connect during review."}
                     </p>
-                    <p>
-                      Confirm repository access (or permission to create it) and
-                      approved GitHub App permissions with the organization
-                      owner before submitting or approving this request.
-                    </p>
+                    {githubReady && (
+                      <p>
+                        Last verified:{" "}
+                        {new Date(
+                          systemRepository.accessVerifiedAt as string,
+                        ).toLocaleString()}
+                      </p>
+                    )}
+                    {githubSettingsUrl && (
+                      <p>
+                        <a
+                          href={githubSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Open GitHub App repository access settings
+                        </a>
+                        . Ask the organization owner to select the exact
+                        repository above, save, then recheck access in Navigan.
+                      </p>
+                    )}
                   </div>
                 )}
               {needsAccessPlan && certificationPassed && (
@@ -6619,16 +6719,29 @@ export function ClusterRequestPage({ id }: { id: string }) {
                     {row.status === "APPROVED" ? " and start planning" : ""}
                   </button>
                 )}
+                {canApproveCluster && githubPreparationRequired && (
+                  <Button
+                    disabled={busy}
+                    onClick={() => void prepareGitHubRepository()}
+                  >
+                    {githubAccessError
+                      ? "Recheck GitHub repository access"
+                      : "Prepare and verify GitHub repository"}
+                  </Button>
+                )}
                 {canApproveCluster &&
                   row.status === "UNDER_REVIEW" &&
                   !githubAuthorizationRequired &&
                   organization &&
+                  githubAccessError &&
                   error instanceof ApiError &&
                   [
                     "GITHUB_INSTALLATION_NOT_VERIFIED",
                     "GITHUB_ORGANIZATION_MISMATCH",
                     "GITHUB_APP_PERMISSIONS_INSUFFICIENT",
+                    "GITHUB_AUTHORIZATION_REQUIRED",
                     "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
+                    "GITHUB_NEW_REPOSITORY_ACCESS_FAILED",
                     "GITHUB_REPOSITORY_PROVISIONING_FAILED",
                   ].includes(error.code) && (
                     <Button
@@ -6665,47 +6778,52 @@ export function ClusterRequestPage({ id }: { id: string }) {
                   </details>
                 )}
                 {!reviewNeedsGitHub &&
-                  actions.map((action) => (
-                    <button
-                      key={action}
-                      disabled={
-                        busy ||
-                        (["reject", "delete"].includes(action) &&
-                          !actionComments.trim()) ||
-                        (action === "plan" &&
-                          recoveryRequested &&
-                          !recoveryReady) ||
-                        (action === "apply" &&
-                          (!planConfirmed || (!!recovery && !canOperate)))
-                      }
-                      className={
-                        ["reject", "delete"].includes(action)
-                          ? "button button-danger"
-                          : "button button-primary"
-                      }
-                      onClick={() => void act(action)}
-                    >
-                      {action === "plan"
-                        ? recoveryRequested
-                          ? "Generate recovery plan"
-                          : "Generate certified plan"
-                        : action === "apply"
-                          ? "Apply certified plan"
-                          : action === "review"
-                            ? "Start review"
-                            : action === "stop"
-                              ? "Stop worker capacity"
-                              : action === "start"
-                                ? "Start worker capacity"
-                                : action === "delete"
-                                  ? "Delete cluster"
-                                  : action === "approve"
-                                    ? "Approve and generate plan"
-                                    : action.replace(/^./, (letter) =>
-                                        letter.toUpperCase(),
-                                      )}
-                    </button>
-                  ))}
+                  actions
+                    .filter(
+                      (action) =>
+                        action !== "approve" || !githubPreparationRequired,
+                    )
+                    .map((action) => (
+                      <button
+                        key={action}
+                        disabled={
+                          busy ||
+                          (["reject", "delete"].includes(action) &&
+                            !actionComments.trim()) ||
+                          (action === "plan" &&
+                            recoveryRequested &&
+                            !recoveryReady) ||
+                          (action === "apply" &&
+                            (!planConfirmed || (!!recovery && !canOperate)))
+                        }
+                        className={
+                          ["reject", "delete"].includes(action)
+                            ? "button button-danger"
+                            : "button button-primary"
+                        }
+                        onClick={() => void act(action)}
+                      >
+                        {action === "plan"
+                          ? recoveryRequested
+                            ? "Generate recovery plan"
+                            : "Generate certified plan"
+                          : action === "apply"
+                            ? "Apply certified plan"
+                            : action === "review"
+                              ? "Start review"
+                              : action === "stop"
+                                ? "Stop worker capacity"
+                                : action === "start"
+                                  ? "Start worker capacity"
+                                  : action === "delete"
+                                    ? "Delete cluster"
+                                    : action === "approve"
+                                      ? "Approve and generate plan"
+                                      : action.replace(/^./, (letter) =>
+                                          letter.toUpperCase(),
+                                        )}
+                      </button>
+                    ))}
               </div>
               {actions.length === 0 && !githubAuthorizationRequired && (
                 <p className="notice">

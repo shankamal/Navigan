@@ -45,8 +45,12 @@ function panel(
       platformBaseline: {
         repository: {
           organization: "sample-org",
+          name: "sample-system",
           connectionStatus,
           ownerVerified,
+          ...(status === "UNDER_REVIEW" && ownerVerified
+            ? { status: "ACTIVE", accessVerifiedAt: "2026-12-23T00:00:00Z" }
+            : {}),
         },
       },
     },
@@ -753,24 +757,29 @@ it("shows stored owner authorization as advisory before submission", () => {
   const { view } = panel("DRAFT", "ACTIVE", engineer);
   expect(view.getByText("GitHub repository readiness")).toBeInTheDocument();
   expect(
-    view.getByText(/Live repository access still needs verification/),
+    view.getByText(
+      /Navigan prepares and verifies the repository during review/,
+    ),
   ).toBeInTheDocument();
   expect(view.getByRole("button", { name: "Submit" })).toBeEnabled();
   expect(view.queryByRole("button", { name: /Connect sample-org/ })).toBeNull();
 });
 
 it("shows a safe approval failure stage, preserves review, and offers governed reconnect", async () => {
-  const action = vi
-    .spyOn(clusters, "action")
-    .mockRejectedValueOnce(
-      new ApiError(
-        "Restore access to the original private repository.",
-        409,
-        "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
-        "safe-reference",
-        { githubStage: "REGISTERED_REPOSITORY_TOKEN", githubStatus: 404 },
-      ),
-    );
+  const action = vi.spyOn(clusters, "action").mockRejectedValueOnce(
+    new ApiError(
+      "Restore access to the original private repository.",
+      409,
+      "GITHUB_REGISTERED_REPOSITORY_ACCESS_FAILED",
+      "safe-reference",
+      {
+        githubStage: "REGISTERED_REPOSITORY_TOKEN",
+        githubStatus: 404,
+        githubSettingsUrl:
+          "https://github.com/organizations/sample-org/settings/installations/12",
+      },
+    ),
+  );
   try {
     const { view, page, client } = panel("UNDER_REVIEW", "ACTIVE");
     fireEvent.click(
@@ -791,10 +800,162 @@ it("shows a safe approval failure stage, preserves review, and offers governed r
       "UNDER_REVIEW",
     );
     expect(
+      view.getByRole("button", { name: "Recheck GitHub repository access" }),
+    ).toBeEnabled();
+    expect(
+      view.getByRole("link", {
+        name: "Open GitHub App repository access settings",
+      }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/organizations/sample-org/settings/installations/12",
+    );
+    expect(
+      view.queryByRole("button", { name: "Approve and generate plan" }),
+    ).toBeNull();
+    expect(
       view.queryByRole("button", { name: "Apply certified plan" }),
     ).toBeNull();
     expect(action).toHaveBeenCalledOnce();
   } finally {
     action.mockRestore();
+  }
+});
+
+it.each(["ACTIVE", "AUTHORIZATION_REQUIRED"])(
+  "automatically reuses a live organization connection when review starts (%s recorded)",
+  async (recorded) => {
+    const { view, client } = panel("SUBMITTED", recorded);
+    const initial = client.getQueryData<Cluster>(["cluster", "CLU-test"])!;
+    const reviewed = { ...initial, status: "UNDER_REVIEW", version: 2 };
+    const prepared = {
+      ...reviewed,
+      version: 3,
+      configuration: {
+        ...reviewed.configuration,
+        platformBaseline: {
+          repository: {
+            organization: "sample-org",
+            name: "sample-system",
+            ownerVerified: true,
+            connectionStatus: "ACTIVE",
+            status: "ACTIVE",
+            accessVerifiedAt: "2026-12-29T00:00:00Z",
+          },
+        },
+      },
+    };
+    const review = vi.spyOn(clusters, "action").mockResolvedValueOnce(reviewed);
+    const prepare = vi
+      .spyOn(clusters, "prepareGitHubRepository")
+      .mockResolvedValueOnce(prepared);
+    const get = vi.spyOn(clusters, "get").mockResolvedValue(prepared);
+    try {
+      fireEvent.click(view.getByRole("button", { name: "Start review" }));
+      await waitFor(() => expect(prepare).toHaveBeenCalledWith("CLU-test", 2));
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: "Approve and generate plan" }),
+        ).toBeEnabled(),
+      );
+      expect(review).toHaveBeenCalledOnce();
+      expect(view.getByText(/Repository access verified/)).toBeInTheDocument();
+      expect(
+        client.getQueryData<Cluster>(["cluster", "CLU-test"])?.status,
+      ).toBe("UNDER_REVIEW");
+    } finally {
+      review.mockRestore();
+      prepare.mockRestore();
+      get.mockRestore();
+    }
+  },
+);
+
+it("offers repository preparation before approval for a resumed review without verified access", async () => {
+  const { view, client } = panel("UNDER_REVIEW", "ACTIVE", architect, true, {
+    configuration: {
+      platformBaseline: {
+        repository: {
+          organization: "sample-org",
+          name: "sample-system",
+          connectionStatus: "ACTIVE",
+          ownerVerified: true,
+        },
+      },
+    },
+  });
+  const initial = client.getQueryData<Cluster>(["cluster", "CLU-test"])!;
+  const next = {
+    ...initial,
+    version: 2,
+    configuration: {
+      platformBaseline: {
+        repository: {
+          organization: "sample-org",
+          name: "sample-system",
+          connectionStatus: "ACTIVE",
+          ownerVerified: true,
+          status: "ACTIVE",
+          accessVerifiedAt: "2026-12-29T00:00:00Z",
+        },
+      },
+    },
+  };
+  const prepare = vi
+    .spyOn(clusters, "prepareGitHubRepository")
+    .mockResolvedValueOnce(next);
+  const get = vi.spyOn(clusters, "get").mockResolvedValue(next);
+  try {
+    expect(
+      view.queryByRole("button", { name: "Approve and generate plan" }),
+    ).toBeNull();
+    fireEvent.click(
+      view.getByRole("button", {
+        name: "Prepare and verify GitHub repository",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Approve and generate plan" }),
+      ).toBeEnabled(),
+    );
+    expect(prepare).toHaveBeenCalledWith("CLU-test", 1);
+  } finally {
+    prepare.mockRestore();
+    get.mockRestore();
+  }
+});
+
+it("guides first-time organization authorization without falsely approving or reporting an error", async () => {
+  const { view, client } = panel("SUBMITTED", "AUTHORIZATION_REQUIRED");
+  const initial = client.getQueryData<Cluster>(["cluster", "CLU-test"])!;
+  const reviewed = { ...initial, status: "UNDER_REVIEW", version: 2 };
+  const review = vi.spyOn(clusters, "action").mockResolvedValueOnce(reviewed);
+  const prepare = vi
+    .spyOn(clusters, "prepareGitHubRepository")
+    .mockRejectedValueOnce(
+      new ApiError(
+        "Connect the organization",
+        409,
+        "GITHUB_AUTHORIZATION_REQUIRED",
+      ),
+    );
+  const get = vi.spyOn(clusters, "get").mockResolvedValue(reviewed);
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Start review" }));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Connect sample-org" }),
+      ).toBeEnabled(),
+    );
+    expect(prepare).toHaveBeenCalledWith("CLU-test", 2);
+    expect(
+      view.queryByRole("button", { name: "Approve and generate plan" }),
+    ).toBeNull();
+    expect(view.queryByText("Connect the organization")).toBeNull();
+  } finally {
+    review.mockRestore();
+    prepare.mockRestore();
+    get.mockRestore();
   }
 });

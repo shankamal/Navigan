@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { readGitHubReturn } from "@/modules/cluster-management/github-authorization";
 import { clusters } from "@/modules/cluster-management/service";
 import { ErrorNotice, Loading, PageHeading } from "@/shared/components/ui";
+import { ApiError } from "@/shared/api/client";
 
 export default function GitHubAppCallbackPage() {
   const router = useRouter();
@@ -43,6 +44,14 @@ export default function GitHubAppCallbackPage() {
     void complete().catch(setError);
   }, [parameters, router]);
 
+  const settingsUrl =
+    error instanceof ApiError &&
+    typeof error.details?.githubSettingsUrl === "string" &&
+    /^https:\/\/github\.com\/organizations\/[A-Za-z0-9-]+\/settings\/installations\/[1-9][0-9]*$/.test(
+      error.details.githubSettingsUrl,
+    )
+      ? error.details.githubSettingsUrl
+      : undefined;
   return (
     <>
       <PageHeading
@@ -59,6 +68,15 @@ export default function GitHubAppCallbackPage() {
       {error ? (
         <>
           <ErrorNotice error={error} />
+          {settingsUrl && (
+            <p className="notice">
+              <a href={settingsUrl} target="_blank" rel="noopener noreferrer">
+                Open GitHub App repository access settings
+              </a>
+              . Restore access to the exact repository, then return and
+              reconnect.
+            </p>
+          )}
           <Link className="button button-primary" href={returnTo}>
             {returnTo === "/clusters"
               ? "Back to clusters"

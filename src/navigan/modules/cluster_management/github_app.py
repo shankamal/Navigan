@@ -172,7 +172,14 @@ class GitHubApp:
                 "before retrying. Do not change AWS permissions or create a replacement repository.",
                 details,
             )
-        if stage in {"REGISTERED_REPOSITORY_TOKEN", "REGISTERED_REPOSITORY_READ"}:
+        if stage in {"NEW_REPOSITORY_TOKEN", "NEW_REPOSITORY_READ"}:
+            message = (
+                "The new private repository exists, but GitHub has not granted the app scoped access. "
+                "Ask the organization owner to include this exact repository in the installation, then recheck. "
+                "Do not create a replacement repository."
+            )
+            code = "GITHUB_NEW_REPOSITORY_ACCESS_FAILED"
+        elif stage in {"REGISTERED_REPOSITORY_TOKEN", "REGISTERED_REPOSITORY_READ"}:
             message = (
                 "GitHub rejected the registered repository access check. "
                 "Ask the organization owner to verify that the original private repository still exists "
@@ -205,17 +212,27 @@ class GitHubApp:
             raise self._repository_diagnostic(error, stage) from None
 
     def ensure_private_repository(self, installation_id, organization, name, *, registered=False):
-        if registered:
-            # A rename or transfer must never cause a second repository to be created.
-            token = self._repository_call(
-                "REGISTERED_REPOSITORY_TOKEN", self.repository_token, installation_id, name
-            )["token"]
-            repository = self._repository_call(
-                "REGISTERED_REPOSITORY_READ", self._request,
-                "GET", f"/repos/{organization}/{name}", token,
-            )
-        else:
-            repository = self._create_or_find_repository(installation_id, organization, name)
+        created = None
+        if not registered:
+            created = self._create_or_find_repository(installation_id, organization, name)
+            self._validate_private_repository(created, organization, name)
+        # A creation response or installation-wide read is not proof that a
+        # repository-scoped installation token can access this exact repository.
+        # Registered repositories are never recreated on lookup failure.
+        stage = "REGISTERED_REPOSITORY" if registered else "NEW_REPOSITORY"
+        token = self._repository_call(
+            f"{stage}_TOKEN", self.repository_token, installation_id, name
+        )["token"]
+        repository = self._repository_call(
+            f"{stage}_READ", self._request, "GET", f"/repos/{organization}/{name}", token,
+        )
+        self._validate_private_repository(repository, organization, name)
+        if created is not None and repository["id"] != created["id"]:
+            raise ApiError(409, "SYSTEM_REPOSITORY_MISMATCH", "GitHub returned a different system repository.")
+        return repository
+
+    @staticmethod
+    def _validate_private_repository(repository, organization, name):
         if repository.get("private") is not True or repository.get("visibility", "private") != "private":
             raise ApiError(
                 409, "GITHUB_REPOSITORY_NOT_PRIVATE", "The system repository must be private.",
@@ -227,8 +244,6 @@ class GitHubApp:
             raise ApiError(
                 409, "SYSTEM_REPOSITORY_MISMATCH", "GitHub returned a different system repository.",
             )
-        return repository
-
     def _create_or_find_repository(self, installation_id, organization, name):
         token = self._repository_call(
             "PROVISIONING_TOKEN", self.installation_token, installation_id

@@ -111,6 +111,7 @@ def test_connect_private_system_repo_and_only_resume_preapproved_plan(flow, stat
     assert result["clusterVersion"] == 2
     assert value["configuration"]["platformBaseline"]["repository"]["connectionStatus"] == "ACTIVE"
     assert value["configuration"]["platformBaseline"]["repository"]["ownerVerified"] is True
+    assert value["configuration"]["platformBaseline"]["repository"]["accessVerifiedAt"]
     app.ensure_private_repository.assert_called_once_with(12, "keystone", "demo-system", registered=False)
     if status == "APPROVED":
         assert value["status"] == "PLAN_RUNNING"
@@ -188,16 +189,19 @@ def test_created_or_existing_repository_is_private_and_exact(existing, change):
     app = GitHubApp(MagicMock())
     app.installation_token = MagicMock(return_value="test-only")
     result = {"id": 2, "full_name": "Org/demo", "private": True, "html_url": "https://github.com/Org/demo", **change}
-    app._request = MagicMock(side_effect=([ApiError(422, "EXISTS", "Exists")] if existing else []) + [result])
+    app.repository_token = MagicMock(return_value={"token": "scoped-token"})
+    app._request = MagicMock(side_effect=([ApiError(422, "EXISTS", "Exists")] if existing else []) + [result, result])
     if change:
         with pytest.raises(ApiError):
             app.ensure_private_repository(12, "org", "demo")
     else:
         assert app.ensure_private_repository(12, "org", "demo") == result
+        app.repository_token.assert_called_once_with(12, "demo")
+        assert app._request.call_args_list[-1].args == ("GET", "/repos/org/demo", "scoped-token")
     assert app._request.call_args_list[0].args[3]["private"] is True
 
 
-@pytest.mark.parametrize("route", ["authorize", "complete"])
+@pytest.mark.parametrize("route", ["authorize", "complete", "prepare"])
 @pytest.mark.parametrize("grants,customer", [(set(), "CUS-test"), ({"cluster.approve"}, "CUS-other")])
 def test_revoked_access_denied_before_idempotency_replay(flow, monkeypatch, route, grants, customer):
     service, _, _ = flow
@@ -211,12 +215,14 @@ def test_revoked_access_denied_before_idempotency_replay(flow, monkeypatch, rout
     monkeypatch.setattr(handler, "CustomerRepository", lambda *_: cache)
     monkeypatch.setattr(handler, "AccessEvaluator", lambda _: evaluator)
     result = handler.lambda_handler({
-        "rawPath": f"/api/v1/clusters/CLU-test/github/{route}",
+        "rawPath": f"/api/v1/clusters/CLU-test/github/{'authorize' if route == 'prepare' else route}",
         "headers": {"Content-Type": "application/json", "Idempotency-Key": "replay-key", "If-Match": "1"},
         "requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {
             "sub": "architect", "roles": ["PLATFORM_ARCHITECT"], "customer_ids": ["CUS-test"],
         }}}},
-        "body": json.dumps(callback() if route == "complete" else {"version": 1}),
+        "body": json.dumps(callback() if route == "complete" else {
+            "version": 1, **({"prepareRepository": True} if route == "prepare" else {}),
+        }),
     }, None)
     assert result["statusCode"] == 403
     cache.idempotency_get.assert_not_called()
@@ -370,5 +376,87 @@ def test_registered_repository_failure_does_not_save_approval_or_start_plan(flow
     app.ensure_private_repository.assert_called_once_with(12, "keystone", "demo-system", registered=True)
     service.repo.save.assert_not_called()
     service.repo.record.assert_not_called()
+    service.repo.mark_system_repository_active.assert_not_called()
+    service.provisioner.start.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["TOKEN", "READ", "ID"])
+def test_new_repository_requires_scoped_token_read_and_identical_id(stage):
+    app = GitHubApp(MagicMock())
+    exact = {"id": 123, "full_name": "org/demo", "private": True,
+             "html_url": "https://github.com/org/demo"}
+    app.installation_token = MagicMock(return_value="provisioning-token")
+    failure = ApiError(422, "GITHUB_API_REQUEST_FAILED", "provider details")
+    app.repository_token = MagicMock(
+        side_effect=failure if stage == "TOKEN" else None,
+        return_value={"token": "scoped-token"},
+    )
+    app._request = MagicMock(side_effect=[exact, failure if stage == "READ" else {**exact, "id": 456}])
+    with pytest.raises(ApiError) as exc:
+        app.ensure_private_repository(12, "org", "demo")
+    if stage == "ID":
+        assert exc.value.code == "SYSTEM_REPOSITORY_MISMATCH"
+    else:
+        assert exc.value.code == "GITHUB_NEW_REPOSITORY_ACCESS_FAILED"
+        assert exc.value.details["githubStage"] == f"NEW_REPOSITORY_{stage}"
+    assert sum(call.args[0] == "POST" for call in app._request.call_args_list) == 1
+    app.repository_token.assert_called_once_with(12, "demo")
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_existing_owner_connection_prepares_repository_without_oauth_or_approval(flow, registered):
+    service, app, value = flow
+    value["workflow"] = {"submitted": {"by": "engineer"}}
+    if registered:
+        service.repo.system_repository.return_value["repository_id"] = 123
+    service.repo.active_github_connection.return_value = {
+        "connection_id": "GHC-test", "installation_id": 12,
+        "permissions": {"_naviganOwner": {"organizationId": 9}},
+    }
+    result = service.begin_github_authorization("CLU-test", {"version": 1, "prepareRepository": True}, app)
+    assert result["status"] == "UNDER_REVIEW"
+    assert result["version"] == 2
+    assert "approved" not in value["workflow"]
+    assert value["configuration"]["platformBaseline"]["repository"]["accessVerifiedAt"]
+    app.installation.assert_called_once_with(12)
+    app.ensure_private_repository.assert_called_once_with(12, "keystone", "demo-system", registered=registered)
+    service.repo.begin_github_authorization.assert_not_called()
+    service.repo.complete_github_authorization.assert_not_called()
+    service.provisioner.start.assert_not_called()
+    service.repo.record.assert_called_once()
+
+
+@pytest.mark.parametrize("case,code", [
+    ("missing", "GITHUB_AUTHORIZATION_REQUIRED"),
+    ("author", "INDEPENDENT_REVIEW_REQUIRED"),
+    ("active", "GITHUB_READINESS_NOT_AVAILABLE"),
+    ("wrong-owner", "GITHUB_ORGANIZATION_MISMATCH"),
+    ("denied", "GITHUB_NEW_REPOSITORY_ACCESS_FAILED"),
+])
+def test_preparation_stays_unapproved_on_failure(flow, case, code):
+    service, app, value = flow
+    value["workflow"] = {"submitted": {"by": "engineer"}}
+    connection = {"connection_id": "GHC-test", "installation_id": 12,
+                  "permissions": {"_naviganOwner": {"organizationId": 9}}}
+    service.repo.active_github_connection.return_value = connection
+    if case == "missing":
+        service.repo.active_github_connection.return_value = None
+    elif case == "author":
+        value["created_by"] = "architect"
+    elif case == "active":
+        value["status"] = "ACTIVE"
+    elif case == "wrong-owner":
+        connection["permissions"]["_naviganOwner"]["organizationId"] = 99
+    elif case == "denied":
+        app.ensure_private_repository.side_effect = ApiError(
+            409, code, "Restore exact access", {"githubStage": "NEW_REPOSITORY_TOKEN", "githubStatus": 422})
+    with pytest.raises(ApiError) as exc:
+        service.begin_github_authorization("CLU-test", {"version": 1, "prepareRepository": True}, app)
+    assert exc.value.code == code
+    if case == "denied":
+        assert exc.value.details["githubSettingsUrl"] == "https://github.com/organizations/keystone/settings/installations/12"
+    assert value["version"] == 1
+    assert "approved" not in value["workflow"]
+    service.repo.save.assert_not_called()
     service.repo.mark_system_repository_active.assert_not_called()
     service.provisioner.start.assert_not_called()
