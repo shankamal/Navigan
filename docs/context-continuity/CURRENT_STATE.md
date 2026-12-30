@@ -1,5 +1,10 @@
 # Navigan current state
 
+## 30 December 2026 — PR123 seamless AWS discovery onboarding (implementation and CI approved)
+
+See [PR123 AWS account onboarding checkpoint](PR123_AWS_ACCOUNT_ONBOARDING.md) for the complete reviewed scope, prior verified deployment, Treadstone pending authorization, customer browser-only workflow, local test results, CI/merge/PROD gates and pending automated offboarding/provisioning backlog. No merge or PROD execution authorized. This checkpoint supersedes the PR122 next-step instructions below; preserve earlier history.
+
+
 ## 30 December 2026 — PR122 AWS account registration hotfix candidate reviewed; publication and CI approved
 
 User approved the narrow PR122 correction and CI following Treadstone's guided registration failure, not merge or PROD execution. GitHub main verified at 4634c0522eefa645c63da5802503941969157346 (PR121 merged; operator-verified frontend task 134, deployment receipt 16cd09941681416a70cbf13c2055119fbcef41dbee0da23d4fda719622f4dfc2). Main cloud_connections.py blob matches the PR120 deploy-pinned source; reviewed one-line change restores the Secrets Manager Key/Value tags; no API/DB/IAM/frontend/Terraform changes. Two SDK input-model regression cases (new customer with and without historical offboarded account) reproduced the exact 503 on the old source and passed after correction. Focused cloud-connection suite 30 passed; combined cloud connection and environment tests 73 passed. Tests use offline botocore 1.40.30 schema and mock AWS; no actual requests, secrets or customer resources accessed. New source SHA256 ebecf0b9f08897af5a766a68bb2587d8c0569f1ef7fefc3a652233d8cfb3c05e. Publish reviewed source/test plus continuity only; await CI and explicit merge approval, then prepare a backend-only EnvironmentFunction release reusing the live ZIP and existing rollback artifacts. Prior offboarded history and dedicated resource cleanup preserved. Resume Treadstone guided setup only after verified deployment. Deferred automated dual-mode offboarding remains MUST-DO, out of scope.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CloudCog,
@@ -49,6 +49,12 @@ export function CustomerCloudAccounts({
   const [setup, setSetup] =
     useState<Awaited<ReturnType<typeof cloudConnections.create>>>();
   const [busy, setBusy] = useState(false);
+  const [autoVerify, setAutoVerify] = useState<{
+    id: string;
+    deadline: number;
+  }>();
+  const verifying = useRef(false);
+  const [linkPreparedAt, setLinkPreparedAt] = useState(0);
   const [planPrompt, setPlanPrompt] = useState<{
     customerId: string;
     accountId: string;
@@ -113,6 +119,7 @@ export function CustomerCloudAccounts({
     }
   }
   const reset = () => {
+    setAutoVerify(undefined);
     setPlanPrompt(undefined);
     setSetup(undefined);
     setExternal("");
@@ -136,6 +143,7 @@ export function CustomerCloudAccounts({
     setError(undefined);
     setNotice("");
     setSetup(undefined);
+    setAutoVerify(undefined);
     try {
       const result = await cloudConnections.create({
         customerId,
@@ -146,6 +154,7 @@ export function CustomerCloudAccounts({
         ...(acknowledged ? { acknowledgeFreePlan: true } : {}),
       });
       setSetup(result.setup ? result : undefined);
+      setLinkPreparedAt(Date.now());
       if (result.status === "VERIFIED") {
         reset();
         setNotice("AWS account verified and available to new environments.");
@@ -189,7 +198,10 @@ export function CustomerCloudAccounts({
       setBusy(false);
     }
   }
-  async function verify(id: string, acknowledged = false) {
+  async function verify(id: string, acknowledged = false, automatic = false) {
+    if (verifying.current) return;
+    verifying.current = true;
+    if (!automatic) setAutoVerify(undefined);
     setBusy(true);
     setError(undefined);
     setNotice("");
@@ -208,6 +220,10 @@ export function CustomerCloudAccounts({
         error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED"
           ? accountPlanSchema.safeParse(error.details?.accountPlan)
           : undefined;
+      if (automatic && error.code === "CLOUD_CONNECTION_NOT_AUTHORIZED") {
+        return; // AWS stack creation is still pending; retry within the bounded window.
+      }
+      setAutoVerify(undefined);
       if (
         error.code === "FREE_PLAN_ACKNOWLEDGEMENT_REQUIRED" &&
         plan?.success
@@ -223,9 +239,89 @@ export function CustomerCloudAccounts({
         });
       } else setError(error);
     } finally {
+      verifying.current = false;
       setBusy(false);
     }
   }
+
+  const checkAuthorization = useEffectEvent((id: string) => {
+    if (!busy && open && canEngineer && setup?.connectionId === id) {
+      void verify(id, false, true);
+    }
+  });
+  useEffect(() => {
+    if (!autoVerify || !open || setup?.connectionId !== autoVerify.id) return;
+    const timer = window.setInterval(() => {
+      if (Date.now() >= autoVerify.deadline) {
+        setAutoVerify(undefined);
+        setNotice(
+          "Automatic checking paused. After AWS creates the role, select Verify connection.",
+        );
+        return;
+      }
+      checkAuthorization(autoVerify.id);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [autoVerify, open, setup?.connectionId, customerId]);
+
+  function beginAuthorizationCheck() {
+    if (setup) {
+      setError(undefined);
+      setNotice("");
+      setAutoVerify({
+        id: setup.connectionId,
+        deadline: Date.now() + 5 * 60 * 1000,
+      });
+    }
+  }
+
+  function downloadAuthorizationTemplate() {
+    const data = setup?.setup?.authorization?.template;
+    if (!data) return;
+    const url = URL.createObjectURL(
+      new Blob([data], { type: "application/json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "navigan-discovery-role.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    beginAuthorizationCheck();
+  }
+
+  function validAuthorizationLink() {
+    const expiry = setup?.setup?.authorization?.expiresInSeconds ?? 0;
+    if (!expiry || Date.now() >= linkPreparedAt + expiry * 1000 - 15000) {
+      setNotice(
+        "Authorization link expired. Select Refresh authorization link or use the template.",
+      );
+      return false;
+    }
+    return true;
+  }
+  function launchAuthorization(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (!validAuthorizationLink()) {
+      event.preventDefault();
+      return;
+    }
+    beginAuthorizationCheck();
+  }
+
+  async function copyAuthorizationLink() {
+    if (!awsLaunchUrl || !validAuthorizationLink()) return;
+    try {
+      await navigator.clipboard.writeText(awsLaunchUrl);
+      beginAuthorizationCheck();
+      setNotice(
+        "Authorization link copied. Share privately with the customer AWS administrator.",
+      );
+    } catch {
+      setNotice(
+        "Unable to copy the link. Open it directly or use the template.",
+      );
+    }
+  }
+
   function downloadSetup() {
     if (!setup?.setup) return;
     const data = {
@@ -246,6 +342,24 @@ export function CustomerCloudAccounts({
     a.download = "navigan-discovery-inputs.json";
     a.click();
     URL.revokeObjectURL(url);
+  }
+  const authorization = setup?.setup?.authorization;
+  let awsLaunchUrl: string | undefined;
+  if (authorization?.launchUrl && setup) {
+    try {
+      const url = new URL(authorization.launchUrl);
+      if (
+        url.origin ===
+          `https://${setup.defaultRegion}.console.aws.amazon.com` &&
+        url.pathname === "/cloudformation/home" &&
+        url.hash.startsWith("#/stacks/quickcreate?") &&
+        !url.username &&
+        !url.password
+      )
+        awsLaunchUrl = authorization.launchUrl;
+    } catch {
+      /* Use the browser template upload instead. */
+    }
   }
   if (planPrompt && planPrompt.customerId === customerId) {
     return (
@@ -725,41 +839,152 @@ export function CustomerCloudAccounts({
                   previous Navigan discovery grants before verifying.
                 </p>
               )}
-              <ol className="cloud-setup-steps">
-                <li>
-                  Download the guided setup package and discovery inputs. Keep
-                  the inputs private.
-                </li>
-                <li>
-                  Have the customer AWS administrator use the existing Terraform
-                  setup instructions with these inputs. Review the exact plan
-                  and authorize changes before applying. Do not replace existing
-                  Terraform state or use root credentials for automation.
-                </li>
-                <li>
-                  After the discovery role is established, verify the
-                  connection.
-                </li>
-              </ol>
-              <p className="muted">
-                Expected customer role: <code>{setup.roleArn}</code>. These
-                inputs are a discovery-only fragment, not a complete Terraform
-                plan; provisioning uses a separate External ID.
-              </p>
+              {authorization ? (
+                <>
+                  <p>
+                    Ask the customer AWS administrator to complete authorization
+                    in the AWS console. No CLI, scripts or access keys are
+                    needed.
+                  </p>
+                  <ol className="cloud-setup-steps">
+                    <li>
+                      Sign in to AWS account <strong>{setup.accountId}</strong>{" "}
+                      and select <strong>{setup.defaultRegion}</strong>.
+                    </li>
+                    <li>
+                      Open AWS CloudFormation using the authorization link or
+                      browser-uploaded template. Review the read-only discovery
+                      role, acknowledge the IAM capability and choose Create
+                      stack.
+                    </li>
+                    <li>
+                      Wait for CREATE_COMPLETE, then return here. Navigan checks
+                      the connection automatically.
+                    </li>
+                  </ol>
+                  {awsLaunchUrl && (
+                    <div className="cloud-account-row-actions">
+                      <a
+                        className="button button-primary"
+                        href={awsLaunchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={launchAuthorization}
+                      >
+                        Authorize in AWS Console
+                      </a>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => void copyAuthorizationLink()}
+                      >
+                        Copy authorization link
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void register(
+                            setup.accountId,
+                            setup.defaultRegion,
+                            "GUIDED",
+                          )
+                        }
+                      >
+                        Refresh authorization link
+                      </Button>
+                    </div>
+                  )}
+                  {awsLaunchUrl ? (
+                    <p className="muted">
+                      Link expires in 10 minutes. Share only with the authorized
+                      customer administrator.
+                    </p>
+                  ) : (
+                    <p>
+                      Quick launch is unavailable. Use the browser template
+                      below to authorize without a terminal.
+                    </p>
+                  )}
+                  {autoVerify && (
+                    <p role="status">
+                      Waiting for AWS authorization… Navigan checks every 15
+                      seconds.
+                    </p>
+                  )}
+                  <p className="muted">
+                    Discovery only. No cluster, network or provisioning access
+                    is created. Continue to Environments after verification.
+                  </p>
+                  <details open={!awsLaunchUrl}>
+                    <summary>Use a browser-uploaded template instead</summary>
+                    <p>
+                      Download the private template, open CloudFormation in the
+                      specified account and region, choose Create stack → With
+                      new resources → Upload a template file, upload it, and
+                      enter stack name <code>{authorization.stackName}</code>.
+                      Review and create the stack.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={downloadAuthorizationTemplate}
+                    >
+                      <Download size={16} /> Download discovery template
+                    </Button>{" "}
+                    <a
+                      href={`https://${setup.defaultRegion}.console.aws.amazon.com/cloudformation/home?region=${setup.defaultRegion}#/stacks`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open AWS CloudFormation
+                    </a>
+                  </details>
+                  <p>
+                    <a
+                      href="/downloads/navigan-aws-discovery-setup.md"
+                      download
+                    >
+                      Download simple customer instructions
+                    </a>
+                  </p>
+                </>
+              ) : (
+                <p>
+                  Download the guided setup and discovery inputs below, or
+                  resume setup after the new authorization flow is available.
+                </p>
+              )}
+              <details open={!authorization}>
+                <summary>Enterprise customer-managed Terraform setup</summary>
+                <p>
+                  Use the existing guided package and separate discovery inputs.
+                  Review the exact plan before applying. Do not create the same
+                  role with both CloudFormation and Terraform or replace
+                  existing Terraform state. Provisioning uses a separate
+                  External ID.
+                </p>
+                <p className="muted">
+                  Expected customer role: <code>{setup.roleArn}</code>.
+                </p>
+                <div className="cloud-account-row-actions">
+                  <a
+                    className="button button-secondary"
+                    href="/downloads/navigan-aws-account-setup-v1.0.2.zip"
+                  >
+                    <Download size={16} /> Guided AWS setup
+                  </a>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={downloadSetup}
+                  >
+                    <Download size={16} /> Discovery inputs
+                  </Button>
+                </div>
+              </details>
               <div className="cloud-account-row-actions">
-                <a
-                  className="button button-secondary"
-                  href="/downloads/navigan-aws-account-setup-v1.0.2.zip"
-                >
-                  <Download size={16} /> Guided AWS setup
-                </a>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={downloadSetup}
-                >
-                  <Download size={16} /> Discovery inputs
-                </Button>
                 <Button
                   type="button"
                   disabled={busy}
@@ -790,8 +1015,7 @@ export function CustomerCloudAccounts({
                   >
                     <strong>New AWS connection</strong>
                     <small>
-                      Generate discovery trust inputs for the customer
-                      administrator.
+                      Authorize read-only discovery in the AWS console.
                     </small>
                   </button>
                   <button

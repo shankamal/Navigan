@@ -8,6 +8,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from navigan.shared.errors import ApiError
 from .onboarding_readiness import verify_discovery_identity
+from .discovery_authorization import authorization
 from navigan.shared.aws_account_plan import read_account_plan, eligibility
 from .cloud_offboarding import account_lock, assert_account_available, audit, offboard
 
@@ -280,11 +281,13 @@ class CloudConnections:
         principal = os.environ.get("NAVIGAN_DISCOVERY_PRINCIPAL_ARN")
         if not principal:
             raise ApiError(503, "DISCOVERY_PRINCIPAL_UNAVAILABLE", "Discovery setup is not configured.")
+        guided = authorization(self.aws, row, principal, external_id)
         return {
             **public(row),
             "setup": {
                 "discoveryExternalId": external_id,
                 "naviganDiscoveryPrincipalArn": principal,
+                **({"authorization": guided} if guided else {}),
             },
         }
 
