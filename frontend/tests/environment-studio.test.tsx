@@ -8,12 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { EnvironmentEditor } from "@/modules/environment-management/components/environment-form";
-import { apiClient } from "@/shared/api/client";
+import { ApiError, apiClient } from "@/shared/api/client";
 import { environments } from "@/modules/environment-management/services/environments";
 import { engineer, customer } from "./fixtures";
 import { baselineFrom } from "@/modules/environment-management/components/aws-discovery-panel";
 import type {
   AwsDiscovery,
+  BootstrapRemediation,
   Environment,
 } from "@/modules/environment-management/model/types";
 vi.mock("@/shared/auth/auth-provider", () => ({
@@ -31,6 +32,8 @@ vi.mock("@/modules/environment-management/services/environments", () => ({
     update: vi.fn(),
     discoverAws: vi.fn(),
     action: vi.fn(),
+    requestBootstrapRemediation: vi.fn(),
+    getBootstrapRemediation: vi.fn(),
   },
 }));
 vi.mock("@/modules/environment-management/services/cloud-connections", () => ({
@@ -41,7 +44,7 @@ import { cloudConnections } from "@/modules/environment-management/services/clou
 import discoveryFixture from "./fixtures/onboarding-discovery.json";
 const discovery = discoveryFixture as AwsDiscovery;
 
-const mount = () =>
+const mount = (id?: string) =>
   render(
     <QueryClientProvider
       client={
@@ -53,7 +56,7 @@ const mount = () =>
         })
       }
     >
-      <EnvironmentEditor />
+      <EnvironmentEditor id={id} />
     </QueryClientProvider>,
   );
 async function identityFields() {
@@ -91,13 +94,12 @@ async function selectVerifiedAccount() {
 async function connect() {
   await identityFields();
   await selectVerifiedAccount();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Check account readiness" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByText(/AWS account 123456789012 connected/);
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
   vi.mocked(cloudConnections.list).mockResolvedValue([verifiedAccount]);
   vi.spyOn(apiClient, "get").mockResolvedValue({
     data: {
@@ -138,9 +140,9 @@ describe("Environment setup studio preserves workflow", () => {
       screen.queryByRole("link", { name: "Manage cloud accounts" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Review and Submit" }),
+      screen.queryByRole("button", { name: "Continue to review" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Save as Draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft & exit" }));
     await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
     expect(environments.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -190,7 +192,7 @@ describe("Environment setup studio preserves workflow", () => {
       screen.queryByRole("heading", { name: "Consolidated account readiness" }),
     ).not.toBeInTheDocument();
   });
-  it("opens discovered infrastructure, keeps selections on collapse, and only enables review after applying", async () => {
+  it("opens discovered infrastructure, keeps selections on collapse, and only enables review after all selections pass", async () => {
     const { container } = mount();
     await connect();
     expect(environments.discoverAws).toHaveBeenCalledWith(
@@ -200,15 +202,17 @@ describe("Environment setup studio preserves workflow", () => {
         regions: ["ap-south-1"],
       }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select infrastructure" }),
-    );
     const panel = container.querySelector<HTMLDetailsElement>(
       "details.environment-studio-infrastructure",
     )!;
     expect(panel.open).toBe(true);
     expect(
-      screen.getByRole("button", { name: "Apply selected baseline" }),
+      screen
+        .getAllByRole("listitem")
+        .filter((item) => item.closest(".environment-stepper")),
+    ).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "Continue to review" }),
     ).toBeDisabled();
     const vpc = screen.getByLabelText("VPC *");
     expect(vpc).toHaveValue("");
@@ -230,11 +234,9 @@ describe("Environment setup studio preserves workflow", () => {
     fireEvent.change(clusterGroup, { target: { value: "sg-cluster" } });
     fireEvent.change(nodeGroup, { target: { value: "sg-node" } });
     expect(
-      screen.getByRole("button", { name: "Apply selected baseline" }),
+      screen.getByRole("button", { name: "Continue to review" }),
     ).toBeEnabled();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Apply selected baseline" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Continue to review" }));
     expect(environments.create).not.toHaveBeenCalled();
     expect(environments.action).not.toHaveBeenCalled();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -244,7 +246,9 @@ describe("Environment setup studio preserves workflow", () => {
     expect(
       screen.getByRole("heading", { name: "Confirm the environment baseline" }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Submit for Review" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit for approval" }),
+    );
     await waitFor(() =>
       expect(environments.action).toHaveBeenCalledWith(
         "ENV-studio",
@@ -261,12 +265,10 @@ describe("Environment setup studio preserves workflow", () => {
     mount();
     await identityFields();
     await selectVerifiedAccount();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Check account readiness" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await screen.findByText("Read-only discovery unavailable");
     expect(
-      screen.queryByRole("button", { name: "Review and Submit" }),
+      screen.queryByRole("button", { name: "Continue to review" }),
     ).not.toBeInTheDocument();
     expect(environments.create).not.toHaveBeenCalled();
   });
@@ -323,9 +325,7 @@ it("reuses a verified customer connection without revealing or submitting Extern
   fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
     target: { value: connectionId },
   });
-  fireEvent.click(
-    screen.getByRole("button", { name: "Check account readiness" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByText(/AWS account 123456789012 connected/);
   expect(environments.discoverAws).toHaveBeenCalledWith({
     customerId: customer.customerId,
@@ -379,9 +379,6 @@ it("uses the immutable approved snapshot even when activation increments the env
   mount();
   await connect();
   fireEvent.click(
-    screen.getByRole("button", { name: "Select infrastructure" }),
-  );
-  fireEvent.click(
     screen.getByRole("button", { name: "Reuse approved baseline" }),
   );
   await screen.findByRole("option", { name: "Approved baseline · v4" });
@@ -397,7 +394,7 @@ it("uses the immutable approved snapshot even when activation increments the env
   expect(environments.version).toHaveBeenCalledWith(id, 4);
   expect(environments.get).toHaveBeenCalledTimes(2);
   expect(
-    screen.getByRole("button", { name: "Apply selected baseline" }),
+    screen.getByRole("button", { name: "Continue to review" }),
   ).toBeEnabled();
 });
 
@@ -406,11 +403,163 @@ it("does not fall back to manual discovery when the customer has no verified acc
   mount();
   await identityFields();
   await screen.findByText(/No verified AWS accounts for this customer/);
-  expect(
-    screen.getByRole("button", { name: "Check account readiness" }),
-  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   expect(screen.queryByLabelText(/^External ID/)).not.toBeInTheDocument();
   expect(
     screen.queryByRole("link", { name: "Manage cloud accounts" }),
   ).not.toBeInTheDocument();
+});
+
+const requestId = "BRQ-" + "b".repeat(32);
+const bootstrapRequest = {
+  requestId,
+  customerId: customer.customerId,
+  accountId: discovery.account.accountId,
+  region: "ap-south-1",
+  discoveryRoleArn: discovery.roleArn,
+  status: "REQUESTED",
+  version: 1,
+} as BootstrapRemediation;
+
+it("reuses unchanged discovery on Back and Continue, and rechecks explicitly", async () => {
+  mount();
+  await connect();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText(/AWS account 123456789012 connected/);
+  expect(environments.discoverAws).toHaveBeenCalledTimes(1);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Refresh AWS inventory" }),
+  );
+  await waitFor(() =>
+    expect(environments.discoverAws).toHaveBeenCalledTimes(2),
+  );
+  expect(environments.action).not.toHaveBeenCalled();
+});
+
+it("resumes an already-open bootstrap request, tracks approval separately and prevents cross-account display", async () => {
+  vi.mocked(environments.discoverAws).mockResolvedValue({
+    ...discovery,
+    iamRoles: [],
+    provisioningRoles: [],
+  });
+  vi.mocked(environments.requestBootstrapRemediation).mockRejectedValue(
+    new ApiError("Already open", 409, "REMEDIATION_ALREADY_OPEN", undefined, {
+      requestId,
+    }),
+  );
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue(
+    bootstrapRequest,
+  );
+  mount();
+  await connect();
+  fireEvent.click(screen.getByLabelText(/Platform-assisted setup/));
+  fireEvent.click(screen.getByLabelText(/I confirm that I am requesting/));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Request bootstrap approval" }),
+  );
+  await screen.findByText("Awaiting Platform Architect approval");
+  expect(environments.getBootstrapRemediation).toHaveBeenCalledWith(requestId);
+  expect(environments.requestBootstrapRemediation).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "Continue to review" }),
+  ).toBeDisabled();
+  expect(environments.action).not.toHaveBeenCalled();
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue({
+    ...bootstrapRequest,
+    status: "APPROVED",
+    version: 2,
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Refresh request status" }),
+  );
+  await screen.findByText("Approved for planning only");
+  expect(
+    screen.getByRole("button", { name: "Continue to review" }),
+  ).toBeDisabled();
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue({
+    ...bootstrapRequest,
+    accountId: "999999999999",
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Refresh request status" }),
+  );
+  await screen.findByText(/Request status unavailable or does not match/);
+  expect(
+    screen.queryByText("Approved for planning only"),
+  ).not.toBeInTheDocument();
+});
+
+it("restores a request in the same browser tab or loads a known request ID without creating another", async () => {
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue(
+    bootstrapRequest,
+  );
+  const first = mount();
+  await connect();
+  fireEvent.click(screen.getByText("Resume an existing bootstrap request"));
+  fireEvent.change(screen.getByLabelText("Request ID"), {
+    target: { value: requestId },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Check request" }));
+  await screen.findByText("Awaiting Platform Architect approval");
+  first.unmount();
+  mount();
+  await connect();
+  await screen.findByText("Awaiting Platform Architect approval");
+  expect(environments.requestBootstrapRemediation).not.toHaveBeenCalled();
+});
+
+it("saves only a scoped non-secret bootstrap reference in a draft and resumes it without browser storage", async () => {
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue(
+    bootstrapRequest,
+  );
+  const first = mount();
+  await connect();
+  fireEvent.click(screen.getByText("Resume an existing bootstrap request"));
+  fireEvent.change(screen.getByLabelText("Request ID"), {
+    target: { value: requestId },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Check request" }));
+  await screen.findByText("Awaiting Platform Architect approval");
+  fireEvent.click(screen.getByRole("button", { name: "Save draft & exit" }));
+  await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
+  const configuration = vi.mocked(environments.create).mock.calls[0][0]
+    .configuration;
+  expect(configuration).toEqual({
+    tags: { CostCenter: "CC-123" },
+    extensions: {
+      bootstrapRequest: {
+        requestId,
+        customerId: customer.customerId,
+        connectionId,
+        accountId: discovery.account.accountId,
+        region: "ap-south-1",
+        roleArn: discovery.roleArn,
+      },
+    },
+  });
+  first.unmount();
+  sessionStorage.clear();
+  vi.mocked(environments.get).mockResolvedValue({
+    environmentId: "ENV-studio",
+    customerId: customer.customerId,
+    customerName: customer.name,
+    environmentName: "studio-dev",
+    environmentType: "DEV",
+    cloudProvider: "AWS",
+    kubernetesDistribution: "EKS",
+    version: 1,
+    status: "DRAFT",
+    configurationSchemaVersion: "1.0",
+    configuration,
+  } as Environment);
+  mount("ENV-studio");
+  await screen.findByRole("option", { name: "123456789012 · Connected" });
+  expect(screen.getByLabelText(/Connected AWS account/)).toHaveValue(
+    connectionId,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("Awaiting Platform Architect approval");
+  expect(environments.action).not.toHaveBeenCalled();
+  expect(environments.requestBootstrapRemediation).not.toHaveBeenCalled();
 });

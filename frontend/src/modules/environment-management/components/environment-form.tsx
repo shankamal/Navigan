@@ -3,14 +3,13 @@ import "./environment-workspace.css";
 import "./environment-form-studio.css";
 import Link from "next/link";
 import { ProviderBadges } from "@/modules/customer-management/components/customer-badges";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Building2,
   CheckCircle2,
-  ChevronRight,
   Eye,
   GitBranch,
   Save,
@@ -41,7 +40,10 @@ import {
   type Provider,
 } from "../model/types";
 import { cleanConfiguration } from "./configuration-fields";
-import { AwsDiscoveryPanel } from "./aws-discovery-panel";
+import {
+  AwsDiscoveryPanel,
+  type BootstrapRequestReference,
+} from "./aws-discovery-panel";
 
 const containerPlatformCatalogue = [
   {
@@ -210,6 +212,24 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
           configuration: {},
         },
   );
+  const [initialBootstrapReference] = useState(() =>
+    record(record(environment?.configuration.extensions).bootstrapRequest),
+  );
+  const updateBootstrapReference = useCallback(
+    (reference?: BootstrapRequestReference) => {
+      setInput((current) => {
+        const extensions = { ...record(current.configuration.extensions) };
+        if (reference) extensions.bootstrapRequest = { ...reference };
+        else delete extensions.bootstrapRequest;
+        const configuration = { ...current.configuration };
+        if (Object.keys(extensions).length)
+          configuration.extensions = extensions;
+        else delete configuration.extensions;
+        return { ...current, configuration };
+      });
+    },
+    [],
+  );
   const [costCenter, setCostCenter] = useState(
     environment ? configurationCostCenter(environment.configuration) : "",
   );
@@ -218,6 +238,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
   const [discovery, setDiscovery] = useState<AwsDiscovery>();
   const [currentStep, setCurrentStep] = useState(0);
   const reviewing = currentStep === 3;
+  const [actionTarget, setActionTarget] = useState<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const [customerPage, setCustomerPage] = useState(0);
   const customers = useQuery({
@@ -396,7 +417,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
         description={
           environment
             ? "Update the reusable cloud infrastructure baseline. Cluster configuration is managed separately through Cluster Setup requests."
-            : "Save an incomplete draft now. Fields marked * are required before submission."
+            : "Select the account, confirm the infrastructure baseline, then submit for approval."
         }
       />
       {environment && (
@@ -429,30 +450,28 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             : "Environment profile creation progress"
         }
       >
-        {["Environment", "Readiness", "Infrastructure", "Review & submit"].map(
-          (label, index) => (
-            <li
-              key={label}
-              className={
-                index === currentStep
-                  ? "active current"
-                  : index < currentStep
-                    ? "visited"
-                    : ""
-              }
-              aria-current={index === currentStep ? "step" : undefined}
-            >
-              <span>
-                {index < currentStep && index !== 1 ? (
-                  <CheckCircle2 size={16} />
-                ) : (
-                  index + 1
-                )}
-              </span>
-              <strong>{label}</strong>
-            </li>
-          ),
-        )}
+        {[
+          { label: "Environment details", step: 0 },
+          { label: "Readiness & infrastructure", step: 2 },
+          { label: "Review & submit", step: 3 },
+        ].map(({ label, step }, index) => (
+          <li
+            key={label}
+            className={
+              step === currentStep
+                ? "active current"
+                : step < currentStep
+                  ? "visited"
+                  : ""
+            }
+            aria-current={step === currentStep ? "step" : undefined}
+          >
+            <span>
+              {step < currentStep ? <CheckCircle2 size={16} /> : index + 1}
+            </span>
+            <strong>{label}</strong>
+          </li>
+        ))}
       </ol>
       <div className="environment-creation-layout">
         <form
@@ -662,6 +681,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               key={input.customerId + ":" + input.cloudProvider}
               stage={currentStep}
               identityComplete={identityComplete}
+              canReview={canSave}
               onStage={moveTo}
               onInvalidate={invalidateBaseline}
               customerId={input.customerId}
@@ -669,7 +689,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               owner={identity.displayName}
               costCenter={costCenter}
               disabled={mutation.isPending}
-              baselineApplied={hasDiscovery}
+              actionTarget={actionTarget}
+              actorId={identity.subject}
+              initialBootstrapReference={initialBootstrapReference}
+              onTrackRequest={updateBootstrapReference}
               allowLegacy={Boolean(environment)}
               onApply={(configuration) => {
                 setHasDiscovery(true);
@@ -875,21 +898,11 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   type="button"
                   variant="secondary"
                   disabled={mutation.isPending}
-                  onClick={() => moveTo(currentStep - 1)}
+                  onClick={() => moveTo(reviewing ? 2 : 0)}
                 >
                   <ArrowLeft size={17} /> Back
                 </Button>
               )}
-              <Link
-                className="button button-secondary"
-                href={
-                  environment
-                    ? `/environments/${environment.environmentId}`
-                    : "/environments"
-                }
-              >
-                Cancel
-              </Link>
               <Button
                 type="button"
                 variant="secondary"
@@ -900,38 +913,13 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                 {mutation.isPending
                   ? "Saving…"
                   : environment
-                    ? "Save revision"
-                    : "Save as Draft"}
+                    ? "Save revision & exit"
+                    : "Save draft & exit"}
               </Button>
-              {currentStep === 0 && discovery && (
-                <Button
-                  type="button"
-                  disabled={!identityComplete}
-                  onClick={() => moveTo(1)}
-                >
-                  Review readiness <ChevronRight size={16} />
-                </Button>
-              )}
-              {currentStep === 1 && (
-                <Button
-                  type="button"
-                  disabled={!discovery || !identityComplete}
-                  onClick={() => moveTo(2)}
-                >
-                  Select infrastructure <ChevronRight size={16} />
-                </Button>
-              )}
-              {currentStep === 2 && (
-                <Button
-                  type="button"
-                  disabled={
-                    !canSave || !identityComplete || !hasDiscovery || !discovery
-                  }
-                  onClick={() => moveTo(3)}
-                >
-                  Review and Submit <ChevronRight size={16} />
-                </Button>
-              )}
+              <div
+                ref={setActionTarget}
+                className="environment-primary-action"
+              />
               {reviewing && (
                 <Button
                   type="submit"
@@ -940,7 +928,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   }
                 >
                   <Send size={17} />
-                  {mutation.isPending ? "Submitting…" : "Submit for Review"}
+                  {mutation.isPending ? "Submitting…" : "Submit for approval"}
                 </Button>
               )}
             </div>

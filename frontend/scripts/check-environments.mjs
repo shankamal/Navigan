@@ -316,9 +316,8 @@ try {
     path: "test-results/environment-step-1.png",
     fullPage: true,
   });
-  await page
-    .getByRole("button", { name: "Check account readiness", exact: true })
-    .click();
+  assert.equal(await page.locator(".environment-stepper li").count(), 3);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page
     .getByRole("heading", { name: "Consolidated account readiness" })
     .waitFor();
@@ -326,7 +325,9 @@ try {
     path: "test-results/environment-step-2.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Select infrastructure" }).click();
+  assert.ok(
+    await page.getByRole("button", { name: "Continue to review" }).isDisabled(),
+  );
   // Native selects contribute option text to their enclosing label in Chromium.
   // Select the unique VPC control containing the reviewed fixture option.
   const vpcSelect = page
@@ -347,20 +348,20 @@ try {
     .selectOption("sg-node");
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
-    path: "test-results/environment-step-3.png",
+    path: "test-results/environment-infrastructure.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Apply selected baseline" }).click();
+  await page.getByRole("button", { name: "Continue to review" }).click();
   await page
     .getByRole("heading", { name: "Confirm the environment baseline" })
     .waitFor();
   await page.screenshot({
-    path: "test-results/environment-step-4.png",
+    path: "test-results/environment-step-3.png",
     fullPage: true,
   });
 
   await page
-    .getByRole("button", { name: "Save as Draft", exact: true })
+    .getByRole("button", { name: "Save draft & exit", exact: true })
     .click();
   await page
     .getByRole("heading", { name: "AWS Sandbox", exact: true })

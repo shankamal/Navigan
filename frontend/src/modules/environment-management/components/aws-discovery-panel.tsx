@@ -1,7 +1,9 @@
 "use client";
 
 import { EnvironmentRing } from "./environment-metrics";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ApiError } from "@/shared/api/client";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -109,9 +111,14 @@ export function AccountReadinessReport({
       <p className="muted">
         Discovery is not setup approval or live bootstrap proof.
       </p>
-      <div className="onboarding-readiness-layout">
-        <div>
-          <h4>Readiness findings and required actions</h4>
+      <details className="onboarding-finding-group" open={blocked.length > 0}>
+        <summary>
+          <strong>
+            Readiness findings and required actions ({pending.length})
+          </strong>
+          <ChevronDown size={16} />
+        </summary>
+        <div className="onboarding-finding">
           {groups.map((group) => (
             <details key={group} className="onboarding-finding-group">
               <summary>
@@ -132,26 +139,11 @@ export function AccountReadinessReport({
             {renderFindings(observed)}
           </details>
         </div>
-        <aside className="onboarding-next-steps">
-          <h4>Required next steps</h4>
-          <ul>
-            {groups.map((group) => (
-              <li key={group}>{group} — review open findings</li>
-            ))}
-          </ul>
-          <a
-            className="button button-secondary"
-            href="/downloads/navigan-aws-account-setup-v1.0.2.zip"
-            download
-          >
-            Review guided setup plan <Download size={16} />
-          </a>
-          <p className="muted">
-            Review both original Terraform states and the scoped network and
-            registry changes together. No automatic apply.
-          </p>
-        </aside>
-      </div>
+        <p className="muted onboarding-finding">
+          Resolve missing prerequisites in Infrastructure below. Discovery does
+          not initiate changes.
+        </p>
+      </details>
     </section>
   );
 }
@@ -787,13 +779,56 @@ function CompactMultiSelect({
   );
 }
 
+// Non-secret navigation reference only. The request API and current discovery
+// remain authoritative for status, ownership and provisioning readiness.
+export interface BootstrapRequestReference {
+  requestId: string;
+  customerId: string;
+  accountId: string;
+  region: string;
+  roleArn: string;
+  connectionId: string;
+}
+
+function parseBootstrapReference(
+  value: Record<string, JsonValue> | undefined,
+  customerId: string,
+): BootstrapRequestReference | undefined {
+  if (
+    !value ||
+    value.customerId !== customerId ||
+    typeof value.requestId !== "string" ||
+    !/^BRQ-[a-f0-9]{32}$/i.test(value.requestId) ||
+    typeof value.accountId !== "string" ||
+    !/^\d{12}$/.test(value.accountId) ||
+    typeof value.region !== "string" ||
+    !awsRegions.includes(value.region) ||
+    typeof value.roleArn !== "string" ||
+    typeof value.connectionId !== "string" ||
+    !/^CAC-[a-f0-9]{32}$/i.test(value.connectionId)
+  )
+    return undefined;
+  return {
+    requestId: value.requestId,
+    customerId,
+    accountId: value.accountId,
+    region: value.region,
+    roleArn: value.roleArn,
+    connectionId: value.connectionId,
+  };
+}
+
 export function AwsDiscoveryPanel({
   customerId,
   environmentType,
   owner,
   costCenter,
   disabled,
-  baselineApplied = false,
+  actionTarget,
+  actorId,
+  initialBootstrapReference,
+  onTrackRequest,
+  canReview = true,
   onApply,
   onDiscovered,
   stage = 0,
@@ -807,7 +842,11 @@ export function AwsDiscoveryPanel({
   owner: string;
   costCenter: string;
   disabled: boolean;
-  baselineApplied?: boolean;
+  actionTarget?: HTMLDivElement | null;
+  actorId: string;
+  initialBootstrapReference?: Record<string, JsonValue>;
+  onTrackRequest?: (reference?: BootstrapRequestReference) => void;
+  canReview?: boolean;
   onApply: (configuration: Record<string, JsonValue>) => void;
   onDiscovered?: (discovery: AwsDiscovery) => void;
   stage?: number;
@@ -816,18 +855,21 @@ export function AwsDiscoveryPanel({
   onStage?: (stage: number) => void;
   allowLegacy?: boolean;
 }) {
+  const [savedReference] = useState(() =>
+    parseBootstrapReference(initialBootstrapReference, customerId),
+  );
+  const savedRequest = useRef(savedReference);
   const [input, setInput] = useState<AwsDiscoveryInput>({
     customerId,
-    accountId: "",
-    roleArn: "",
+    accountId: savedReference?.accountId ?? "",
+    roleArn: savedReference?.roleArn ?? "",
     externalId: "",
-    regions: ["ap-south-1"],
+    regions: [savedReference?.region ?? "ap-south-1"],
   });
   const [result, setResult] = useState<AwsDiscovery>();
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [evidenceRevision, setEvidenceRevision] = useState(-1);
   const [selection, setSelection] = useState<AwsBaselineSelection>();
-  const [applied, setApplied] = useState(false);
   const [infrastructureOpen, setInfrastructureOpen] = useState(false);
   const revisionRef = useRef(0);
   const selectionRevision = useRef(0);
@@ -835,7 +877,9 @@ export function AwsDiscoveryPanel({
   const [reuseError, setReuseError] = useState("");
   const [reuseId, setReuseId] = useState("");
   const [manualConnection, setManualConnection] = useState(false);
-  const [connectionId, setConnectionId] = useState("");
+  const [connectionId, setConnectionId] = useState(
+    savedReference?.connectionId ?? "",
+  );
   const registered = useQuery({
     queryKey: ["customer-cloud-connections", customerId],
     queryFn: () => cloudConnections.list(customerId),
@@ -846,10 +890,17 @@ export function AwsDiscoveryPanel({
       (item) => item.status === "VERIFIED" && item.customerId === customerId,
     ) ?? [];
   const selectedConnection = registeredAccounts.find(
-    (item) => item.connectionId === connectionId,
+    (item) =>
+      item.connectionId === connectionId &&
+      item.accountId === input.accountId &&
+      item.roleArn === input.roleArn,
   );
   const selectConnection = (id: string) => {
     const account = registeredAccounts.find((item) => item.connectionId === id);
+    if (id !== connectionId) {
+      savedRequest.current = undefined;
+      onTrackRequest?.(undefined);
+    }
     setConnectionId(id);
     setInput({
       customerId,
@@ -860,7 +911,7 @@ export function AwsDiscoveryPanel({
     });
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
-    setApplied(false);
+
     setResult(undefined);
     onInvalidate?.(true);
   };
@@ -933,10 +984,10 @@ export function AwsDiscoveryPanel({
           )?.keyArn || "";
       }
       setSelection(next);
-      setApplied(false);
+
       setInfrastructureOpen(true);
       onDiscovered?.(value);
-      onStage?.(1);
+      onStage?.(2);
     },
   });
   const currentEvidence =
@@ -951,7 +1002,7 @@ export function AwsDiscoveryPanel({
   const refreshDiscovery = () => {
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
-    setApplied(false);
+
     onInvalidate?.(true);
     mutation.mutate(revisionRef.current);
   };
@@ -1049,8 +1100,95 @@ export function AwsDiscoveryPanel({
         ? "REPAIR_DISCOVERY_PERMISSIONS"
         : "CREATE_RESOURCE"),
   );
+  const requestScope = JSON.stringify([
+    actorId,
+    customerId,
+    input.accountId,
+    input.regions[0],
+    input.roleArn,
+    connectionId,
+  ]);
+  const storageKey = "navigan.bootstrap.request." + requestScope;
+  const [trackedRequest, setTrackedRequest] = useState<{
+    scope: string;
+    id: string;
+  }>();
+  const [resumeId, setResumeId] = useState("");
+  const rememberRequest = (scope: string, id: string) => {
+    if (!/^BRQ-[a-f0-9]{32}$/i.test(id)) return;
+    setTrackedRequest({ scope, id });
+    try {
+      sessionStorage.setItem("navigan.bootstrap.request." + scope, id);
+    } catch {
+      /* browser storage may be unavailable */
+    }
+  };
+  useEffect(() => {
+    setResumeId("");
+    setAutomaticSetupConfirmed(false);
+    try {
+      const saved = savedRequest.current;
+      const matches =
+        saved &&
+        saved.accountId === input.accountId &&
+        saved.region === input.regions[0] &&
+        saved.roleArn === input.roleArn &&
+        saved.connectionId === connectionId;
+      const id =
+        (matches ? saved.requestId : undefined) ??
+        sessionStorage.getItem(storageKey);
+      if (id && /^BRQ-[a-f0-9]{32}$/i.test(id))
+        setTrackedRequest({ scope: requestScope, id });
+    } catch {
+      /* manual recovery remains available */
+    }
+  }, [requestScope, storageKey]);
+  const trackedId =
+    trackedRequest?.scope === requestScope ? trackedRequest.id : "";
+  const requestQuery = useQuery({
+    queryKey: [
+      "bootstrap-remediation-status",
+      actorId,
+      requestScope,
+      trackedId,
+    ],
+    queryFn: () => environments.getBootstrapRemediation(trackedId),
+    enabled: Boolean(trackedId && currentEvidence && stage === 2),
+    refetchInterval: (query) =>
+      stage === 2 &&
+      currentEvidence &&
+      !query.state.error &&
+      !["REJECTED", "FAILED", "COMPLETED"].includes(
+        query.state.data?.status ?? "",
+      )
+        ? 15000
+        : false,
+    retry: false,
+  });
+  const tracked =
+    requestQuery.data &&
+    !requestQuery.error &&
+    requestQuery.data.customerId === customerId &&
+    requestQuery.data.accountId === input.accountId &&
+    requestQuery.data.region === input.regions[0] &&
+    requestQuery.data.discoveryRoleArn === input.roleArn
+      ? requestQuery.data
+      : undefined;
+  useLayoutEffect(() => {
+    if (!tracked || !currentEvidence || !selectedConnection) return;
+    onTrackRequest?.({
+      requestId: tracked.requestId,
+      customerId: tracked.customerId,
+      accountId: tracked.accountId,
+      region: tracked.region,
+      roleArn: tracked.discoveryRoleArn,
+      connectionId: selectedConnection.connectionId,
+    });
+  }, [tracked, currentEvidence, selectedConnection, onTrackRequest]);
+  const requestOpen =
+    tracked && !["REJECTED", "FAILED", "COMPLETED"].includes(tracked.status);
   const remediationMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (_scope: string) =>
       environments.requestBootstrapRemediation(
         {
           customerId,
@@ -1071,6 +1209,16 @@ export function AwsDiscoveryPanel({
         },
         { key: crypto.randomUUID() },
       ),
+    onSuccess: (value, scope) => rememberRequest(scope, value.requestId),
+    onError: (error, scope) => {
+      if (
+        error instanceof ApiError &&
+        error.code === "REMEDIATION_ALREADY_OPEN" &&
+        typeof error.details?.requestId === "string"
+      ) {
+        rememberRequest(scope, error.details.requestId);
+      }
+    },
   });
   const readiness = useMemo(() => {
     if (!result || !selection) return undefined;
@@ -1108,16 +1256,20 @@ export function AwsDiscoveryPanel({
     ? Object.values(result.counts).reduce((sum, value) => sum + value, 0)
     : 0;
   const set = (key: keyof AwsDiscoveryInput, value: string | string[]) => {
+    if (key === "regions" || key === "accountId" || key === "roleArn") {
+      savedRequest.current = undefined;
+      onTrackRequest?.(undefined);
+    }
     setInput((current) => ({ ...current, [key]: value }));
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
-    setApplied(false);
+
     onInvalidate?.(true);
   };
   const select = (change: Partial<AwsBaselineSelection>) => {
     selectionRevision.current += 1;
     setSelection((current) => (current ? { ...current, ...change } : current));
-    setApplied(false);
+
     onInvalidate?.();
   };
   const apply = () => {
@@ -1126,13 +1278,14 @@ export function AwsDiscoveryPanel({
       !result ||
       !selection ||
       !readiness?.ready ||
-      !identityComplete
+      !identityComplete ||
+      !canReview
     )
       return;
     onApply(
       baselineFrom(result, selection, environmentType, owner, costCenter),
     );
-    setApplied(true);
+
     onStage?.(3);
   };
   const chooseResourceStrategy = (strategy: ResourceStrategy) => {
@@ -1145,7 +1298,7 @@ export function AwsDiscoveryPanel({
     setAutomaticSetupConfirmed(false);
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
-    setApplied(false);
+
     onInvalidate?.(true);
   };
   const trust = result?.connectorTrust;
@@ -1243,8 +1396,54 @@ export function AwsDiscoveryPanel({
       setReuseError("");
     },
   });
+  const canDiscover =
+    !disabled &&
+    !mutation.isPending &&
+    !remediationMutation.isPending &&
+    identityComplete &&
+    Boolean(customerId) &&
+    /^[0-9]{12}$/.test(input.accountId) &&
+    Boolean(input.roleArn) &&
+    (manualConnection
+      ? Boolean(input.externalId)
+      : Boolean(selectedConnection)) &&
+    (resourceStrategy !== "DEDICATED" ||
+      namedResourceTypes.length === managedResourceDefinitions.length);
   return (
     <div className={`environment-discovery-layout onboarding-stage-${stage}`}>
+      {actionTarget &&
+        stage === 0 &&
+        createPortal(
+          <Button
+            type="button"
+            disabled={!canDiscover}
+            onClick={() =>
+              currentEvidence ? onStage?.(2) : refreshDiscovery()
+            }
+          >
+            {mutation.isPending ? "Checking account…" : "Continue"}
+          </Button>,
+          actionTarget,
+        )}
+      {actionTarget &&
+        stage === 2 &&
+        createPortal(
+          <Button
+            type="button"
+            disabled={
+              disabled ||
+              !currentEvidence ||
+              !readiness?.ready ||
+              remediationMutation.isPending ||
+              !identityComplete ||
+              !canReview
+            }
+            onClick={apply}
+          >
+            Continue to review
+          </Button>,
+          actionTarget,
+        )}
       <section className="panel aws-discovery-panel" hidden={stage !== 0}>
         <div className="environment-section-heading">
           <div className="environment-cloud-logos" aria-hidden="true">
@@ -1490,7 +1689,7 @@ export function AwsDiscoveryPanel({
                         }));
                         revisionRef.current += 1;
                         setConnectionRevision(revisionRef.current);
-                        setApplied(false);
+
                         onInvalidate?.(true);
                       }}
                     />
@@ -1517,39 +1716,9 @@ export function AwsDiscoveryPanel({
             </div>
           )}
         </div>
-        <div className="environment-actions discovery-actions">
-          <Button
-            type="button"
-            disabled={
-              disabled ||
-              mutation.isPending ||
-              !identityComplete ||
-              !customerId ||
-              !/^[0-9]{12}$/.test(input.accountId) ||
-              !input.roleArn ||
-              (manualConnection ? !input.externalId : !selectedConnection) ||
-              (resourceStrategy === "DEDICATED" &&
-                namedResourceTypes.length !== managedResourceDefinitions.length)
-            }
-            onClick={refreshDiscovery}
-          >
-            {mutation.isPending ? (
-              <RefreshCw className="animate-spin" size={17} />
-            ) : (
-              <CloudCog size={17} />
-            )}
-            {mutation.isPending
-              ? "Fetching AWS resources…"
-              : result
-                ? "Refresh inventory"
-                : resourceStrategy === "DEDICATED"
-                  ? "Fetch details and validate names"
-                  : "Check account readiness"}
-          </Button>
-          <span className="muted">
-            Read-only discovery; no infrastructure changes.
-          </span>
-        </div>
+        <p className="muted">
+          Discovery is read-only. No infrastructure changes.
+        </p>
         {allowLegacy && customerId && (
           <section
             className="account-setup-next-step"
@@ -1668,14 +1837,29 @@ export function AwsDiscoveryPanel({
             </div>
           </section>
         )}
-        {mutation.error && (
-          <ErrorNotice error={mutation.error} onRetry={refreshDiscovery} />
+        {stage === 0 && mutation.error && (
+          <ErrorNotice error={mutation.error} />
         )}
       </section>
       <section
         className="panel environment-studio-infrastructure onboarding-readiness-stage"
-        hidden={stage !== 1}
+        hidden={stage !== 2}
       >
+        <div className="environment-section-heading">
+          <h2>Account readiness</h2>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!canDiscover}
+            onClick={refreshDiscovery}
+          >
+            <RefreshCw size={16} />{" "}
+            {mutation.isPending ? "Checking…" : "Refresh AWS inventory"}
+          </Button>
+        </div>
+        {stage === 2 && mutation.error && (
+          <ErrorNotice error={mutation.error} />
+        )}
         {currentEvidence && result && region && selection ? (
           <>
             <div className="notice notice-success discovery-success">
@@ -1692,6 +1876,97 @@ export function AwsDiscoveryPanel({
                 Fetched {formatDate(result.fetchedAt)}
               </span>
             </div>
+            <section
+              className="discovery-selection"
+              aria-label="Bootstrap request status"
+            >
+              {trackedId ? (
+                <>
+                  <h3>Bootstrap request</h3>
+                  <p className="metadata">{trackedId}</p>
+                  {requestQuery.isPending ? (
+                    <p>Checking request status…</p>
+                  ) : tracked ? (
+                    <p role="status">
+                      <strong>
+                        {
+                          {
+                            REQUESTED: "Awaiting Platform Architect approval",
+                            APPROVED: "Approved for planning only",
+                            REJECTED: "Rejected",
+                            PLAN_RUNNING: "Planning",
+                            PLAN_READY: "Plan ready; apply not authorized here",
+                            APPLY_RUNNING: "Execution in progress",
+                            COMPLETED:
+                              "Completed; refresh inventory to verify selections",
+                            FAILED: "Verification failed",
+                          }[tracked.status]
+                        }
+                      </strong>
+                      {tracked.status === "APPROVED" &&
+                        " · No automatic Terraform apply has been initiated."}
+                    </p>
+                  ) : (
+                    <p role="alert">
+                      Request status unavailable or does not match this account,
+                      region and role.
+                    </p>
+                  )}
+                  {requestQuery.error && (
+                    <ErrorNotice error={requestQuery.error} />
+                  )}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={requestQuery.isFetching}
+                    onClick={() => requestQuery.refetch()}
+                  >
+                    Refresh request status
+                  </Button>
+                  {!requestOpen && !requestQuery.isFetching && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setTrackedRequest(undefined);
+                        savedRequest.current = undefined;
+                        onTrackRequest?.(undefined);
+                        setAutomaticSetupConfirmed(false);
+                        try {
+                          sessionStorage.removeItem(storageKey);
+                        } catch {
+                          /* optional */
+                        }
+                      }}
+                    >
+                      Clear tracked request
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <details>
+                  <summary>Resume an existing bootstrap request</summary>
+                  <label className="field">
+                    Request ID
+                    <input
+                      value={resumeId}
+                      onChange={(event) => setResumeId(event.target.value)}
+                      placeholder="BRQ-…"
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={!/^BRQ-[a-f0-9]{32}$/i.test(resumeId.trim())}
+                    onClick={() =>
+                      rememberRequest(requestScope, resumeId.trim())
+                    }
+                  >
+                    Check request
+                  </Button>
+                </details>
+              )}
+            </section>
             {result.onboardingReadiness &&
             result.onboardingReadiness.customerId === customerId &&
             result.onboardingReadiness.accountId === input.accountId &&
@@ -1720,8 +1995,9 @@ export function AwsDiscoveryPanel({
           </>
         ) : (
           <p>
-            Return to Connect and refresh the account inventory before
-            continuing.
+            {mutation.isPending
+              ? "Checking the selected AWS account…"
+              : "Refresh the account inventory before continuing."}
           </p>
         )}
       </section>
@@ -1749,19 +2025,12 @@ export function AwsDiscoveryPanel({
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => setReuseOpen(true)}
+                      onClick={() => setReuseOpen((open) => !open)}
+                      aria-expanded={reuseOpen}
                     >
-                      Reuse approved baseline
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setReuseOpen(false);
-                        select(defaultAwsBaselineSelection(result));
-                      }}
-                    >
-                      Choose resources manually
+                      {reuseOpen
+                        ? "Close approved baseline selection"
+                        : "Reuse approved baseline"}
                     </Button>
                   </div>
                   {reuseOpen && (
@@ -2015,7 +2284,7 @@ export function AwsDiscoveryPanel({
                             Create a role trusted by eks.amazonaws.com with
                             AmazonEKSClusterPolicy. Grant NaviganDiscoveryRole
                             iam:GetRole and iam:ListAttachedRolePolicies, then
-                            run Fetch details again.
+                            refresh AWS inventory.
                           </span>
                         </div>
                       )}
@@ -2048,7 +2317,7 @@ export function AwsDiscoveryPanel({
                             AmazonEC2ContainerRegistryPullOnly and
                             AmazonEKS_CNI_Policy. Do not attach
                             AdministratorAccess. Grant discovery permission and
-                            run Fetch details again.
+                            refresh AWS inventory.
                           </span>
                         </div>
                       )}
@@ -2081,7 +2350,7 @@ export function AwsDiscoveryPanel({
                             Create an enabled customer-managed symmetric
                             ENCRYPT_DECRYPT KMS key in this region. Grant
                             NaviganDiscoveryRole kms:ListAliases and
-                            kms:DescribeKey, then run Fetch details again.
+                            kms:DescribeKey, then refresh AWS inventory.
                           </span>
                         </div>
                       )}
@@ -2140,7 +2409,7 @@ export function AwsDiscoveryPanel({
                       </strong>
                       <span>
                         Create dedicated EKS control-plane and worker-node
-                        security groups, then run Fetch details again.
+                        security groups, then refresh AWS inventory.
                       </span>
                     </div>
                   )}
@@ -2181,7 +2450,7 @@ export function AwsDiscoveryPanel({
                         <span>
                           Add a working NAT gateway or the required private VPC
                           endpoints for EKS, ECR, S3, STS and supporting
-                          services, then run Fetch details again.
+                          services, then refresh AWS inventory.
                         </span>
                       </div>
                     )}
@@ -2199,7 +2468,7 @@ export function AwsDiscoveryPanel({
                         <p>
                           {resourceStrategy === "DEDICATED"
                             ? "Generate the approved customer-specific prerequisites, then rediscover their exact names before saving the baseline."
-                            : "Create only the prerequisites missing from the eligible inventory, then fetch the account details again."}
+                            : "Create only the prerequisites missing from the eligible inventory, then refresh AWS inventory."}
                         </p>
                       </div>
                       <span className="security-chip">
@@ -2260,7 +2529,7 @@ export function AwsDiscoveryPanel({
                     {setupChoice === "MANUAL" ? (
                       <div className="account-setup-next-step">
                         <strong>
-                          AWS administrator procedure · Bootstrap v1.1.7
+                          AWS administrator procedure · Bootstrap v1.1.9
                         </strong>
                         <p>
                           Intended tenant: customer <code>{customerId}</code>
@@ -2273,79 +2542,84 @@ export function AwsDiscoveryPanel({
                           . The administrator must stop if AWS STS reports a
                           different account.
                         </p>
-                        <ol className="account-setup-checklist">
-                          <li>
-                            <span>1</span>
-                            <div>
-                              <strong>Download and verify the tenant</strong>
-                              <p>
-                                Use bootstrap v1.1.7. Authenticate with the
-                                customer administrator profile and run{" "}
-                                <code>aws sts get-caller-identity</code> before
-                                Terraform.
-                              </p>
-                            </div>
-                          </li>
-                          <li>
-                            <span>2</span>
-                            <div>
-                              <strong>
-                                Verify the provisioning External ID
-                              </strong>
-                              <p>
-                                Keep the existing provisioning ID for upgrades.
-                                For new accounts, do not reuse the discovery
-                                External ID or a value belonging to another
-                                customer. Keep it out of chat, logs and tickets.
-                              </p>
-                            </div>
-                          </li>
-                          <li>
-                            <span>3</span>
-                            <div>
-                              <strong>Validate and review a saved plan</strong>
-                              <p>
-                                Verify the exact Terraform execution,
-                                Environment validation, automatic installation
-                                and manual restart roles. Preserve existing
-                                controls and check the External ID and session
-                                restrictions. Run Terraform init, format check,
-                                validation and plan; reject unexpected deletion
-                                or replacement.
-                              </p>
-                            </div>
-                          </li>
-                          <li>
-                            <span>4</span>
-                            <div>
-                              <strong>
-                                Apply and complete the secure handoff
-                              </strong>
-                              <p>
-                                The AWS administrator applies the exact saved
-                                plan. The Navigan operator then registers the
-                                raw External ID under{" "}
-                                <code>
-                                  navigan/provisioning/{customerId}/
-                                  {input.accountId}/external-id
-                                </code>{" "}
-                                through an approved secret exchange—not email,
-                                chat or tickets.
-                              </p>
-                            </div>
-                          </li>
-                          <li>
-                            <span>5</span>
-                            <div>
-                              <strong>Refresh and save the revision</strong>
-                              <p>
-                                Fetch AWS inventory again, select every green
-                                eligible resource, apply the verified baseline
-                                and save the revision.
-                              </p>
-                            </div>
-                          </li>
-                        </ol>
+                        <details className="onboarding-finding-group">
+                          <summary>Administrator instructions</summary>
+                          <ol className="account-setup-checklist">
+                            <li>
+                              <span>1</span>
+                              <div>
+                                <strong>Download and verify the tenant</strong>
+                                <p>
+                                  Use bootstrap v1.1.9. Authenticate with the
+                                  customer administrator profile and run{" "}
+                                  <code>aws sts get-caller-identity</code>{" "}
+                                  before Terraform.
+                                </p>
+                              </div>
+                            </li>
+                            <li>
+                              <span>2</span>
+                              <div>
+                                <strong>
+                                  Verify the provisioning External ID
+                                </strong>
+                                <p>
+                                  Keep the existing provisioning ID for
+                                  upgrades. For new accounts, do not reuse the
+                                  discovery External ID or a value belonging to
+                                  another customer. Keep it out of chat, logs
+                                  and tickets.
+                                </p>
+                              </div>
+                            </li>
+                            <li>
+                              <span>3</span>
+                              <div>
+                                <strong>
+                                  Validate and review a saved plan
+                                </strong>
+                                <p>
+                                  Verify the exact Terraform execution,
+                                  Environment validation, automatic installation
+                                  and manual restart roles. Preserve existing
+                                  controls and check the External ID and session
+                                  restrictions. Run Terraform init, format
+                                  check, validation and plan; reject unexpected
+                                  deletion or replacement.
+                                </p>
+                              </div>
+                            </li>
+                            <li>
+                              <span>4</span>
+                              <div>
+                                <strong>
+                                  Apply and complete the secure handoff
+                                </strong>
+                                <p>
+                                  The AWS administrator applies the exact saved
+                                  plan. The Navigan operator then registers the
+                                  raw External ID under{" "}
+                                  <code>
+                                    navigan/provisioning/{customerId}/
+                                    {input.accountId}/external-id
+                                  </code>{" "}
+                                  through an approved secret exchange—not email,
+                                  chat or tickets.
+                                </p>
+                              </div>
+                            </li>
+                            <li>
+                              <span>5</span>
+                              <div>
+                                <strong>Refresh and save the revision</strong>
+                                <p>
+                                  Refresh AWS inventory, select the approved
+                                  eligible resources and continue to review.
+                                </p>
+                              </div>
+                            </li>
+                          </ol>
+                        </details>
                         <a
                           className="button button-secondary account-setup-download"
                           href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
@@ -2383,6 +2657,11 @@ export function AwsDiscoveryPanel({
                           not change AWS.
                         </small>
                       </div>
+                    ) : trackedId ? (
+                      <p className="notice">
+                        An existing request is being tracked above. Review its
+                        status before requesting additional changes.
+                      </p>
                     ) : (
                       <div className="account-setup-confirmation">
                         <label>
@@ -2401,22 +2680,10 @@ export function AwsDiscoveryPanel({
                         </label>
                         <p>
                           {automaticSetupConfirmed
-                            ? "Request intent confirmed. Platform Architect approval and a certified plan are still required before apply."
-                            : "Confirm the request intent to continue when the platform bootstrap workflow is connected."}
+                            ? "Approval permits planning only. Execution requires a certified plan and separate authorization."
+                            : "Confirm to request independent review; AWS will not be changed."}
                         </p>
-                        {remediationMutation.data ? (
-                          <div className="account-setup-requested">
-                            <CheckCircle2 size={18} aria-hidden="true" />
-                            <span>
-                              <strong>Setup request submitted</strong>
-                              Request {remediationMutation.data.requestId} is
-                              awaiting independent Platform Architect approval.
-                              After execution, refresh the AWS inventory, select
-                              the newly verified resources and clear the
-                              corresponding dedicated-resource requests.
-                            </span>
-                          </div>
-                        ) : (
+                        {!trackedId && (
                           <Button
                             type="button"
                             disabled={
@@ -2424,19 +2691,17 @@ export function AwsDiscoveryPanel({
                               remediationMutation.isPending ||
                               !missingResources.length
                             }
-                            onClick={() => remediationMutation.mutate()}
+                            onClick={() =>
+                              remediationMutation.mutate(requestScope)
+                            }
                           >
-                            <ShieldCheck size={17} aria-hidden="true" />
                             {remediationMutation.isPending
                               ? "Submitting request…"
-                              : "Submit for Platform Architect approval"}
+                              : "Request bootstrap approval"}
                           </Button>
                         )}
-                        {remediationMutation.error && (
-                          <ErrorNotice
-                            error={remediationMutation.error}
-                            onRetry={() => remediationMutation.mutate()}
-                          />
+                        {remediationMutation.error && !trackedId && (
+                          <ErrorNotice error={remediationMutation.error} />
                         )}
                       </div>
                     )}
@@ -2487,44 +2752,11 @@ export function AwsDiscoveryPanel({
                       </div>
                     ))}
                   </div>
-                  <div className="environment-actions baseline-apply-actions">
-                    {applied && (
-                      <span className="readiness-pass">
-                        <CheckCircle2 size={17} /> Baseline applied to draft
-                      </span>
-                    )}
-                    <Button
-                      type="button"
-                      disabled={
-                        disabled ||
-                        !currentEvidence ||
-                        !readiness.ready ||
-                        !identityComplete
-                      }
-                      onClick={apply}
-                    >
-                      {applied
-                        ? "Reapply selected baseline"
-                        : "Apply selected baseline"}
-                    </Button>
-                  </div>
-                  {readiness.ready && !applied && (
-                    <p className="baseline-next-instruction">
-                      Required baseline selections are complete. Apply the
-                      selected baseline, then choose{" "}
-                      <strong>Save as Draft</strong> or{" "}
-                      <strong>Review and Submit</strong> at the bottom of the
-                      page.
-                    </p>
-                  )}
-                  {applied && (
-                    <p className="baseline-next-instruction success">
-                      The selected baseline is attached for review. Continue to
-                      the bottom of the page and choose{" "}
-                      <strong>Save as Draft</strong> or{" "}
-                      <strong>Review and Submit</strong>.
-                    </p>
-                  )}
+                  <p className="baseline-next-instruction">
+                    {readiness.ready
+                      ? "Continue to review. Your selected baseline will be attached to the draft."
+                      : "Complete the highlighted selections or resolve missing prerequisites before continuing."}
+                  </p>
                 </aside>
               </section>
               <details className="discovery-inventory-details">

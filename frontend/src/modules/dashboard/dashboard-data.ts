@@ -109,6 +109,8 @@ export function useDashboardData() {
   const canEnvironments = hasPermission(identity, "environment.view");
   const canClusters = hasPermission(identity, "cluster.view");
   const canMigrations = hasPermission(identity, "migration.view");
+  const canBootstrap = hasPermission(identity, "remediation.review");
+  const bootstrapScoped = canBootstrap && scope.environmentId === "all";
   const defaults = {
     staleTime: 60_000,
     retry: false,
@@ -151,6 +153,35 @@ export function useDashboardData() {
     enabled: canMigrations,
     ...defaults,
   });
+  // Bootstrap requests are account scoped, not linked to an environment.
+  const bootstrapQuery = useQuery({
+    queryKey: [
+      "bootstrap-remediations",
+      "dashboard",
+      ...actor,
+      scope.customerId,
+    ],
+    queryFn: () =>
+      allPages((page) =>
+        environments.listBootstrapRemediations({
+          status: "REQUESTED",
+          customerId: scope.customerId === "all" ? undefined : scope.customerId,
+          page,
+          pageSize: 100,
+        }),
+      ),
+    enabled: bootstrapScoped,
+    ...defaults,
+  });
+  const bootstrapRequests =
+    bootstrapScoped && !bootstrapQuery.error
+      ? bootstrapQuery.data?.filter(
+          (request) =>
+            request.status === "REQUESTED" &&
+            (scope.customerId === "all" ||
+              request.customerId === scope.customerId),
+        )
+      : undefined;
   const match = (record: { customerId: string; environmentId?: string }) =>
     (scope.customerId === "all" || record.customerId === scope.customerId) &&
     (scope.environmentId === "all" ||
@@ -226,8 +257,15 @@ export function useDashboardData() {
     environmentQuery,
     clusterQuery,
     migrationQuery,
+    bootstrapQuery,
   ];
-  const enabled = [canCustomers, canEnvironments, canClusters, canMigrations];
+  const enabled = [
+    canCustomers,
+    canEnvironments,
+    canClusters,
+    canMigrations,
+    bootstrapScoped,
+  ];
   const queries = [
     ...baseQueries.filter((_, i) => enabled[i]),
     ...planQueries,
@@ -238,6 +276,9 @@ export function useDashboardData() {
     environments: es,
     fleet,
     migrations: ms,
+    canBootstrap,
+    bootstrapScoped,
+    bootstrapRequests,
     planRows,
     inventories,
     plansComplete,
