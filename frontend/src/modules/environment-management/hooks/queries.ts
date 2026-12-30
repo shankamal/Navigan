@@ -39,10 +39,12 @@ export const useMetadata = () =>
   });
 export const useBootstrapRemediations = (
   filters: BootstrapRemediationFilters,
+  enabled = true,
 ) =>
   useQuery({
     queryKey: ["bootstrap-remediations", filters],
     queryFn: () => environments.listBootstrapRemediations(filters),
+    enabled,
   });
 export const useBootstrapRemediation = (requestId: string) =>
   useQuery({

@@ -12,7 +12,7 @@ import {
   WorkspacePageProvider,
   useWorkspacePage,
 } from "@/shared/components/workspace-page-context";
-import { engineer } from "./fixtures";
+import { architect, engineer } from "./fixtures";
 vi.mock("@/modules/dashboard/dashboard-data", async (original) => ({
   ...(await original<typeof import("@/modules/dashboard/dashboard-data")>()),
   useDashboardData: vi.fn(),
@@ -206,4 +206,39 @@ describe("Operational platform dashboard", () => {
       within(maintenance).queryByRole("button", { name: /execute|start/i }),
     ).not.toBeInTheDocument();
   });
+});
+
+it("makes an account bootstrap request directly discoverable ahead of other pending approvals", () => {
+  data = {
+    ...data,
+    identity: architect,
+    canBootstrap: true,
+    bootstrapScoped: true,
+    bootstrapRequests: [
+      {
+        requestId: "BRQ-1",
+        customerId: "CUS-1",
+        customerName: "Treadstone",
+        accountId: "123456789012",
+        region: "ap-south-1",
+        status: "REQUESTED",
+      },
+    ] as NonNullable<typeof data.bootstrapRequests>,
+  };
+  render(<PlatformDashboard />);
+  const approvals = screen.getByRole("region", { name: "Pending approvals" });
+  expect(
+    within(approvals).getByRole("link", { name: "Open bootstrap approvals" }),
+  ).toHaveAttribute("href", "/environments/remediations");
+  expect(within(approvals).getByText("Treadstone")).toBeInTheDocument();
+  expect(
+    within(approvals).getByRole("link", { name: "View request" }),
+  ).toHaveAttribute("href", "/environments/remediations/BRQ-1");
+});
+
+it("does not show Bootstrap Approvals for the Cloud Engineer", () => {
+  render(<PlatformDashboard />);
+  expect(
+    screen.queryByRole("link", { name: "Open bootstrap approvals" }),
+  ).not.toBeInTheDocument();
 });

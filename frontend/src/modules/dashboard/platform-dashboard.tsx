@@ -181,6 +181,13 @@ export function PlatformDashboard() {
     },
   ];
   const approvals = [
+    ...(d.bootstrapRequests ?? []).map((request) => ({
+      id: request.requestId,
+      title: request.customerName || request.customerId,
+      kind: "Bootstrap · " + request.accountId + " · " + request.region,
+      status: request.status,
+      href: `/environments/remediations/${request.requestId}`,
+    })),
     ...(cs ?? [])
       .filter((c) => ["SUBMITTED", "UNDER_REVIEW"].includes(c.status))
       .map((c) => ({
@@ -566,9 +573,30 @@ export function PlatformDashboard() {
           title="Pending approvals"
           action={<Action href="/my-work">My Work</Action>}
         >
+          {d.canBootstrap && (
+            <div className={styles.listRow}>
+              <div>
+                <strong>Bootstrap approvals</strong>
+                <small>
+                  {!d.bootstrapScoped
+                    ? "Account-level requests; select All Environments"
+                    : d.bootstrapRequests
+                      ? `${d.bootstrapRequests.length} awaiting review`
+                      : "Request data unavailable"}
+                </small>
+              </div>
+              <Action href="/environments/remediations">
+                Open bootstrap approvals
+              </Action>
+            </div>
+          )}
           <p className={styles.approvalCount}>
             {approvals.length} recorded
-            {(!cs || !es || !fleet || !d.plansComplete) &&
+            {(!cs ||
+              !es ||
+              !fleet ||
+              !d.plansComplete ||
+              (d.bootstrapScoped && !d.bootstrapRequests)) &&
               " · partial coverage"}
           </p>
           {approvals.slice(0, 4).map((a) => (

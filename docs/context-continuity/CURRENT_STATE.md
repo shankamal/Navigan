@@ -1,5 +1,9 @@
 # Navigan current state
 
+## 31 December 2026 — PR124 environment creation and bootstrap approvals (implementation/CI approved)
+
+See [PR124 environment creation and bootstrap approvals checkpoint](PR124_ENVIRONMENT_CREATION_UX.md). PR123 is merged and operator-verified in PROD at frontend task 135 (receipt dde8ee6a264fccb66d3e08d5af57479256fb3d32e95ec89e558157e04ebdc846). Treadstone connected and discovery succeeded by browser upload. Its existing bootstrap request is pending independent Platform Architect review. PR124 consolidates environment creation and approval routing without changing backend contracts or granting AWS access. Local typecheck and 934 frontend tests passed; final focused tests 28 passed. Local browser execution unavailable. Publish reviewed frontend and continuity changes for CI, then obtain separate merge and PROD preview/execution approvals. Fixing PR123 quick-launch fallback remains separate. This checkpoint supersedes PR123 next-action instructions while preserving history.
+
 ## 30 December 2026 — PR123 seamless AWS discovery onboarding (implementation and CI approved)
 
 See [PR123 AWS account onboarding checkpoint](PR123_AWS_ACCOUNT_ONBOARDING.md) for the complete reviewed scope, prior verified deployment, Treadstone pending authorization, customer browser-only workflow, local test results, CI/merge/PROD gates and pending automated offboarding/provisioning backlog. No merge or PROD execution authorized. This checkpoint supersedes the PR122 next-step instructions below; preserve earlier history.

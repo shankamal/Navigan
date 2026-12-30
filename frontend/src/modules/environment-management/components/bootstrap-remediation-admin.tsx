@@ -58,7 +58,10 @@ export function BootstrapRemediationQueue() {
     status: "REQUESTED",
   });
   const [search, setSearch] = useState("");
-  const query = useBootstrapRemediations(filters);
+  const query = useBootstrapRemediations(
+    filters,
+    identity?.roles.includes("PLATFORM_ARCHITECT") === true,
+  );
 
   useEffect(() => {
     const timer = setTimeout(
@@ -320,11 +323,11 @@ export function BootstrapRemediationDetails({
             <div className="form-actions">
               <a
                 className="button button-secondary"
-                href="/downloads/navigan-aws-customer-bootstrap-v1.1.7.zip"
+                href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
                 download
               >
                 <Download size={16} aria-hidden="true" />
-                Download bootstrap v1.1.7
+                Download bootstrap v1.1.9
               </a>
               <Button
                 type="button"
@@ -341,9 +344,9 @@ export function BootstrapRemediationDetails({
           <p className="eyebrow">DECISION GATE</p>
           <h2>Authorize Terraform planning</h2>
           <p>
-            Approval permits Navigan to generate and validate an immutable
-            Terraform plan. A separate certified-plan gate is required before
-            any apply.
+            Approval records permission to prepare a Terraform plan. It does not
+            launch a plan or apply AWS changes. A separate certified-plan gate
+            is required before execution.
           </p>
           {ownRequest && (
             <div className="notice notice-error">

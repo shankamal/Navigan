@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { WorkspaceScopeProvider } from "@/shared/components/workspace-scope-context";
 import { useDashboardData } from "@/modules/dashboard/dashboard-data";
-import { engineer } from "./fixtures";
+import { architect, engineer } from "./fixtures";
 const m = vi.hoisted(() => ({
   customerList: vi.fn(),
   environmentList: vi.fn(),
@@ -12,15 +12,20 @@ const m = vi.hoisted(() => ({
   migrationList: vi.fn(),
   plans: vi.fn(),
   inventory: vi.fn(),
+  bootstrapList: vi.fn(),
 }));
+let actor = engineer;
 vi.mock("@/shared/auth/auth-provider", () => ({
-  useAuth: () => ({ identity: engineer }),
+  useAuth: () => ({ identity: actor }),
 }));
 vi.mock("@/modules/customer-management/services/customers", () => ({
   customersService: { list: m.customerList },
 }));
 vi.mock("@/modules/environment-management/services/environments", () => ({
-  environments: { list: m.environmentList },
+  environments: {
+    list: m.environmentList,
+    listBootstrapRemediations: m.bootstrapList,
+  },
 }));
 vi.mock("@/modules/cluster-management/service", () => ({
   clusters: {
@@ -34,6 +39,7 @@ vi.mock("@/modules/migration-management/service", () => ({
 }));
 const page = (items: unknown[]) => ({ items, pagination: { totalPages: 1 } });
 beforeEach(() => {
+  actor = engineer;
   window.localStorage.clear();
   vi.clearAllMocks();
   m.customerList.mockResolvedValue(
@@ -68,6 +74,12 @@ beforeEach(() => {
     page([
       { customerId: "A", migrationId: "MA" },
       { customerId: "B", migrationId: "MB" },
+    ]),
+  );
+  m.bootstrapList.mockResolvedValue(
+    page([
+      { requestId: "BRQ-A", customerId: "A", status: "REQUESTED" },
+      { requestId: "BRQ-B", customerId: "B", status: "REQUESTED" },
     ]),
   );
   m.plans.mockResolvedValue({ items: [] });
@@ -111,4 +123,28 @@ it("does not publish a partial first-page count after pagination failure", async
   await waitFor(() => expect(result.current.errors).toBeGreaterThan(0));
   expect(result.current.customers).toBeUndefined();
   expect(result.current.fleet).toHaveLength(2);
+});
+
+it("loads account bootstrap approvals for Architects only and never misstates environment-level totals", async () => {
+  actor = architect;
+  const { result } = mount();
+  await waitFor(() => expect(result.current.bootstrapRequests).toHaveLength(2));
+  act(() => result.current.scope.setCustomerId("A"));
+  await waitFor(() =>
+    expect(result.current.bootstrapRequests?.map((r) => r.requestId)).toEqual([
+      "BRQ-A",
+    ]),
+  );
+  expect(m.bootstrapList).toHaveBeenCalledWith(
+    expect.objectContaining({ customerId: "A", status: "REQUESTED" }),
+  );
+  act(() => result.current.scope.setEnvironmentId("EA"));
+  await waitFor(() => expect(result.current.bootstrapRequests).toBeUndefined());
+});
+
+it("never reads the Architect-only bootstrap list as Cloud Engineer", async () => {
+  const { result } = mount();
+  await waitFor(() => expect(result.current.fleet).toHaveLength(2));
+  expect(m.bootstrapList).not.toHaveBeenCalled();
+  expect(result.current.bootstrapRequests).toBeUndefined();
 });

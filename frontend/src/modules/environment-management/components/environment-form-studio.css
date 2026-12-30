@@ -459,7 +459,7 @@ main#main-content .environment-studio .environment-save-bar p {
   display: none !important;
 }
 .environment-stepper {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .environment-stepper li.visited span {
   background: var(--accent, #30652d);
@@ -744,4 +744,25 @@ main#main-content
     .baseline-check {
     padding: 8px 0;
   }
+}
+
+.environment-primary-action:empty {
+  display: none;
+}
+
+/* A single three-stage wizard; account status and findings stay compact. */
+main#main-content .environment-studio .environment-stepper {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+main#main-content .environment-studio .onboarding-readiness-stage {
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+main#main-content
+  .environment-studio
+  .onboarding-readiness-stage
+  > .environment-section-heading {
+  margin: 0;
+  flex-wrap: wrap;
 }
