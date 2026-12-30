@@ -1,8 +1,11 @@
 import json
+import uuid
 from unittest.mock import MagicMock
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.session import get_session
+from botocore.validate import validate_parameters
 
 from navigan.modules.environment_management.cloud_connections import CloudConnections, public
 from navigan.modules.environment_management.models import CreateCloudConnection, RegisteredAwsDiscoveryRequest
@@ -345,3 +348,48 @@ def test_reonboarding_rejects_adoption_and_incomplete_handover():
         service.create({**ADOPT_BODY, "mode": "GUIDED", "externalId": None})
     assert exc.value.code == "REONBOARDING_HANDOVER_UNVERIFIED"
     aws.client.assert_not_called()
+
+
+@pytest.mark.parametrize("previously_offboarded", [False, True])
+def test_guided_registration_validates_sdk_secret_request(monkeypatch, previously_offboarded):
+    """Exercise the real botocore input model, without any AWS calls."""
+    monkeypatch.setenv("NAVIGAN_DISCOVERY_PRINCIPAL_ARN", "arn:aws:iam::111111111111:role/discovery")
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID("b" * 32))
+    service, repo, aws = fixture()
+    customer = "CUS-new"
+    connection = "CAC-" + "b" * 32
+    name = f"navigan/discovery/{customer}/{connection}"
+    arn = f"arn:aws:secretsmanager:ap-south-1:111111111111:secret:{name}-Abc123"
+    previous = CONNECTION if previously_offboarded else None
+    registered = {**row("PENDING"), "customer_id": customer, "connection_id": connection,
+                  "external_id_secret_arn": arn, "reconnect_after": previous}
+    repo.db.execute.return_value.fetchone.side_effect = (
+        [None, None, None, registered] if previously_offboarded else [None, None, registered]
+    )
+    repo.db.execute.return_value.fetchall.return_value = [historical_row()] if previously_offboarded else []
+    client = aws.client.return_value
+    shape = get_session().get_service_model("secretsmanager").operation_model("CreateSecret").input_shape
+
+    def create_secret(**kwargs):
+        validate_parameters(kwargs, shape)
+        return {"ARN": arn}
+
+    client.create_secret.side_effect = create_secret
+    result = service.create({"customerId": customer, "accountId": ACCOUNT, "region": "ap-south-1", "mode": "GUIDED"})
+    client.create_secret.assert_called_once()
+    kwargs = client.create_secret.call_args.kwargs
+    assert kwargs["Name"] == name
+    assert kwargs["Tags"] == [{"Key": "CustomerId", "Value": customer}, {"Key": "ConnectionId", "Value": connection}]
+    assert kwargs["SecretString"] == result["setup"]["discoveryExternalId"]
+    assert result["connectionId"] == connection and result["customerId"] == customer
+    assert result["status"] == "PENDING"
+    assert result.get("reonboarding", False) is previously_offboarded
+    writes = [c.args for c in repo.db.execute.call_args_list if c.args[0].startswith("INSERT ")]
+    assert len(writes) == 2
+    assert writes[0][1][:3] == [connection, customer, ACCOUNT]
+    assert writes[0][1][-1] == previous
+    assert writes[1][1][2] == ("REONBOARD_REGISTER" if previously_offboarded else "REGISTER")
+    assert kwargs["SecretString"] not in str(writes)
+    assert not any(c.args[0].startswith("UPDATE ") for c in repo.db.execute.call_args_list)
+    client.get_secret_value.assert_not_called()
+    client.assume_role.assert_not_called()
