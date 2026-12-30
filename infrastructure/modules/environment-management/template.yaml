@@ -64,12 +64,53 @@ Conditions:
   IsDev: !Equals [!Ref DeploymentEnvironment, dev]
   IsProd: !Equals [!Ref DeploymentEnvironment, prod]
 Resources:
+  DiscoveryAuthorizationBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+        - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+        - Id: ExpireDiscoveryTemplates
+          Status: Enabled
+          Prefix: discovery/
+          ExpirationInDays: 1
+  DiscoveryAuthorizationBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DiscoveryAuthorizationBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: RequireTLS
+          Effect: Deny
+          Principal: '*'
+          Action: s3:*
+          Resource:
+          - !GetAtt DiscoveryAuthorizationBucket.Arn
+          - !Sub '${DiscoveryAuthorizationBucket.Arn}/*'
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
   EnvironmentFunction:
     Properties:
       Environment:
         Variables:
           DB_SECRET_ARN:
             Ref: ApiDatabaseSecretArn
+          NAVIGAN_DISCOVERY_AUTHORIZATION_BUCKET: !Ref DiscoveryAuthorizationBucket
           NAVIGAN_DISCOVERY_PRINCIPAL_ARN: !GetAtt EnvironmentFunctionRole.Arn
           NAVIGAN_STATUS_ROLE_ARN: !Ref NaviganStatusRoleArn
           NAVIGAN_CLUSTER_ROLE_ARN: !Ref NaviganClusterRoleArn
@@ -110,6 +151,11 @@ Resources:
           Resource:
           - Fn::Sub: arn:${AWS::Partition}:iam::*:role/NaviganDiscoveryRole
           - Fn::Sub: arn:${AWS::Partition}:iam::*:role/NaviganProvisioningRole
+        - Action:
+          - s3:PutObject
+          - s3:GetObject
+          Effect: Allow
+          Resource: !Sub '${DiscoveryAuthorizationBucket.Arn}/discovery/*'
         - Action: bedrock:InvokeModel
           Effect: Allow
           Resource:

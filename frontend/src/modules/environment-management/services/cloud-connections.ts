@@ -68,6 +68,14 @@ const setupSchema = connectionSchema.extend({
     .object({
       discoveryExternalId: z.string(),
       naviganDiscoveryPrincipalArn: z.string(),
+      authorization: z
+        .object({
+          template: z.string(),
+          stackName: z.string(),
+          launchUrl: z.string().optional(),
+          expiresInSeconds: z.number().int().positive().optional(),
+        })
+        .optional(),
     })
     .optional(),
 });

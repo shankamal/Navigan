@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CustomerCloudAccounts } from "@/modules/customer-management/components/customer-cloud-accounts";
 import { cloudConnections } from "@/modules/environment-management/services/cloud-connections";
@@ -494,5 +494,112 @@ describe("completed account re-onboarding", () => {
     expect(
       screen.getByRole("button", { name: "View offboarding" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("browser discovery authorization", () => {
+  const launchUrl =
+    "https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#/stacks/quickcreate?templateURL=fixture";
+  async function prepare(url?: string) {
+    vi.mocked(cloudConnections.create).mockResolvedValue({
+      ...connection,
+      status: "PENDING",
+      verifiedAt: null,
+      setup: {
+        discoveryExternalId: "private-fixture",
+        naviganDiscoveryPrincipalArn:
+          "arn:aws:iam::111111111111:role/Discovery",
+        authorization: {
+          stackName: "NaviganDiscovery-fixture",
+          template: '{"Resources":{}}',
+          ...(url ? { launchUrl: url, expiresInSeconds: 600 } : {}),
+        },
+      },
+    });
+    mount();
+    await screen.findByText("No cloud accounts connected");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connect AWS account" }),
+    );
+    fireEvent.change(screen.getByLabelText("AWS account ID"), {
+      target: { value: connection.accountId },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Prepare customer setup" }),
+    );
+    await screen.findByRole("heading", { name: "Authorize discovery access" });
+  }
+
+  it("shows a browser-only default and keeps enterprise setup optional", async () => {
+    await prepare(launchUrl);
+    expect(
+      screen.getByRole("link", { name: "Authorize in AWS Console" }),
+    ).toHaveAttribute("href", launchUrl);
+    expect(
+      screen.getByRole("link", {
+        name: "Download simple customer instructions",
+      }),
+    ).toHaveAttribute("href", "/downloads/navigan-aws-discovery-setup.md");
+    expect(screen.queryByText("private-fixture")).not.toBeInTheDocument();
+    expect(cloudConnections.verify).not.toHaveBeenCalled();
+  });
+
+  it("uses the browser upload fallback if quick launch fails or the URL is untrusted", async () => {
+    await prepare(
+      "https://example.invalid/cloudformation/home#/stacks/quickcreate?templateURL=fixture",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Authorize in AWS Console" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download discovery template" }),
+    ).toBeInTheDocument();
+  });
+
+  it("checks automatically, retries only pending authorization and stops after verification", async () => {
+    await prepare(launchUrl);
+    vi.mocked(cloudConnections.verify)
+      .mockRejectedValueOnce(
+        new ApiError("Pending", 422, "CLOUD_CONNECTION_NOT_AUTHORIZED"),
+      )
+      .mockResolvedValueOnce(connection);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(
+        screen.getByRole("link", { name: "Authorize in AWS Console" }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(cloudConnections.verify).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Pending")).not.toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(cloudConnections.verify).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60000);
+      });
+      expect(cloudConnections.verify).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops checking when the setup panel closes", async () => {
+    await prepare(launchUrl);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(
+        screen.getByRole("link", { name: "Authorize in AWS Console" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+      expect(cloudConnections.verify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
