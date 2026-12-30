@@ -417,7 +417,7 @@ class CloudConnections:
         try:
             arn = self.aws.client("secretsmanager", config=AWS_CONFIG).create_secret(
                 Name=name, SecretString=external,
-                Tags=[{"CustomerId": customer, "ConnectionId": connection}],
+                Tags=[{"Key": "CustomerId", "Value": customer}, {"Key": "ConnectionId", "Value": connection}],
             )["ARN"]
             if previous and not re.fullmatch(
                 r"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:" + re.escape(name) + r"-[A-Za-z0-9]{6}", arn
