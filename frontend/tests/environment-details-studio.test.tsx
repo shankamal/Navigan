@@ -16,6 +16,8 @@ import type {
 import { architect, engineer } from "./fixtures";
 
 let identity = engineer;
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/shared/auth/auth-provider", () => ({
   useAuth: () => ({ identity }),
 }));
@@ -297,10 +299,7 @@ describe("Existing environment explorer", () => {
   it("preserves lifecycle confirmation, expected version and idempotency on a new revision", async () => {
     mount();
     await screen.findByRole("heading", { name: "Network configuration" });
-    fireEvent.click(screen.getByRole("button", { name: "Lifecycle actions" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create new revision" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Create revision" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Confirm create new revision" }),
     );

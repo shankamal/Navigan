@@ -94,7 +94,7 @@ async function selectVerifiedAccount() {
 async function connect() {
   await identityFields();
   await selectVerifiedAccount();
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
   await screen.findByText(/AWS account 123456789012 connected/);
 }
 beforeEach(() => {
@@ -140,7 +140,7 @@ describe("Environment setup studio preserves workflow", () => {
       screen.queryByRole("link", { name: "Manage cloud accounts" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Continue to review" }),
+      screen.queryByRole("button", { name: "Review environment" }),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save draft & exit" }));
     await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
@@ -192,7 +192,7 @@ describe("Environment setup studio preserves workflow", () => {
       screen.queryByRole("heading", { name: "Consolidated account readiness" }),
     ).not.toBeInTheDocument();
   });
-  it("opens discovered infrastructure, keeps selections on collapse, and only enables review after all selections pass", async () => {
+  it("opens infrastructure as a separate stage, keeps selections on Back, and only enables review after all selections pass", async () => {
     const { container } = mount();
     await connect();
     expect(environments.discoverAws).toHaveBeenCalledWith(
@@ -202,17 +202,22 @@ describe("Environment setup studio preserves workflow", () => {
         regions: ["ap-south-1"],
       }),
     );
-    const panel = container.querySelector<HTMLDetailsElement>(
-      "details.environment-studio-infrastructure",
-    )!;
-    expect(panel.open).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Review environment" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select infrastructure" }),
+    );
+    expect(
+      container.querySelector("section.wizard-infrastructure-stage"),
+    ).toBeVisible();
     expect(
       screen
         .getAllByRole("listitem")
         .filter((item) => item.closest(".environment-stepper")),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
     expect(
-      screen.getByRole("button", { name: "Continue to review" }),
+      screen.getByRole("button", { name: "Review environment" }),
     ).toBeDisabled();
     const vpc = screen.getByLabelText("VPC *");
     expect(vpc).toHaveValue("");
@@ -233,10 +238,15 @@ describe("Environment setup studio preserves workflow", () => {
     });
     fireEvent.change(clusterGroup, { target: { value: "sg-cluster" } });
     fireEvent.change(nodeGroup, { target: { value: "sg-node" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select infrastructure" }),
+    );
+    expect(vpc).toHaveValue("vpc-ready");
     expect(
-      screen.getByRole("button", { name: "Continue to review" }),
+      screen.getByRole("button", { name: "Review environment" }),
     ).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Continue to review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review environment" }));
     expect(environments.create).not.toHaveBeenCalled();
     expect(environments.action).not.toHaveBeenCalled();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -265,10 +275,10 @@ describe("Environment setup studio preserves workflow", () => {
     mount();
     await identityFields();
     await selectVerifiedAccount();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
     await screen.findByText("Read-only discovery unavailable");
     expect(
-      screen.queryByRole("button", { name: "Continue to review" }),
+      screen.queryByRole("button", { name: "Review environment" }),
     ).not.toBeInTheDocument();
     expect(environments.create).not.toHaveBeenCalled();
   });
@@ -325,7 +335,7 @@ it("reuses a verified customer connection without revealing or submitting Extern
   fireEvent.change(screen.getByLabelText(/Connected AWS account/), {
     target: { value: connectionId },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
   await screen.findByText(/AWS account 123456789012 connected/);
   expect(environments.discoverAws).toHaveBeenCalledWith({
     customerId: customer.customerId,
@@ -379,6 +389,9 @@ it("uses the immutable approved snapshot even when activation increments the env
   mount();
   await connect();
   fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
+  fireEvent.click(
     screen.getByRole("button", { name: "Reuse approved baseline" }),
   );
   await screen.findByRole("option", { name: "Approved baseline · v4" });
@@ -394,7 +407,7 @@ it("uses the immutable approved snapshot even when activation increments the env
   expect(environments.version).toHaveBeenCalledWith(id, 4);
   expect(environments.get).toHaveBeenCalledTimes(2);
   expect(
-    screen.getByRole("button", { name: "Continue to review" }),
+    screen.getByRole("button", { name: "Review environment" }),
   ).toBeEnabled();
 });
 
@@ -403,7 +416,9 @@ it("does not fall back to manual discovery when the customer has no verified acc
   mount();
   await identityFields();
   await screen.findByText(/No verified AWS accounts for this customer/);
-  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Check readiness" }),
+  ).toBeDisabled();
   expect(screen.queryByLabelText(/^External ID/)).not.toBeInTheDocument();
   expect(
     screen.queryByRole("link", { name: "Manage cloud accounts" }),
@@ -425,7 +440,7 @@ it("reuses unchanged discovery on Back and Continue, and rechecks explicitly", a
   mount();
   await connect();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
   await screen.findByText(/AWS account 123456789012 connected/);
   expect(environments.discoverAws).toHaveBeenCalledTimes(1);
   fireEvent.click(
@@ -453,6 +468,9 @@ it("resumes an already-open bootstrap request, tracks approval separately and pr
   );
   mount();
   await connect();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Resolve prerequisites" }),
+  );
   fireEvent.click(screen.getByLabelText(/Platform-assisted setup/));
   fireEvent.click(screen.getByLabelText(/I confirm that I am requesting/));
   fireEvent.click(
@@ -462,8 +480,8 @@ it("resumes an already-open bootstrap request, tracks approval separately and pr
   expect(environments.getBootstrapRemediation).toHaveBeenCalledWith(requestId);
   expect(environments.requestBootstrapRemediation).toHaveBeenCalledTimes(1);
   expect(
-    screen.getByRole("button", { name: "Continue to review" }),
-  ).toBeDisabled();
+    screen.queryByRole("button", { name: "Review environment" }),
+  ).not.toBeInTheDocument();
   expect(environments.action).not.toHaveBeenCalled();
   vi.mocked(environments.getBootstrapRemediation).mockResolvedValue({
     ...bootstrapRequest,
@@ -474,9 +492,13 @@ it("resumes an already-open bootstrap request, tracks approval separately and pr
     screen.getByRole("button", { name: "Refresh request status" }),
   );
   await screen.findByText("Approved for planning only");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
   expect(
-    screen.getByRole("button", { name: "Continue to review" }),
+    screen.getByRole("button", { name: "Review environment" }),
   ).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
   vi.mocked(environments.getBootstrapRemediation).mockResolvedValue({
     ...bootstrapRequest,
     accountId: "999999999999",
@@ -525,7 +547,7 @@ it("saves only a scoped non-secret bootstrap reference in a draft and resumes it
   await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
   const configuration = vi.mocked(environments.create).mock.calls[0][0]
     .configuration;
-  expect(configuration).toEqual({
+  expect(configuration).toMatchObject({
     tags: { CostCenter: "CC-123" },
     extensions: {
       bootstrapRequest: {
@@ -558,8 +580,148 @@ it("saves only a scoped non-secret bootstrap reference in a draft and resumes it
   expect(screen.getByLabelText(/Connected AWS account/)).toHaveValue(
     connectionId,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
   await screen.findByText("Awaiting Platform Architect approval");
   expect(environments.action).not.toHaveBeenCalled();
   expect(environments.requestBootstrapRemediation).not.toHaveBeenCalled();
+});
+
+it("saves an incomplete infrastructure choice and restores it without substituting resources", async () => {
+  const first = mount();
+  await connect();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
+  fireEvent.change(screen.getByLabelText("VPC *"), {
+    target: { value: "vpc-ready" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select suggested NAT-routed subnets" }),
+  );
+  fireEvent.change(
+    screen.getByLabelText("Add Cluster security groups *", {
+      selector: "select",
+    }),
+    { target: { value: "sg-cluster" } },
+  );
+  expect(
+    screen.getByRole("button", { name: "Review environment" }),
+  ).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Save draft & exit" }));
+  await waitFor(() => expect(environments.create).toHaveBeenCalledTimes(1));
+  const configuration = vi.mocked(environments.create).mock.calls[0][0]
+    .configuration;
+  expect(configuration).toMatchObject({
+    extensions: {
+      wizardDraft: {
+        customerId: customer.customerId,
+        accountId: discovery.account.accountId,
+        connectionId,
+        region: "ap-south-1",
+        selection: {
+          vpcId: "vpc-ready",
+          subnetIds: ["subnet-b", "subnet-c"],
+          clusterSecurityGroupIds: ["sg-cluster"],
+        },
+      },
+    },
+  });
+  expect(JSON.stringify(configuration)).not.toMatch(/externalId/i);
+  expect(configuration.network).toBeUndefined();
+  first.unmount();
+  sessionStorage.clear();
+  vi.mocked(environments.get).mockResolvedValue({
+    environmentId: "ENV-studio",
+    customerId: customer.customerId,
+    customerName: customer.name,
+    environmentName: "studio-dev",
+    environmentType: "DEV",
+    cloudProvider: "AWS",
+    kubernetesDistribution: "EKS",
+    version: 1,
+    status: "DRAFT",
+    configurationSchemaVersion: "1.0",
+    configuration,
+  } as Environment);
+  mount("ENV-studio");
+  await screen.findByRole("option", { name: "123456789012 · Connected" });
+  expect(screen.getByLabelText(/Connected AWS account/)).toHaveValue(
+    connectionId,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
+  await screen.findByText(/AWS account 123456789012 connected/);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
+  expect(screen.getByLabelText("VPC *")).toHaveValue("vpc-ready");
+  expect(
+    screen.getByRole("button", { name: "Review environment" }),
+  ).toBeDisabled();
+  expect(environments.action).not.toHaveBeenCalled();
+});
+
+it("restores the exact existing baseline and reviews against the approved version", async () => {
+  const configuration = baselineFrom(
+    discovery,
+    {
+      vpcId: "vpc-ready",
+      subnetIds: ["subnet-b", "subnet-c"],
+      clusterSecurityGroupIds: ["sg-cluster"],
+      nodeSecurityGroupIds: ["sg-node"],
+      clusterRoleArn: "arn:cluster",
+      nodeRoleArn: "arn:node",
+      kmsKeyArn: "arn:aws:kms:key/eks",
+      egressMode: "NAT",
+    },
+    "DEV",
+    "owner",
+    "CC-123",
+  );
+  const env = {
+    environmentId: "ENV-revision",
+    customerId: customer.customerId,
+    customerName: customer.name,
+    environmentName: "revision-dev",
+    environmentType: "DEV",
+    cloudProvider: "AWS",
+    kubernetesDistribution: "EKS",
+    status: "DRAFT",
+    approvedStatus: "ACTIVE",
+    approvedVersion: 4,
+    version: 6,
+    configurationSchemaVersion: "1.0",
+    configuration,
+  } as Environment;
+  vi.mocked(environments.get).mockResolvedValue(env);
+  vi.mocked(environments.version).mockResolvedValue({
+    ...env,
+    version: 4,
+    status: "APPROVED",
+  });
+  mount(env.environmentId);
+  await screen.findByRole("option", { name: "123456789012 · Connected" });
+  await waitFor(() =>
+    expect(screen.getByLabelText(/Connected AWS account/)).toHaveValue(
+      connectionId,
+    ),
+  );
+  fireEvent.change(screen.getByLabelText(/^Cost center/), {
+    target: { value: "CC-456" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
+  await screen.findByText(/AWS account 123456789012 connected/);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select infrastructure" }),
+  );
+  expect(screen.getByLabelText("VPC *")).toHaveValue("vpc-ready");
+  expect(
+    screen.getByRole("button", { name: "Review environment" }),
+  ).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Review environment" }));
+  await screen.findByRole("region", { name: "Configuration changes" });
+  expect(environments.version).toHaveBeenCalledWith(env.environmentId, 4);
+  const diff = screen.getByRole("region", { name: "Configuration changes" });
+  expect(within(diff).getByText("CC-123")).toBeInTheDocument();
+  expect(within(diff).getByText("CC-456")).toBeInTheDocument();
+  expect(environments.action).not.toHaveBeenCalled();
 });

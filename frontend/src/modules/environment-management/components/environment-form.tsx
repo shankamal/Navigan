@@ -43,6 +43,7 @@ import { cleanConfiguration } from "./configuration-fields";
 import {
   AwsDiscoveryPanel,
   type BootstrapRequestReference,
+  type WizardDraft,
 } from "./aws-discovery-panel";
 
 const containerPlatformCatalogue = [
@@ -163,6 +164,96 @@ function configurationCostCenter(
   return typeof tags.CostCenter === "string" ? tags.CostCenter : "";
 }
 
+function baselineSummary(
+  configuration: EnvironmentInput["configuration"],
+): [string, string][] {
+  const n = record(configuration.network),
+    sec = record(configuration.security),
+    iam = record(configuration.iam);
+  const list = (v: JsonValue | undefined, key: string) =>
+    Array.isArray(v)
+      ? v
+          .map((x) => String(record(x)[key] || ""))
+          .filter(Boolean)
+          .sort()
+          .join(", ") || "Not selected"
+      : "Not selected";
+  const value = (v: JsonValue | undefined) => String(v || "Not selected");
+  return [
+    ["VPC", value(record(n.vpc).vpcId)],
+    ["Cluster subnets", list(n.clusterSubnets, "subnetId")],
+    ["Node subnets", list(n.nodeSubnets, "subnetId")],
+    [
+      "Cluster security groups",
+      list(sec.clusterSecurityGroups, "securityGroupId"),
+    ],
+    ["Node security groups", list(sec.nodeSecurityGroups, "securityGroupId")],
+    ["Cluster IAM role", value(record(iam.clusterRole).roleArn)],
+    ["Node IAM role", value(record(iam.nodeRole).roleArn)],
+    [
+      "Encryption key",
+      value(record(record(configuration.encryption).nodeVolumeKmsKey).keyArn),
+    ],
+    [
+      "Private connectivity",
+      value(record(configuration.connectivity).egressMode),
+    ],
+  ];
+}
+function RevisionDiff({
+  previous,
+  next,
+}: {
+  previous: Environment;
+  next: EnvironmentInput;
+}) {
+  const summary = (v: Environment | EnvironmentInput): [string, string][] => [
+    ["Environment", v.environmentName],
+    ["Type", v.environmentType],
+    ["Description", v.description || "None"],
+    ["Cost center", configurationCostCenter(v.configuration)],
+    [
+      "AWS account",
+      String(record(v.configuration.account).accountId || "Not selected"),
+    ],
+    [
+      "Region",
+      String(record(v.configuration.location).region || "Not selected"),
+    ],
+    ...baselineSummary(v.configuration),
+  ];
+  const before = Object.fromEntries(summary(previous));
+  const changes = summary(next).filter(([key, value]) => before[key] !== value);
+  return changes.length ? (
+    <div
+      className="wizard-diff"
+      role="region"
+      aria-label="Configuration changes"
+    >
+      <table>
+        <thead>
+          <tr>
+            <th>Configuration</th>
+            <th>Previous</th>
+            <th>Proposed</th>
+          </tr>
+        </thead>
+        <tbody>
+          {changes.map(([key, value]) => (
+            <tr key={key}>
+              <th scope="row">{key}</th>
+              <td>{before[key]}</td>
+              <td>{value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  ) : (
+    <p>No changes to displayed baseline selections.</p>
+  );
+}
+
 export function activeCustomerParams(search: string, page: number) {
   return {
     search,
@@ -230,6 +321,19 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     },
     [],
   );
+  const updateDraftIntent = useCallback((draft?: WizardDraft) => {
+    setInput((current) => {
+      const extensions = { ...record(current.configuration.extensions) };
+      if (JSON.stringify(extensions.wizardDraft) === JSON.stringify(draft))
+        return current;
+      if (draft) extensions.wizardDraft = draft as unknown as JsonValue;
+      else delete extensions.wizardDraft;
+      const configuration = { ...current.configuration };
+      if (Object.keys(extensions).length) configuration.extensions = extensions;
+      else delete configuration.extensions;
+      return { ...current, configuration };
+    });
+  }, []);
   const [costCenter, setCostCenter] = useState(
     environment ? configurationCostCenter(environment.configuration) : "",
   );
@@ -238,6 +342,27 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
   const [discovery, setDiscovery] = useState<AwsDiscovery>();
   const [currentStep, setCurrentStep] = useState(0);
   const reviewing = currentStep === 3;
+  const approved = useQuery({
+    queryKey: [
+      "environment-revision-base",
+      environment?.environmentId,
+      environment?.approvedVersion,
+    ],
+    queryFn: () =>
+      environments.version(
+        environment!.environmentId,
+        environment!.approvedVersion!,
+      ),
+    enabled: reviewing && Boolean(environment?.approvedVersion),
+    retry: false,
+  });
+  const previous = environment?.approvedVersion
+    ? approved.data?.environmentId === environment.environmentId &&
+      approved.data.customerId === environment.customerId &&
+      approved.data.version === environment.approvedVersion
+      ? approved.data
+      : undefined
+    : environment;
   const [actionTarget, setActionTarget] = useState<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const [customerPage, setCustomerPage] = useState(0);
@@ -271,10 +396,18 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     }: {
       submitAfterSave?: boolean;
     }) => {
+      const configuration = { ...input.configuration };
+      if (submitAfterSave) {
+        const extensions = { ...record(configuration.extensions) };
+        delete extensions.wizardDraft;
+        if (Object.keys(extensions).length)
+          configuration.extensions = extensions;
+        else delete configuration.extensions;
+      }
       const clean = {
         ...input,
         configuration: cleanConfiguration(
-          input.configuration,
+          configuration,
         ) as EnvironmentInput["configuration"],
       };
       const body = JSON.stringify(clean);
@@ -409,10 +542,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
       <PageHeading
         title={
           environment
-            ? `Edit ${environment.environmentName} revision`
-            : input.cloudProvider === "AWS"
-              ? "Create environment"
-              : "Create environment"
+            ? environment.approvedVersion
+              ? `Edit ${environment.environmentName} revision`
+              : `Continue ${environment.environmentName} setup`
+            : "Create environment"
         }
         description={
           environment
@@ -420,7 +553,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             : "Select the account, confirm the infrastructure baseline, then submit for approval."
         }
       />
-      {environment && (
+      {environment?.approvedVersion && (
         <section
           className="revision-context-banner"
           aria-label="Revision context"
@@ -451,8 +584,9 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
         }
       >
         {[
-          { label: "Environment details", step: 0 },
-          { label: "Readiness & infrastructure", step: 2 },
+          { label: "Details & account", step: 0 },
+          { label: "Account readiness", step: 1 },
+          { label: "Infrastructure", step: 2 },
           { label: "Review & submit", step: 3 },
         ].map(({ label, step }, index) => (
           <li
@@ -469,7 +603,17 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             <span>
               {step < currentStep ? <CheckCircle2 size={16} /> : index + 1}
             </span>
-            <strong>{label}</strong>
+            {step < currentStep ? (
+              <button
+                type="button"
+                className="wizard-step-link"
+                onClick={() => moveTo(step)}
+              >
+                {label}
+              </button>
+            ) : (
+              <strong>{label}</strong>
+            )}
           </li>
         ))}
       </ol>
@@ -692,6 +836,8 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               actionTarget={actionTarget}
               actorId={identity.subject}
               initialBootstrapReference={initialBootstrapReference}
+              initialConfiguration={environment?.configuration}
+              onDraftIntent={updateDraftIntent}
               onTrackRequest={updateBootstrapReference}
               allowLegacy={Boolean(environment)}
               onApply={(configuration) => {
@@ -745,135 +891,137 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             )}
           {reviewing && (
             <section
-              className="panel panel-padding environment-review-panel"
+              className="panel panel-padding environment-review-panel wizard-review"
               aria-label="Review environment before submission"
             >
               <div className="section-heading">
-                <span className="section-number">
-                  <Eye size={17} aria-hidden="true" />
-                </span>
+                <Eye size={20} />
                 <div>
-                  <span className="eyebrow">REVIEW AND SUBMIT</span>
                   <h2>Confirm the environment baseline</h2>
                   <p className="muted">
-                    Review the ownership and approved AWS resource selections.
-                    Submitting sends this revision to a Platform Architect.
+                    Review the selections before requesting Platform Architect
+                    approval.
                   </p>
                 </div>
               </div>
-              <dl className="details-grid">
-                <div>
-                  <dt>Environment</dt>
-                  <dd>{input.environmentName || "Not provided"}</dd>
+              <div className="wizard-review-section">
+                <div className="wizard-review-title">
+                  <h3>Environment &amp; account</h3>
+                  <button
+                    type="button"
+                    className="wizard-step-link"
+                    onClick={() => moveTo(0)}
+                  >
+                    Edit details
+                  </button>
                 </div>
-                <div>
-                  <dt>Environment type</dt>
-                  <dd>{input.environmentType || "Not provided"}</dd>
+                <dl className="details-grid">
+                  <div>
+                    <dt>Customer</dt>
+                    <dd>
+                      {environment?.customerName ||
+                        customers.data?.items.find(
+                          (c) => c.customerId === input.customerId,
+                        )?.name ||
+                        input.customerId}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Environment</dt>
+                    <dd>
+                      {input.environmentName} · {input.environmentType}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Distribution</dt>
+                    <dd>
+                      <ProviderBadges codes={[input.cloudProvider]} compact /> /{" "}
+                      {input.kubernetesDistribution}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Cost center</dt>
+                    <dd>{costCenter}</dd>
+                  </div>
+                  <div>
+                    <dt>AWS account</dt>
+                    <dd>
+                      {String(
+                        record(input.configuration.account).accountId ||
+                          "Not selected",
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Region</dt>
+                    <dd>
+                      {String(
+                        record(input.configuration.location).region ||
+                          "Not selected",
+                      )}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+              <div className="wizard-review-section">
+                <div className="wizard-review-title">
+                  <h3>Infrastructure</h3>
+                  <button
+                    type="button"
+                    className="wizard-step-link"
+                    onClick={() => moveTo(2)}
+                  >
+                    Edit infrastructure
+                  </button>
                 </div>
-                <div>
-                  <dt>Container distribution</dt>
-                  <dd>
-                    <ProviderBadges codes={[input.cloudProvider]} compact /> /{" "}
-                    {input.kubernetesDistribution}
-                  </dd>
+                <dl className="details-grid">
+                  {baselineSummary(input.configuration).map(
+                    ([label, value]) => (
+                      <div key={label}>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ),
+                  )}
+                </dl>
+              </div>
+              {environment && (
+                <div className="wizard-review-section">
+                  <h3>
+                    {environment.approvedVersion
+                      ? `Changes from approved baseline v${environment.approvedVersion}`
+                      : "Changes from saved draft"}
+                  </h3>
+                  {approved.isFetching ? (
+                    <p>Checking previous approved revision…</p>
+                  ) : previous ? (
+                    <RevisionDiff previous={previous} next={input} />
+                  ) : (
+                    <p role="status">
+                      Approved revision comparison unavailable. Review the exact
+                      proposed configuration.
+                    </p>
+                  )}
                 </div>
-                <div>
-                  <dt>Cost center</dt>
-                  <dd>{costCenter || "Not provided"}</dd>
-                </div>
-                <div>
-                  <dt>AWS account</dt>
-                  <dd>
-                    {String(
-                      (
-                        input.configuration.account as
-                          Record<string, unknown> | undefined
-                      )?.accountId || "Not selected",
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>VPC</dt>
-                  <dd>
-                    {String(
-                      record(record(input.configuration.network).vpc).vpcId ||
-                        "Not selected",
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Selected private subnets</dt>
-                  <dd>
-                    {Array.isArray(
-                      record(input.configuration.network).clusterSubnets,
-                    )
-                      ? (
-                          record(input.configuration.network)
-                            .clusterSubnets as unknown[]
-                        )
-                          .map((subnet) =>
-                            String(
-                              record(subnet).name || record(subnet).subnetId,
-                            ),
-                          )
-                          .join(", ")
-                      : "Not selected"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Baseline</dt>
-                  <dd>
-                    {hasDiscovery
-                      ? "Selected and attached for review"
-                      : "Not applied"}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-          )}
-          {reviewing && (
-            <section className="panel panel-padding onboarding-review-plan">
-              <h2>Setup plan</h2>
-              <p>
-                Review the approved resource selections and outstanding account
-                dependencies together.
-              </p>
-              <dl className="details-grid">
-                <div>
-                  <dt>Customer</dt>
-                  <dd>
-                    {environment?.customerName ||
-                      customers.data?.items.find(
-                        (c) => c.customerId === input.customerId,
-                      )?.name ||
-                      input.customerId}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Region</dt>
-                  <dd>{discovery?.regions[0]?.region || "Not discovered"}</dd>
-                </div>
-                <div>
-                  <dt>IAM & trust</dt>
-                  <dd>Verify effective role access</dd>
-                </div>
-                <div>
-                  <dt>Network & endpoints</dt>
-                  <dd>Verify selected path and policies</dd>
-                </div>
-                <div>
-                  <dt>Fargate executor</dt>
-                  <dd>Review regional setup and capacity</dd>
-                </div>
-                <div>
-                  <dt>Registry & GitOps</dt>
-                  <dd>Verify image pulls and repository access</dd>
-                </div>
-              </dl>
+              )}
+              <details className="onboarding-finding-group">
+                <summary>Readiness and installation evidence</summary>
+                <p>
+                  Inventory fetched {discovery?.fetchedAt}. Live identity,
+                  capacity, endpoint policies, registry and GitOps access remain
+                  separate provisioning checks.
+                </p>
+                <button
+                  type="button"
+                  className="wizard-step-link"
+                  onClick={() => moveTo(1)}
+                >
+                  Review readiness
+                </button>
+              </details>
               <p className="notice">
-                Submitting requests Platform Architect review only. Outstanding
-                verification must be resolved before provisioning; no Terraform
-                apply is initiated here.
+                Submitting requests Platform Architect review only. No Terraform
+                apply or infrastructure change starts here.
               </p>
             </section>
           )}
@@ -881,15 +1029,17 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             <div>
               <strong>
                 {reviewing
-                  ? "Submit environment for review"
-                  : environment
-                    ? "Save revision draft"
-                    : "Save environment draft"}
+                  ? "Ready to submit"
+                  : currentStep === 0
+                    ? "Complete required details"
+                    : currentStep === 1
+                      ? "Review account readiness"
+                      : "Select and verify infrastructure"}
               </strong>
               <p className="muted">
                 {reviewing
                   ? "Platform Architect approval required. No provisioning starts on submission."
-                  : "Drafts can be completed later."}
+                  : "Save and resume later without submitting."}
               </p>
             </div>
             <div className="environment-save-buttons">
@@ -898,7 +1048,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   type="button"
                   variant="secondary"
                   disabled={mutation.isPending}
-                  onClick={() => moveTo(reviewing ? 2 : 0)}
+                  onClick={() => moveTo(currentStep - 1)}
                 >
                   <ArrowLeft size={17} /> Back
                 </Button>

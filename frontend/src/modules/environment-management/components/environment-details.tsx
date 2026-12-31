@@ -8,6 +8,7 @@ import {
   EnvironmentVersionView,
 } from "./environment-detail-views";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -59,6 +60,7 @@ const actionGuidance: Partial<Record<Action, string>> = {
 
 export function EnvironmentDetails({ id }: { id: string }) {
   const query = useEnvironment(id);
+  const router = useRouter();
   const { identity } = useAuth();
   const cache = useQueryClient();
   const governance = useRef<HTMLDetailsElement>(null);
@@ -107,12 +109,14 @@ export function EnvironmentDetails({ id }: { id: string }) {
       });
     },
     onSuccess: async () => {
+      const revised = action === "revise";
       setAction(null);
       setReason("");
       setComments("");
       await cache.invalidateQueries({ queryKey: ["environment", id] });
       await cache.invalidateQueries({ queryKey: ["environments"] });
       await cache.invalidateQueries({ queryKey: ["environment-count"] });
+      if (revised) router.push(`/environments/${id}/edit`);
     },
   });
   if (query.isPending) return <Loading label="Loading environment…" />;
@@ -123,11 +127,8 @@ export function EnvironmentDetails({ id }: { id: string }) {
     ["DRAFT", "REJECTED"].includes(env.status) &&
     identity?.roles.includes("CLOUD_ENGINEER");
   const actions = allowedActions(env, identity);
-  const submissionAction = actions.find((item) =>
-    ["submit", "resubmit"].includes(item),
-  );
   const decisionActions = actions.filter(
-    (item) => !["submit", "resubmit"].includes(item),
+    (item) => !["submit", "resubmit", "revise"].includes(item),
   );
   const lifecycleStatus =
     env.status === "UNDER_REVIEW" ? "SUBMITTED" : env.status;
@@ -165,34 +166,27 @@ export function EnvironmentDetails({ id }: { id: string }) {
             >
               Lifecycle actions
             </Button>
-            {(editable || submissionAction) && (
-              <>
-                {editable && (
-                  <Link
-                    className="button button-secondary"
-                    href={`/environments/${id}/edit`}
-                  >
-                    <Pencil size={16} aria-hidden="true" />
-                    Edit draft revision
-                  </Link>
-                )}
-                {submissionAction && (
-                  <Button
-                    variant="primary"
-                    aria-pressed={action === submissionAction}
-                    onClick={() => {
-                      setAction(
-                        action === submissionAction ? null : submissionAction,
-                      );
-                      setReason("");
-                      setComments("");
-                      mutation.reset();
-                    }}
-                  >
-                    {labels[submissionAction]}
-                  </Button>
-                )}
-              </>
+            {editable && (
+              <Link
+                className="button button-primary"
+                href={`/environments/${id}/edit`}
+              >
+                <Pencil size={16} aria-hidden="true" />{" "}
+                {env.approvedVersion ? "Continue revision" : "Continue setup"}
+              </Link>
+            )}
+            {!editable && actions.includes("revise") && (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setAction("revise");
+                  setReason("");
+                  setComments("");
+                  mutation.reset();
+                }}
+              >
+                Create revision
+              </Button>
             )}
           </>
         }
