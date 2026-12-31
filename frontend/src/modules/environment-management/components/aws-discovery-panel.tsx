@@ -1,6 +1,7 @@
 "use client";
 
 import { EnvironmentRing } from "./environment-metrics";
+import { GovernedBootstrap } from "./governed-bootstrap";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "@/shared/api/client";
@@ -1560,6 +1561,7 @@ export function AwsDiscoveryPanel({
       !result ||
       !selection ||
       !readiness?.ready ||
+      requiresSetup ||
       !identityComplete ||
       !canReview
     )
@@ -1744,7 +1746,9 @@ export function AwsDiscoveryPanel({
                 ? "Resolve prerequisites"
                 : requiresSetup && !trackedId && setupChoice === "PLATFORM"
                   ? "Request bootstrap approval"
-                  : "Select infrastructure"}
+                  : requiresSetup
+                    ? "Preview infrastructure"
+                    : "Select infrastructure"}
           </Button>,
           actionTarget,
         )}
@@ -1757,6 +1761,7 @@ export function AwsDiscoveryPanel({
               disabled ||
               !currentEvidence ||
               !readiness?.ready ||
+              requiresSetup ||
               remediationMutation.isPending ||
               !identityComplete ||
               !canReview
@@ -2254,30 +2259,67 @@ export function AwsDiscoveryPanel({
                     </p>
                   )}
                   {tracked?.status === "APPROVED" && (
-                    <details className="onboarding-finding-group">
-                      <summary>Administrator setup instructions</summary>
-                      <p>
-                        Prepare a reviewed Terraform plan using the approved
-                        names. Preserve existing state and use separate
-                        execution authorization. After execution, refresh AWS
-                        inventory.
-                      </p>
-                      <div className="wizard-downloads">
-                        <a
-                          href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
-                          download
-                        >
-                          Download bootstrap v1.1.9
-                        </a>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => downloadRequestedVariables(true)}
-                        >
-                          Download approved names
-                        </Button>
-                      </div>
-                    </details>
+                    <GovernedBootstrap
+                      requestId={tracked.requestId}
+                      mode="engineer"
+                      accountId={tracked.accountId}
+                      region={tracked.region}
+                      kmsKeys={readyKmsKeys}
+                      onVerified={() => {
+                        void requestQuery.refetch();
+                      }}
+                      fallback={
+                        <>
+                          <div className="notice">
+                            <div>
+                              <strong>
+                                Next: prepare the approved bootstrap plan
+                              </strong>
+                              <p>
+                                Automated planning and execution are not
+                                available in this workflow yet. Planning
+                                approval does not create AWS resources.
+                              </p>
+                            </div>
+                          </div>
+                          <details className="onboarding-finding-group wizard-admin-setup">
+                            <summary>
+                              <span>Administrator setup instructions</span>
+                              <ChevronDown size={18} aria-hidden="true" />
+                            </summary>
+                            <div className="wizard-admin-setup-body">
+                              <p>
+                                Customer-managed alternative: prepare a reviewed
+                                Terraform plan using the approved names.
+                                Preserve existing state and obtain separate
+                                execution authorization. After execution,
+                                refresh AWS inventory.
+                              </p>
+                              <div className="wizard-downloads">
+                                <a
+                                  className="button button-secondary"
+                                  href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
+                                  download
+                                >
+                                  <Download size={16} aria-hidden="true" />
+                                  Download bootstrap v1.1.9
+                                </a>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    downloadRequestedVariables(true)
+                                  }
+                                >
+                                  <Download size={16} aria-hidden="true" />
+                                  Download approved names
+                                </Button>
+                              </div>
+                            </div>
+                          </details>
+                        </>
+                      }
+                    />
                   )}
                   {requestQuery.error && (
                     <ErrorNotice error={requestQuery.error} />
@@ -2645,8 +2687,8 @@ export function AwsDiscoveryPanel({
         )}
         {missingResources.length > 0 && (
           <p className="notice">
-            Some prerequisites need verification. Return to Account readiness to
-            resolve them.
+            Infrastructure selections can be saved as a draft. Return to Account
+            readiness to resolve missing prerequisites before review.
           </p>
         )}
         <div className="environment-studio-section-body">
@@ -3077,9 +3119,11 @@ export function AwsDiscoveryPanel({
                     ))}
                   </div>
                   <p className="baseline-next-instruction">
-                    {readiness.ready
-                      ? "Continue to review. Your selected baseline will be attached to the draft."
-                      : "Complete the highlighted selections or resolve missing prerequisites before continuing."}
+                    {requiresSetup
+                      ? "Account prerequisites are incomplete. Return to Account readiness before review."
+                      : readiness.ready
+                        ? "Continue to review. Your selected baseline will be attached to the draft."
+                        : "Complete the highlighted selections or resolve missing prerequisites before continuing."}
                   </p>
                 </aside>
               </section>

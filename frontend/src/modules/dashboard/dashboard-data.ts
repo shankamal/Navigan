@@ -177,7 +177,9 @@ export function useDashboardData() {
     bootstrapScoped && !bootstrapQuery.error
       ? bootstrapQuery.data?.filter(
           (request) =>
-            request.status === "REQUESTED" &&
+            (request.status === "REQUESTED" ||
+              request.executionStatus === "PLAN_READY" ||
+              request.executionStatus === "OWNERSHIP_REVIEW_PENDING") &&
             (scope.customerId === "all" ||
               request.customerId === scope.customerId),
         )

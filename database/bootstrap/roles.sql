@@ -42,6 +42,30 @@ GRANT SELECT,INSERT ON environment_management.environment_versions,
  environment_management.environment_audit_log TO navigan_api;
 GRANT SELECT,INSERT,UPDATE ON environment_management.bootstrap_remediation_requests TO navigan_api;
 GRANT SELECT,INSERT ON environment_management.bootstrap_remediation_history TO navigan_api;
+-- Migration 046 grants these privileges to existing runtime roles. Reapply
+-- them when bootstrapping a fresh database whose NOLOGIN roles are created
+-- after migrations. No worker receives ledger access; immutable tables have
+-- only SELECT/INSERT and the execution run has only three mutable columns.
+DO $$ BEGIN
+ IF to_regclass('environment_management.bootstrap_execution_runs') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON environment_management.bootstrap_execution_lineages,
+   environment_management.bootstrap_execution_runs,
+   environment_management.bootstrap_execution_certificates,
+   environment_management.bootstrap_execution_approvals,
+   environment_management.bootstrap_execution_grants,
+   environment_management.bootstrap_execution_attempts,
+   environment_management.bootstrap_execution_builds,
+   environment_management.bootstrap_execution_results,
+   environment_management.bootstrap_execution_events,
+   environment_management.bootstrap_execution_inputs,
+   environment_management.bootstrap_execution_authorizations TO navigan_api;
+  GRANT UPDATE (status,version,updated_at) ON environment_management.bootstrap_execution_runs TO navigan_api;
+  IF to_regclass('environment_management.bootstrap_legacy_retirements') IS NOT NULL THEN
+   REVOKE ALL ON environment_management.bootstrap_legacy_retirements FROM navigan_api;
+   GRANT SELECT ON environment_management.bootstrap_legacy_retirements TO navigan_api;
+  END IF;
+ END IF;
+END $$;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA environment_management TO navigan_api;
 -- Cluster Management keeps request, Terraform execution and audit state in its own schema.
 GRANT USAGE ON SCHEMA cluster_management TO navigan_api;

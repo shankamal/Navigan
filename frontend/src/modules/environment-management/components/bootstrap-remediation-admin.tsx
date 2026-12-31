@@ -30,6 +30,7 @@ import type {
   BootstrapRemediationFilters,
 } from "../model/types";
 import { requestedResourceVariables } from "./aws-discovery-panel";
+import { GovernedBootstrap } from "./governed-bootstrap";
 
 const statusLabels: Record<BootstrapRemediation["status"], string> = {
   REQUESTED: "Awaiting review",
@@ -179,7 +180,19 @@ export function BootstrapRemediationQueue() {
                       </td>
                       <td>{item.missingResources.length} requested</td>
                       <td>
-                        <StatusBadge status={item.status} />
+                        {item.executionStatus === "OWNERSHIP_REVIEW_PENDING" ? (
+                          <span className="status-badge status-requested">
+                            Ownership review
+                          </span>
+                        ) : (
+                          <StatusBadge
+                            status={
+                              item.executionStatus === "PLAN_READY"
+                                ? "PLAN_READY"
+                                : item.status
+                            }
+                          />
+                        )}
                       </td>
                       <td>{formatDateTime(item.requestedAt)}</td>
                     </tr>
@@ -314,7 +327,6 @@ export function BootstrapRemediationDetails({
             </div>
           </dl>
           {[
-            "APPROVED",
             "PLAN_RUNNING",
             "PLAN_READY",
             "APPLY_RUNNING",
@@ -395,6 +407,36 @@ export function BootstrapRemediationDetails({
                 </span>
               )}
             </div>
+          )}
+          {item.status === "APPROVED" && (
+            <GovernedBootstrap
+              requestId={item.requestId}
+              mode="architect"
+              accountId={item.accountId}
+              region={item.region}
+              requester={item.requestedBy}
+              reviewer={identity.subject}
+              fallback={
+                <div className="form-actions">
+                  <a
+                    className="button button-secondary"
+                    href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
+                    download
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    Download bootstrap v1.1.9
+                  </a>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={downloadRequestedVariables}
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    Download approved names
+                  </Button>
+                </div>
+              }
+            />
           )}
         </aside>
       </div>

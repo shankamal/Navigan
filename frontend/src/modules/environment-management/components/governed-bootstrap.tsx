@@ -1,0 +1,619 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { z } from "zod";
+import { apiClient, parseResponse } from "@/shared/api/client";
+import { Button, ErrorNotice } from "@/shared/components/ui";
+import { ChevronDown, Download, ExternalLink } from "lucide-react";
+
+const executionSchema = z.object({
+  enabled: z.boolean(),
+  status: z.string(),
+  version: z.number().int().optional(),
+  requestVersion: z.number().int().optional(),
+  blocker: z.string().nullable().optional(),
+  ownership: z
+    .object({
+      previousOwnership: z.boolean(),
+      recordedDiscoveryRevocation: z.boolean(),
+      priorBootstrapRecord: z.boolean(),
+      stateRetirementVerified: z.boolean(),
+      registeredEvidenceSha256: z.string().optional(),
+      receiptSha256: z.string().optional(),
+      kmsKeyArn: z.string().optional(),
+      custodianActor: z.string().optional(),
+      status: z.enum(["NOT_REQUESTED", "AWAITING_REVIEW", "REVIEW_RECORDED"]),
+      reviewId: z.string().optional(),
+      actor: z.string().optional(),
+      evidenceReference: z.string().optional(),
+      outcome: z.string().nullable().optional(),
+    })
+    .optional(),
+  certificate: z
+    .object({
+      sha256: z.string(),
+      planSha256: z.string(),
+      resourceCount: z.number(),
+      expiresAt: z.string(),
+      planActor: z.string(),
+      resources: z
+        .array(
+          z.object({
+            address: z.string(),
+            name: z.string(),
+            action: z.literal("create"),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+});
+
+const authorizationSchema = z.object({
+  phase: z.enum(["PLAN", "APPLY"]),
+  accountId: z.string(),
+  region: z.string(),
+  stackName: z.string(),
+  template: z.string(),
+  templateSha256: z.string(),
+  launchUrl: z.string().url().optional(),
+});
+
+type Authorization = z.infer<typeof authorizationSchema>;
+type Execution = z.infer<typeof executionSchema>;
+type Action = { action: string; version: number; [key: string]: unknown };
+
+export function GovernedBootstrap({
+  requestId,
+  mode,
+  accountId,
+  region,
+  kmsKeys = [],
+  requester,
+  reviewer,
+  fallback,
+  onVerified,
+}: {
+  requestId: string;
+  mode: "engineer" | "architect";
+  accountId: string;
+  region: string;
+  kmsKeys?: { keyArn?: string; aliasName?: string }[];
+  requester?: string;
+  reviewer?: string;
+  fallback?: ReactNode;
+  onVerified?: () => void;
+}) {
+  const base = `/environments/bootstrap-remediations/${requestId}/execution`;
+  const query = useQuery({
+    queryKey: ["governed-bootstrap", requestId],
+    queryFn: async () =>
+      parseResponse(executionSchema, (await apiClient.get(base)).data),
+    retry: false,
+  });
+  const [key, setKey] = useState("");
+  const [authorization, setAuthorization] = useState<Authorization>();
+  const [confirmed, setConfirmed] = useState(false);
+  const [reason, setReason] = useState("");
+  const [reference, setReference] = useState("");
+  const [ownershipOutcome, setOwnershipOutcome] = useState(
+    "STATE_RETIREMENT_EVIDENCE_REQUIRED",
+  );
+  const mutation = useMutation({
+    mutationFn: async (action: Action): Promise<Authorization | Execution> => {
+      const raw = (await apiClient.post(base, action)).data;
+      return action.action === "authorization"
+        ? parseResponse(authorizationSchema, raw)
+        : parseResponse(executionSchema, raw);
+    },
+    onSuccess: (result) => {
+      if ("template" in result) {
+        if (result.accountId !== accountId || result.region !== region) return;
+        setAuthorization(result);
+        setConfirmed(false);
+      } else {
+        setAuthorization(undefined);
+        setConfirmed(false);
+        void query.refetch();
+        if (result.status === "COMPLETED") onVerified?.();
+      }
+    },
+  });
+  if (query.isPending)
+    return <p role="status">Checking available bootstrap actions…</p>;
+  if (query.isError)
+    return (
+      <div>
+        <ErrorNotice error={query.error} />
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => query.refetch()}
+        >
+          Retry status check
+        </Button>
+      </div>
+    );
+  const state = query.data!;
+  if (!state.enabled) return <>{fallback}</>;
+  const version = state.version ?? state.requestVersion ?? 0;
+  const run = (action: string, fields: Record<string, unknown> = {}) =>
+    mutation.mutate({ action, version, ...fields });
+  const busy = mutation.isPending || query.isFetching || !version;
+  const cert = state.certificate;
+  const expired = cert && Date.parse(cert.expiresAt) <= Date.now();
+  const keys = kmsKeys.filter(
+    (v) =>
+      typeof v.keyArn === "string" &&
+      v.keyArn &&
+      (!state.ownership?.stateRetirementVerified ||
+        v.keyArn === state.ownership.kmsKeyArn),
+  );
+  const selected = key || (keys.length === 1 ? keys[0].keyArn : "");
+  const upload = () => {
+    if (!authorization) return;
+    const url = URL.createObjectURL(
+      new Blob([authorization.template], { type: "application/json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = authorization.stackName + ".json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const launch = authorization?.launchUrl;
+  const validLaunch =
+    launch && new URL(launch).hostname === `${region}.console.aws.amazon.com`;
+  const independent = reviewer !== requester && reviewer !== cert?.planActor;
+  return (
+    <section
+      className="discovery-selection"
+      aria-label="Governed bootstrap execution"
+    >
+      <h3>Next action</h3>
+      {state.blocker === "OWNERSHIP_RECONCILIATION_REQUIRED" ? (
+        <div className="notice" role="alert">
+          <strong>Previous account ownership needs reconciliation</strong>
+          <p>
+            Terraform state retirement has not been verified. No new roles or
+            Terraform state can be created yet. Keep this environment as a
+            draft.
+          </p>
+          {state.ownership && (
+            <>
+              <dl>
+                <dt>Prior discovery access</dt>
+                <dd>
+                  {state.ownership.recordedDiscoveryRevocation
+                    ? "Revocation recorded"
+                    : "Revocation not verified"}
+                </dd>
+                <dt>Previous Terraform state</dt>
+                <dd>Retirement evidence required</dd>
+              </dl>
+              {mode === "engineer" &&
+                state.ownership.status !== "AWAITING_REVIEW" && (
+                  <>
+                    {state.ownership.status === "REVIEW_RECORDED" && (
+                      <p>
+                        Review recorded:{" "}
+                        {state.ownership.outcome === "OWNERSHIP_CONFLICT"
+                          ? "ownership conflict"
+                          : "retirement evidence required"}
+                        . Do not retry bootstrap.
+                      </p>
+                    )}
+                    <label className="field">
+                      <span>Retirement evidence ticket (optional)</span>
+                      <input
+                        value={reference}
+                        maxLength={32}
+                        placeholder="CHG-12345"
+                        onChange={(event) =>
+                          setReference(event.target.value.toUpperCase())
+                        }
+                      />
+                    </label>
+                    <p className="muted">
+                      Use an approved change or governance ticket reference
+                      only. Never upload Terraform state or credentials here.
+                    </p>
+                    <Button
+                      type="button"
+                      disabled={
+                        busy ||
+                        (!!reference &&
+                          !/^[A-Z][A-Z0-9]{1,15}-[0-9]{1,15}$/.test(reference))
+                      }
+                      onClick={() =>
+                        run("requestOwnershipReview", {
+                          evidenceReference: reference,
+                        })
+                      }
+                    >
+                      {state.ownership.status === "REVIEW_RECORDED"
+                        ? "Request another ownership review"
+                        : "Request ownership review"}
+                    </Button>
+                  </>
+                )}
+              {state.ownership.status === "AWAITING_REVIEW" && (
+                <>
+                  <p>
+                    Awaiting independent Platform Architect review
+                    {state.ownership.evidenceReference
+                      ? " · " + state.ownership.evidenceReference
+                      : ""}
+                    .
+                  </p>
+                  {mode === "architect" &&
+                    (reviewer !== requester &&
+                    reviewer !== state.ownership.actor ? (
+                      <>
+                        {state.ownership.registeredEvidenceSha256 &&
+                          reviewer !== state.ownership.custodianActor && (
+                            <div>
+                              <p>
+                                Platform-registered retirement receipt:{" "}
+                                <code>{state.ownership.receiptSha256}</code>
+                              </p>
+                              <p>
+                                Independently verify the archived ownership
+                                evidence and retained encryption key before
+                                approving. This permits planning only, never AWS
+                                changes.
+                              </p>
+                              <Button
+                                type="button"
+                                disabled={busy || !state.ownership.reviewId}
+                                onClick={() =>
+                                  run("confirmOwnershipRetirement", {
+                                    reviewId: state.ownership?.reviewId,
+                                    evidenceSha256:
+                                      state.ownership?.registeredEvidenceSha256,
+                                  })
+                                }
+                              >
+                                Confirm verified retirement
+                              </Button>
+                            </div>
+                          )}
+                        {state.ownership.registeredEvidenceSha256 &&
+                          reviewer === state.ownership.custodianActor && (
+                            <p>
+                              The state custodian cannot approve their own
+                              retirement evidence. A different Platform
+                              Architect must review it.
+                            </p>
+                          )}
+                        <label className="field">
+                          <span>Review finding</span>
+                          <select
+                            value={ownershipOutcome}
+                            onChange={(event) =>
+                              setOwnershipOutcome(event.target.value)
+                            }
+                          >
+                            <option value="STATE_RETIREMENT_EVIDENCE_REQUIRED">
+                              State retirement evidence required
+                            </option>
+                            <option value="OWNERSHIP_CONFLICT">
+                              Ownership conflict
+                            </option>
+                          </select>
+                        </label>
+                        <Button
+                          type="button"
+                          disabled={busy || !state.ownership.reviewId}
+                          onClick={() =>
+                            run("recordOwnershipReview", {
+                              reviewId: state.ownership?.reviewId,
+                              outcome: ownershipOutcome,
+                            })
+                          }
+                        >
+                          Record review finding
+                        </Button>
+                        <p className="muted">
+                          Recording this finding does not authorize planning or
+                          execution.
+                        </p>
+                      </>
+                    ) : (
+                      <p>
+                        A different Platform Architect must record the review.
+                      </p>
+                    ))}
+                </>
+              )}
+              {mode === "architect" &&
+                state.ownership.status === "NOT_REQUESTED" && (
+                  <p>
+                    The Cloud Engineer can request an ownership review in
+                    Account readiness.
+                  </p>
+                )}
+              {mode === "architect" &&
+                state.ownership.status === "REVIEW_RECORDED" && (
+                  <p>
+                    Review finding recorded. Bootstrap remains blocked until
+                    authoritative ownership and state retirement evidence is
+                    established.
+                  </p>
+                )}
+            </>
+          )}
+        </div>
+      ) : state.blocker ? (
+        <p role="alert">Verify the connected AWS account before continuing.</p>
+      ) : state.status === "NOT_STARTED" ? (
+        mode === "engineer" ? (
+          <>
+            <p>
+              {state.ownership?.stateRetirementVerified &&
+                "Previous ownership reviewed and retired. "}
+              Prepare a read-only plan for the approved prerequisites. No AWS
+              resources will be created in this step.
+            </p>
+            <label className="field">
+              <span>Existing approved encryption key</span>
+              <select
+                value={selected}
+                onChange={(event) => setKey(event.target.value)}
+              >
+                <option value="">Select the existing key</option>
+                {keys.map((v) => (
+                  <option key={v.keyArn} value={v.keyArn}>
+                    {v.aliasName || v.keyArn}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              type="button"
+              disabled={busy || !selected}
+              onClick={() => run("initialize", { kmsKeyArn: selected })}
+            >
+              Prepare bootstrap
+            </Button>
+          </>
+        ) : (
+          <p>
+            Planning approved. The Cloud Engineer must obtain customer
+            authorization and prepare the plan.
+          </p>
+        )
+      ) : [
+          "AWAITING_PLAN_AUTHORIZATION",
+          "AWAITING_APPLY_AUTHORIZATION",
+        ].includes(state.status) ? (
+        mode === "engineer" ? (
+          <>
+            <p>
+              Ask the AWS account administrator to authorize{" "}
+              {state.status.includes("PLAN")
+                ? "read-only planning"
+                : "the certified execution"}{" "}
+              in account {accountId}, region {region}.
+            </p>
+            {!authorization ? (
+              <Button
+                type="button"
+                disabled={busy || !!expired}
+                onClick={() => run("authorization")}
+              >
+                Open customer authorization
+              </Button>
+            ) : (
+              <>
+                {validLaunch ? (
+                  <a
+                    className="button button-primary"
+                    href={launch}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ExternalLink size={16} /> Authorize in AWS console
+                  </a>
+                ) : (
+                  <Button variant="secondary" type="button" onClick={upload}>
+                    <Download size={16} /> Download authorization template
+                  </Button>
+                )}
+                <details className="onboarding-finding-group">
+                  <summary>
+                    Browser upload instructions <ChevronDown size={16} />
+                  </summary>
+                  <p>
+                    Sign in to AWS as the authorized administrator. Open
+                    CloudFormation in {region}, create a stack using the
+                    downloaded template and acknowledge the IAM resources only
+                    after reviewing them. Wait for CREATE_COMPLETE.
+                  </p>
+                  {validLaunch && (
+                    <Button variant="secondary" type="button" onClick={upload}>
+                      Download template instead
+                    </Button>
+                  )}
+                </details>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />{" "}
+                  The authorization stack is complete in the specified customer
+                  account.
+                </label>
+                <Button
+                  type="button"
+                  disabled={busy || !confirmed || !!expired}
+                  onClick={() =>
+                    run("confirm", {
+                      confirmed,
+                      templateSha256: authorization.templateSha256,
+                    })
+                  }
+                >
+                  Confirm customer authorization
+                </Button>
+              </>
+            )}
+          </>
+        ) : (
+          <p>Waiting for customer administrator authorization.</p>
+        )
+      ) : ["READY_TO_PLAN", "READY_TO_APPLY"].includes(state.status) ? (
+        mode === "engineer" ? (
+          <Button
+            type="button"
+            disabled={busy || !!expired}
+            onClick={() => run("start")}
+          >
+            {state.status === "READY_TO_PLAN"
+              ? "Generate Terraform plan"
+              : "Execute approved plan"}
+          </Button>
+        ) : (
+          <p>Awaiting Cloud Engineer action.</p>
+        )
+      ) : ["PLAN_RUNNING", "APPLY_RUNNING"].includes(state.status) ? (
+        <>
+          <p role="status">
+            {state.status === "PLAN_RUNNING"
+              ? "Terraform planning in progress."
+              : "Approved execution in progress."}
+          </p>
+          {mode === "engineer" ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => run("refresh")}
+            >
+              Refresh execution status
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => query.refetch()}
+            >
+              Refresh status
+            </Button>
+          )}
+        </>
+      ) : state.status === "PLAN_READY" && cert ? (
+        <>
+          <p>
+            Certified plan: {cert.resourceCount} creates. No updates or deletes.
+          </p>
+          <details className="onboarding-finding-group">
+            <summary>
+              Review certified resource changes <ChevronDown size={16} />
+            </summary>
+            <dl>
+              <dt>Certificate SHA-256</dt>
+              <dd className="break-all">{cert.sha256}</dd>
+              <dt>Saved plan SHA-256</dt>
+              <dd className="break-all">{cert.planSha256}</dd>
+              <dt>Expires</dt>
+              <dd>{new Date(cert.expiresAt).toLocaleString()}</dd>
+            </dl>
+            {cert.resources && (
+              <ul>
+                {cert.resources.map((r) => (
+                  <li key={r.address}>
+                    {r.action}: {r.name} ({r.address})
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
+          {mode === "architect" && independent && !expired ? (
+            <>
+              <label className="field">
+                <span>Execution decision reason</span>
+                <textarea
+                  maxLength={2000}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </label>
+              <div className="form-actions">
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={busy || !reason.trim()}
+                  onClick={() =>
+                    run("decide", {
+                      approved: false,
+                      certificateSha256: cert.sha256,
+                      reason: reason.trim(),
+                    })
+                  }
+                >
+                  Reject plan
+                </Button>
+                <Button
+                  type="button"
+                  disabled={busy || !reason.trim() || !cert.resources?.length}
+                  onClick={() =>
+                    run("decide", {
+                      approved: true,
+                      certificateSha256: cert.sha256,
+                      reason: reason.trim(),
+                    })
+                  }
+                >
+                  Approve certified plan
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p>
+              {expired
+                ? "The certified plan has expired. Execution is blocked."
+                : "Awaiting an independent Platform Architect execution decision."}
+            </p>
+          )}
+        </>
+      ) : state.status === "VERIFY_REQUIRED" ? (
+        mode === "engineer" ? (
+          <>
+            <p>
+              Execution completed. Verify the approved prerequisites against
+              live AWS inventory before continuing.
+            </p>
+            <Button type="button" disabled={busy} onClick={() => run("verify")}>
+              Verify AWS prerequisites
+            </Button>
+          </>
+        ) : (
+          <p>Awaiting live AWS verification.</p>
+        )
+      ) : state.status === "COMPLETED" ? (
+        <p role="status">
+          Bootstrap verified. Refresh AWS inventory and continue with
+          infrastructure selection.
+        </p>
+      ) : [
+          "PLAN_STARTING",
+          "APPLY_STARTING",
+          "RECONCILIATION_REQUIRED",
+          "FAILED",
+          "REJECTED",
+        ].includes(state.status) ? (
+        <p role="alert">
+          Execution is halted ({state.status.replaceAll("_", " ").toLowerCase()}
+          ). Do not submit a duplicate request. Independent reconciliation is
+          required before another attempt.
+        </p>
+      ) : (
+        <p role="alert">The current execution status cannot be advanced.</p>
+      )}
+      {mutation.isError && <ErrorNotice error={mutation.error} />}
+    </section>
+  );
+}

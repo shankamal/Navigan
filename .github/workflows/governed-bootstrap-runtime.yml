@@ -1,0 +1,54 @@
+name: Governed bootstrap worker runtime (no AWS)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/governed-bootstrap-runtime.yml'
+      - 'provisioning/bootstrap_runner/**'
+      - 'provisioning/runner/**'
+      - 'src/navigan/modules/environment_management/bootstrap_*.py'
+      - 'terraform/modules/**'
+      - 'src/navigan/modules/cluster_management/plan_policy.py'
+permissions:
+  contents: read
+jobs:
+  provider-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build reviewed Terraform source toolchain and dedicated worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name bootstrap-ci-registry -p 127.0.0.1:5000:5000 registry:2
+          docker build --platform linux/amd64 -f provisioning/runner/Dockerfile -t localhost:5000/bootstrap-ci-toolchain:reviewed .
+          docker push localhost:5000/bootstrap-ci-toolchain:reviewed
+          toolchain=$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5000/bootstrap-ci-toolchain:reviewed)
+          docker pull --platform linux/amd64 python:3.12-alpine3.23
+          runtime=$(docker inspect --format '{{index .RepoDigests 0}}' python:3.12-alpine3.23)
+          docker build --platform linux/amd64 -f provisioning/bootstrap_runner/Dockerfile \
+            --build-arg "TERRAFORM_SOURCE_IMAGE=$toolchain" --build-arg "RUNTIME_IMAGE=$runtime" \
+            -t navigan-bootstrap-ci:reviewed .
+          test "$(docker inspect --format '{{.Architecture}}' navigan-bootstrap-ci:reviewed)" = amd64
+          docker inspect --format 'CI_WORKER_IMAGE {{.Id}} USER {{.Config.User}}' navigan-bootstrap-ci:reviewed
+      - name: Initialize lock-pinned provider and validate exact production module
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          chmod 0777 "$scratch"
+          printf 'SMOKE_DIR=%s\n' "$scratch" >> "$GITHUB_ENV"
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$scratch,dst=/smoke" \
+            --mount "type=bind,src=$PWD/provisioning/bootstrap_runner/runtime_smoke.py,dst=/opt/navigan/runner/runtime_smoke.py,readonly" \
+            --entrypoint /opt/venv/bin/python navigan-bootstrap-ci:reviewed /opt/navigan/runner/runtime_smoke.py prepare
+      - name: Certify a real provider saved plan with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$SMOKE_DIR,dst=/smoke" \
+            --mount "type=bind,src=$PWD/provisioning/bootstrap_runner/runtime_smoke.py,dst=/opt/navigan/runner/runtime_smoke.py,readonly" \
+            --entrypoint /opt/venv/bin/python navigan-bootstrap-ci:reviewed /opt/navigan/runner/runtime_smoke.py offline-plan

@@ -87,6 +87,8 @@ def classify(path):
     if path.startswith("src/"):
         # The current image-worker Dockerfile copies src/navigan and src/requirements.txt.
         return {"backend", "image-worker"}, {"backend"}, "Lambda source and image-worker build context"
+    if path.startswith("provisioning/bootstrap_runner/"):
+        return set(), {"release-tooling"}, "governed bootstrap runner image; released separately from the DEV planner"
     if path.startswith("platform/bootstrap-executor/"):
         return set(), {"release-tooling"}, "customer bootstrap executor image; released separately from the DEV planner"
     if path.startswith("platform/system-repo-template/"):

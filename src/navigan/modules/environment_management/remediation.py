@@ -99,8 +99,16 @@ class BootstrapRemediationService:
         self.principal.require("PLATFORM_ARCHITECT")
         scope, params = scope_clause(self.principal)
         conditions = [scope]
+        ledger = self.db.execute(
+            "SELECT to_regclass('environment_management.bootstrap_execution_runs') AS ledger"
+        ).fetchone()["ledger"]
         if query.get("status"):
-            conditions.append("r.status=%s")
+            if ledger and query["status"] == "REQUESTED":
+                # Both independent planning requests and certified execution
+                # decisions belong in the architect's existing work queue.
+                conditions.append("(r.status=%s OR g.status='PLAN_READY' OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED'))")
+            else:
+                conditions.append("r.status=%s")
             params.append(query["status"])
         if query.get("customerId"):
             conditions.append("r.customer_id=%s")
@@ -114,12 +122,20 @@ class BootstrapRemediationService:
             params.extend([query["search"]] * 3)
         base = (
             " FROM environment_management.bootstrap_remediation_requests r "
-            "JOIN customer_management.customers c USING(customer_id) WHERE "
-            + " AND ".join(conditions)
+            "JOIN customer_management.customers c USING(customer_id) "
+            + ("LEFT JOIN environment_management.bootstrap_execution_runs g ON g.request_id=r.request_id "
+               "LEFT JOIN LATERAL (SELECT h.status FROM environment_management.bootstrap_remediation_history h "
+               "JOIN environment_management.cloud_connections c2 ON c2.account_id=r.account_id "
+               "AND c2.customer_id=r.customer_id AND c2.status='VERIFIED' "
+               "WHERE h.request_id=r.request_id AND h.status IN ('OWNERSHIP_REVIEW_REQUESTED','OWNERSHIP_REVIEW_RECORDED') "
+               "AND h.details->>'requestVersion'=r.version::text AND h.details->>'connectionId'=c2.connection_id "
+               "ORDER BY h.history_id DESC LIMIT 1) o ON TRUE " if ledger else "")
+            + "WHERE " + " AND ".join(conditions)
         )
         count = self.db.execute("SELECT count(*) AS n" + base, params).fetchone()["n"]
         rows = self.db.execute(
             "SELECT r.*,c.name AS customer_name"
+            + (",CASE WHEN g.status IS NOT NULL THEN g.status WHEN o.status='OWNERSHIP_REVIEW_REQUESTED' THEN 'OWNERSHIP_REVIEW_PENDING' END AS execution_status" if ledger else "")
             + base
             + " ORDER BY r.requested_at DESC,r.request_id LIMIT %s OFFSET %s",
             [*params, query["pageSize"], query["page"] * query["pageSize"]],
@@ -171,6 +187,13 @@ class BootstrapRemediationService:
                 "Only the requester or a platform-scoped Cloud Engineer may verify this request.",
             )
 
+        # A governed lineage must complete its certified apply and verification
+        # through the execution ledger; legacy names-only verification cannot
+        # advance it. Table-existence guard preserves migration compatibility.
+        from .bootstrap_control import governed_run, governed_required
+        if governed_run(self.db, request_id=request_id) or governed_required(self.db, request_id=request_id):
+            raise ApiError(409, "GOVERNED_BOOTSTRAP_REQUIRED",
+                           "Verify this request through its governed execution workflow.")
         found, missing = self._verification_result(row, discovery)
         now = datetime.now(timezone.utc)
         details = {"found": found, "missing": missing}
