@@ -316,8 +316,10 @@ try {
     path: "test-results/environment-step-1.png",
     fullPage: true,
   });
-  assert.equal(await page.locator(".environment-stepper li").count(), 3);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  assert.equal(await page.locator(".environment-stepper li").count(), 4);
+  await page
+    .getByRole("button", { name: "Check readiness", exact: true })
+    .click();
   await page
     .getByRole("heading", { name: "Consolidated account readiness" })
     .waitFor();
@@ -325,8 +327,9 @@ try {
     path: "test-results/environment-step-2.png",
     fullPage: true,
   });
+  await page.getByRole("button", { name: "Select infrastructure" }).click();
   assert.ok(
-    await page.getByRole("button", { name: "Continue to review" }).isDisabled(),
+    await page.getByRole("button", { name: "Review environment" }).isDisabled(),
   );
   // Native selects contribute option text to their enclosing label in Chromium.
   // Select the unique VPC control containing the reviewed fixture option.
@@ -351,7 +354,7 @@ try {
     path: "test-results/environment-infrastructure.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Continue to review" }).click();
+  await page.getByRole("button", { name: "Review environment" }).click();
   await page
     .getByRole("heading", { name: "Confirm the environment baseline" })
     .waitFor();

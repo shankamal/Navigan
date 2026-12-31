@@ -459,7 +459,7 @@ main#main-content .environment-studio .environment-save-bar p {
   display: none !important;
 }
 .environment-stepper {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .environment-stepper li.visited span {
   background: var(--accent, #30652d);
@@ -679,7 +679,7 @@ main#main-content .environment-studio .onboarding-finding {
   padding: 9px 12px;
 }
 main#main-content .environment-studio .onboard-step-3 {
-  grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
 main#main-content
@@ -750,9 +750,9 @@ main#main-content
   display: none;
 }
 
-/* A single three-stage wizard; account status and findings stay compact. */
+/* A single four-stage wizard; account status and findings stay compact. */
 main#main-content .environment-studio .environment-stepper {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 main#main-content .environment-studio .onboarding-readiness-stage {
   padding: 12px;
@@ -765,4 +765,118 @@ main#main-content
   > .environment-section-heading {
   margin: 0;
   flex-wrap: wrap;
+}
+
+/* Focused environment workflow. Keep navigation and review readable at narrow widths. */
+main#main-content .environment-studio .wizard-step-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #30652d;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: inherit;
+}
+main#main-content .environment-studio .wizard-step-link:hover {
+  text-decoration: underline;
+}
+main#main-content .environment-studio .wizard-step-link:focus-visible {
+  outline: 2px solid #30652d;
+  outline-offset: 4px;
+}
+main#main-content .environment-studio .wizard-required-actions,
+main#main-content .environment-studio .wizard-bootstrap-status {
+  padding: 14px 16px;
+  border: 1px solid #dce3df;
+  border-radius: 8px;
+  background: #fff;
+  display: grid;
+  gap: 10px;
+}
+.wizard-required-actions ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.wizard-required-actions li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid #e5e9e7;
+}
+.wizard-required-actions li svg {
+  color: #9a6c15;
+  flex-shrink: 0;
+}
+.wizard-required-actions li small {
+  margin-left: auto;
+  color: #75560c;
+}
+.wizard-bootstrap-status > .button {
+  justify-self: start;
+}
+.wizard-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+main#main-content .environment-studio .wizard-review {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 16px;
+}
+.wizard-review-section {
+  border-top: 1px solid #dce3df;
+  padding-top: 14px;
+  min-width: 0;
+}
+.wizard-review-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.wizard-review .details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 12px 18px;
+}
+.wizard-review dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.wizard-diff {
+  overflow-x: auto;
+}
+.wizard-diff table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.wizard-diff th,
+.wizard-diff td {
+  padding: 10px;
+  border-bottom: 1px solid #dce3df;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.wizard-diff th {
+  background: #f4f6f5;
+}
+@media (max-width: 720px) {
+  main#main-content .environment-studio .environment-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  main#main-content .environment-studio .environment-stepper li::before {
+    display: none;
+  }
+  .wizard-review-title {
+    align-items: flex-start;
+  }
 }
