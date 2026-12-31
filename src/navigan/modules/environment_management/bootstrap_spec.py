@@ -196,7 +196,11 @@ def certify_resource_projection(plan, document, terraform_version):
     require(isinstance(changes, list) and len(changes) == len(expected), "RESOURCE_SCOPE_MISMATCH")
     seen = set()
     computed = {
-        "aws_iam_role": {"arn", "create_date", "id", "unique_id", "tags_all", "inline_policy", "managed_policy_arns"},
+        # AWS provider 6.66.0 represents name_prefix as computed even
+        # when an explicit, fixed name is supplied. It is never a permitted
+        # nonempty configured/planned prefix (checked below).
+        "aws_iam_role": {"arn", "create_date", "id", "unique_id", "tags_all", "inline_policy",
+                         "managed_policy_arns", "name_prefix"},
         "aws_iam_role_policy": {"id", "name_prefix"},
         "aws_iam_role_policy_attachment": {"id"},
     }
@@ -226,6 +230,13 @@ def certify_resource_projection(plan, document, terraform_version):
                 equal = digest(actual) == digest(value)
             require(equal, "RESOURCE_VALUES_MISMATCH")
         require(not (set(unknown) - computed[typ] - set(fixed)), "UNEXPECTED_UNKNOWN_VALUE")
+        # The real provider uses empty maps for known tags; unknown tag
+        # values (including provider default tags) are not certifiable.
+        require(not unknown.get("tags_all"), "UNVERIFIED_RESOURCE_VALUE")
+        if unknown.get("name_prefix"):
+            require(unknown["name_prefix"] is True and isinstance(fixed.get("name"), str)
+                    and after.get("name") == fixed["name"] and not unknown.get("name")
+                    and after.get("name_prefix") in (None, ""), "UNAPPROVED_ROLE_POLICY")
         for k, value in after.items():
             if k in fixed:
                 continue

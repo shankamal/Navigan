@@ -103,6 +103,36 @@ class ExecutorTests(unittest.TestCase):
             with self.subTest(actions=actions), self.assertRaises(BootstrapContractError):
                 certify_resource_projection(modified, self.document, self.binding.terraform_version)
 
+    def test_real_provider_6660_role_projection(self):
+        # Exact known/unknown field shape produced by the isolated real
+        # Terraform 1.16.2 / AWS 6.66.0 CI saved plan.
+        actual = deepcopy(self.plan)
+        for item in actual["resource_changes"]:
+            change = item["change"]
+            if item["type"] == "aws_iam_role":
+                change["after"]["description"] = None
+                change["after"]["tags_all"] = deepcopy(change["after"]["tags"])
+                change["after_unknown"] = {
+                    "arn": True, "create_date": True, "id": True, "inline_policy": True,
+                    "managed_policy_arns": True, "name_prefix": True, "tags": {},
+                    "tags_all": {}, "unique_id": True,
+                }
+            elif item["type"] == "aws_iam_role_policy":
+                change["after_unknown"]["name_prefix"] = True
+        self.assertEqual(len(certify_resource_projection(actual, self.document, self.binding.terraform_version)), 8)
+        for field, section, value, error in (
+            ("name_prefix", "after", "different-", "UNAPPROVED_ROLE_POLICY"),
+            ("name_prefix", "after_unknown", {"unexpected": True}, "UNAPPROVED_ROLE_POLICY"),
+            ("tags_all", "after_unknown", True, "UNVERIFIED_RESOURCE_VALUE"),
+            ("tags", "after_unknown", {"NaviganCustomerId": True}, "UNVERIFIED_RESOURCE_VALUE"),
+            ("unexpected_attribute", "after_unknown", True, "UNEXPECTED_UNKNOWN_VALUE"),
+            ("name", "after_unknown", True, "UNVERIFIED_RESOURCE_VALUE"),
+        ):
+            modified = deepcopy(actual)
+            modified["resource_changes"][0]["change"][section][field] = value
+            with self.subTest(field=field, section=section), self.assertRaisesRegex(BootstrapContractError, error):
+                certify_resource_projection(modified, self.document, self.binding.terraform_version)
+
     def test_apply_grant_scope_and_policy_size(self):
         template = self.template()
         resources = template["Resources"]
