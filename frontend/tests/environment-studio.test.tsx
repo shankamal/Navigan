@@ -101,12 +101,19 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   vi.mocked(cloudConnections.list).mockResolvedValue([verifiedAccount]);
-  vi.spyOn(apiClient, "get").mockResolvedValue({
-    data: {
-      items: [{ ...customer, status: "ACTIVE" }],
-      pagination: { page: 0, pageSize: 50, totalElements: 1, totalPages: 1 },
-    },
-  });
+  vi.spyOn(apiClient, "get").mockImplementation(async (url) => ({
+    data: String(url).endsWith("/execution")
+      ? { enabled: false, status: "UNAVAILABLE" }
+      : {
+          items: [{ ...customer, status: "ACTIVE" }],
+          pagination: {
+            page: 0,
+            pageSize: 50,
+            totalElements: 1,
+            totalPages: 1,
+          },
+        },
+  }));
   vi.mocked(environments.metadata).mockResolvedValue({
     environmentTypes: ["DEV", "UAT"],
     distributions: [],
@@ -492,8 +499,27 @@ it("resumes an already-open bootstrap request, tracks approval separately and pr
     screen.getByRole("button", { name: "Refresh request status" }),
   );
   await screen.findByText("Approved for planning only");
+  expect(
+    await screen.findByText("Next: prepare the approved bootstrap plan"),
+  ).toBeVisible();
+  const instructions = screen
+    .getByText("Administrator setup instructions")
+    .closest("summary")!;
+  expect(instructions).toBeVisible();
+  const disclosure = instructions.closest("details")!;
+  expect(disclosure).not.toHaveAttribute("open");
+  fireEvent.click(instructions);
+  expect(disclosure).toHaveAttribute("open");
+  expect(
+    within(disclosure).getByRole("link", {
+      name: "Download bootstrap v1.1.9",
+    }),
+  ).toHaveClass("button", "button-secondary");
+  expect(
+    screen.queryByRole("button", { name: "Generate Terraform plan" }),
+  ).not.toBeInTheDocument();
   fireEvent.click(
-    screen.getByRole("button", { name: "Select infrastructure" }),
+    screen.getByRole("button", { name: "Preview infrastructure" }),
   );
   expect(
     screen.getByRole("button", { name: "Review environment" }),
@@ -724,4 +750,53 @@ it("restores the exact existing baseline and reviews against the approved versio
   expect(within(diff).getByText("CC-123")).toBeInTheDocument();
   expect(within(diff).getByText("CC-456")).toBeInTheDocument();
   expect(environments.action).not.toHaveBeenCalled();
+});
+
+it("keeps review gated despite valid infrastructure selections when account provisioning is missing", async () => {
+  vi.mocked(environments.discoverAws).mockResolvedValue({
+    ...discovery,
+    provisioningSecrets: [],
+  });
+  vi.mocked(environments.getBootstrapRemediation).mockResolvedValue({
+    ...bootstrapRequest,
+    status: "APPROVED",
+    version: 2,
+  });
+  mount();
+  await connect();
+  fireEvent.click(screen.getByText("Resume an existing bootstrap request"));
+  fireEvent.change(screen.getByLabelText("Request ID"), {
+    target: { value: requestId },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Check request" }));
+  await screen.findByText("Approved for planning only");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Preview infrastructure" }),
+  );
+  fireEvent.change(screen.getByLabelText("VPC *"), {
+    target: { value: "vpc-ready" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select suggested NAT-routed subnets" }),
+  );
+  fireEvent.change(
+    screen.getByLabelText("Add Cluster security groups *", {
+      selector: "select",
+    }),
+    { target: { value: "sg-cluster" } },
+  );
+  fireEvent.change(
+    screen.getByLabelText("Add Node security groups *", { selector: "select" }),
+    { target: { value: "sg-node" } },
+  );
+  expect(
+    screen.getByText(
+      "Account prerequisites are incomplete. Return to Account readiness before review.",
+    ),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Review environment" }),
+  ).toBeDisabled();
+  expect(environments.action).not.toHaveBeenCalled();
+  expect(environments.create).not.toHaveBeenCalled();
 });

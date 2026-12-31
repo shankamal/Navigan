@@ -3,7 +3,7 @@
   "info": {
     "title": "Navigan Environment Management",
     "version": "1.1.0",
-    "description": "Provider-specific infrastructure baselines, governance and immutable version history. No cloud provisioning."
+    "description": "Provider-specific infrastructure baselines, governance and immutable version history. Opt-in governed prerequisite bootstrap; no environment or cluster provisioning by this API."
   },
   "servers": [
     {
@@ -3500,6 +3500,251 @@
           }
         ]
       }
+    },
+    "/api/v1/environments/bootstrap-remediations/{requestId}/execution": {
+      "get": {
+        "operationId": "GetGovernedBootstrapExecution",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^BRQ-[a-f0-9]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped execution status or separately issued customer grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GovernedBootstrapExecution"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "AdvanceGovernedBootstrapExecution",
+        "security": [
+          {
+            "Cognito": [
+              "navigan/api"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^BRQ-[a-f0-9]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped execution status or separately issued customer grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/GovernedBootstrapExecution"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GovernedBootstrapAuthorization"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Request unavailable, invalid or not authorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GovernedBootstrapAction"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5827,6 +6072,398 @@
             "$ref": "#/components/schemas/AwsAccountPlan"
           }
         }
+      },
+      "GovernedBootstrapAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "kmsKeyArn"
+            ],
+            "properties": {
+              "action": {
+                "const": "initialize"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kmsKeyArn": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version"
+            ],
+            "properties": {
+              "action": {
+                "const": "authorization"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "templateSha256",
+              "confirmed"
+            ],
+            "properties": {
+              "action": {
+                "const": "confirm"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "templateSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "confirmed": {
+                "const": true
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version"
+            ],
+            "properties": {
+              "action": {
+                "const": "start"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version"
+            ],
+            "properties": {
+              "action": {
+                "const": "refresh"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "approved",
+              "certificateSha256",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "const": "decide"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "approved": {
+                "type": "boolean"
+              },
+              "certificateSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version"
+            ],
+            "properties": {
+              "action": {
+                "const": "verify"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "evidenceReference"
+            ],
+            "properties": {
+              "action": {
+                "const": "requestOwnershipReview"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "evidenceReference": {
+                "type": "string",
+                "pattern": "^([A-Z][A-Z0-9]{1,15}-[0-9]{1,15})?$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "reviewId",
+              "outcome"
+            ],
+            "properties": {
+              "action": {
+                "const": "recordOwnershipReview"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "reviewId": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              "outcome": {
+                "enum": [
+                  "STATE_RETIREMENT_EVIDENCE_REQUIRED",
+                  "OWNERSHIP_CONFLICT"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GovernedBootstrapOwnership": {
+        "type": "object",
+        "required": [
+          "previousOwnership",
+          "recordedDiscoveryRevocation",
+          "priorBootstrapRecord",
+          "stateRetirementVerified",
+          "status"
+        ],
+        "properties": {
+          "previousOwnership": {
+            "type": "boolean"
+          },
+          "recordedDiscoveryRevocation": {
+            "type": "boolean"
+          },
+          "priorBootstrapRecord": {
+            "type": "boolean"
+          },
+          "stateRetirementVerified": {
+            "const": false
+          },
+          "status": {
+            "enum": [
+              "NOT_REQUESTED",
+              "AWAITING_REVIEW",
+              "REVIEW_RECORDED"
+            ]
+          },
+          "reviewId": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "evidenceReference": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "factsSha256": {
+            "type": "string"
+          }
+        }
+      },
+      "GovernedBootstrapExecution": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "status"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "UNAVAILABLE",
+              "NOT_STARTED",
+              "AWAITING_PLAN_AUTHORIZATION",
+              "READY_TO_PLAN",
+              "PLAN_STARTING",
+              "PLAN_RUNNING",
+              "PLAN_READY",
+              "AWAITING_APPLY_AUTHORIZATION",
+              "READY_TO_APPLY",
+              "APPLY_STARTING",
+              "APPLY_RUNNING",
+              "VERIFY_REQUIRED",
+              "COMPLETED",
+              "REJECTED",
+              "FAILED",
+              "RECONCILIATION_REQUIRED"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "requestVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "blocker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownership": {
+            "$ref": "#/components/schemas/GovernedBootstrapOwnership"
+          },
+          "certificate": {
+            "type": "object",
+            "required": [
+              "sha256",
+              "planSha256",
+              "resourceCount",
+              "expiresAt",
+              "planActor"
+            ],
+            "properties": {
+              "sha256": {
+                "type": "string"
+              },
+              "planSha256": {
+                "type": "string"
+              },
+              "resourceCount": {
+                "type": "integer"
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "planActor": {
+                "type": "string"
+              },
+              "resources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "address",
+                    "name",
+                    "action"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "string"
+                    },
+                    "resourceType": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "const": "create"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "GovernedBootstrapAuthorization": {
+        "type": "object",
+        "required": [
+          "phase",
+          "accountId",
+          "region",
+          "stackName",
+          "template",
+          "templateSha256"
+        ],
+        "properties": {
+          "phase": {
+            "enum": [
+              "PLAN",
+              "APPLY"
+            ]
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "stackName": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "templateSha256": {
+            "type": "string"
+          },
+          "launchUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "description": "Private, short-lived customer authorization template. Do not log or persist the response in browser storage."
       }
     },
     "securitySchemes": {

@@ -817,6 +817,28 @@ main#main-content .environment-studio .wizard-bootstrap-status {
 .wizard-bootstrap-status > .button {
   justify-self: start;
 }
+main#main-content .environment-studio .wizard-admin-setup > summary {
+  background: #f5f8f6;
+  font-weight: 600;
+  color: #30652d;
+  border-radius: 7px;
+  min-height: 44px;
+}
+.wizard-admin-setup > summary:hover {
+  background: #eaf1eb;
+}
+.wizard-admin-setup > summary:focus-visible {
+  outline: 2px solid #30652d;
+  outline-offset: 2px;
+}
+.wizard-admin-setup[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.wizard-admin-setup-body {
+  padding: 12px;
+  display: grid;
+  gap: 12px;
+}
 .wizard-downloads {
   display: flex;
   flex-wrap: wrap;

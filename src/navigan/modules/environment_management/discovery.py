@@ -5,6 +5,7 @@ from math import isfinite
 
 from navigan.shared.errors import ApiError
 from .bootstrap_access import connector_inventory
+from .bootstrap_contract import BootstrapContractError
 from .onboarding_readiness import assess_onboarding, verify_discovery_identity
 from .onboarding_dependencies import vpc_dependency_evidence
 from .readiness import REQUIRED_CLUSTER_POLICIES, REQUIRED_NODE_POLICIES
@@ -111,7 +112,7 @@ def _route_profile(table):
     return subnet_type, target
 
 
-def discover_aws(body, boto3_module=None):
+def discover_aws(body, boto3_module=None, *, register_external_id=True, role_verifier=None):
     """Assume the fixed-name customer role and return references safe to show or persist."""
     if boto3_module is None:
         import boto3 as boto3_module
@@ -137,6 +138,8 @@ def discover_aws(body, boto3_module=None):
 
         access_stage = "read_iam_inventory"
         iam = session.client("iam")
+        if role_verifier is not None:
+            role_verifier(iam)
         roles = []
         provisioning_roles = []
         provisioning_external_ids = set()
@@ -207,7 +210,7 @@ def discover_aws(body, boto3_module=None):
         access_stage = "list_provisioning_secrets"
         from .provisioning_options import register_provisioning_external_id
 
-        if len(provisioning_external_ids) == 1:
+        if register_external_id and len(provisioning_external_ids) == 1:
             register_provisioning_external_id(
                 body["customerId"],
                 body["accountId"],
@@ -478,7 +481,7 @@ def discover_aws(body, boto3_module=None):
             result, role_inventory, session, body["customerId"], dependency_evidence=dependency_evidence
         )
         return result
-    except ApiError:
+    except (ApiError, BootstrapContractError):
         raise
     except Exception as error:
         code = getattr(error, "response", {}).get("Error", {}).get("Code", "")

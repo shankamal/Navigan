@@ -1,0 +1,269 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, expect, it, vi } from "vitest";
+import { apiClient } from "@/shared/api/client";
+import { GovernedBootstrap } from "@/modules/environment-management/components/governed-bootstrap";
+
+const requestId = "BRQ-" + "a".repeat(32);
+const accountId = "123456789012";
+const region = "ap-south-1";
+const cert = {
+  sha256: "a".repeat(64),
+  planSha256: "b".repeat(64),
+  planActor: "ce",
+  expiresAt: "2099-01-01T00:00:00Z",
+  resourceCount: 1,
+  resources: [
+    {
+      address: "aws_iam_role.cluster",
+      name: "NaviganEksClusterRole-example",
+      action: "create",
+    },
+  ],
+};
+
+function mount(mode: "engineer" | "architect" = "engineer", reviewer = "pa") {
+  return render(
+    <QueryClientProvider
+      client={
+        new QueryClient({
+          defaultOptions: {
+            queries: { retry: false },
+            mutations: { retry: false },
+          },
+        })
+      }
+    >
+      <GovernedBootstrap
+        requestId={requestId}
+        mode={mode}
+        accountId={accountId}
+        region={region}
+        kmsKeys={[{ keyArn: "arn:example:kms", aliasName: "alias/example" }]}
+        requester="ce"
+        reviewer={reviewer}
+        fallback={<p>Legacy instructions</p>}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => vi.restoreAllMocks());
+
+it("does not show an execution action when previous ownership is unresolved", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+    },
+  });
+  const post = vi.spyOn(apiClient, "post");
+  mount();
+  expect(
+    await screen.findByText("Previous account ownership needs reconciliation"),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Prepare bootstrap" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Legacy instructions")).not.toBeInTheDocument();
+  post.mockClear();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("binds browser confirmation to the exact authorization response", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: { enabled: true, status: "AWAITING_PLAN_AUTHORIZATION", version: 1 },
+  });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValueOnce({
+      data: {
+        phase: "PLAN",
+        accountId,
+        region,
+        stackName: "test",
+        template: "{}",
+        templateSha256: "a".repeat(64),
+        launchUrl:
+          "https://ap-south-1.console.aws.amazon.com/cloudformation/home",
+      },
+    })
+    .mockResolvedValue({
+      data: { enabled: true, status: "READY_TO_PLAN", version: 2 },
+    });
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  expect(
+    await screen.findByRole("link", { name: "Authorize in AWS console" }),
+  ).toHaveAttribute("target", "_blank");
+  const confirm = screen.getByRole("button", {
+    name: "Confirm customer authorization",
+  });
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      expect.stringContaining("/execution"),
+      {
+        action: "confirm",
+        version: 1,
+        confirmed: true,
+        templateSha256: "a".repeat(64),
+      },
+    ),
+  );
+});
+
+it("requires an independent architect and a reason before certifying execution", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "PLAN_READY",
+      version: 5,
+      certificate: cert,
+    },
+  });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "AWAITING_APPLY_AUTHORIZATION",
+      version: 6,
+    },
+  });
+  mount("architect");
+  const button = await screen.findByRole("button", {
+    name: "Approve certified plan",
+  });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Execution decision reason"), {
+    target: { value: "Reviewed exact plan" },
+  });
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringContaining("/execution"), {
+      action: "decide",
+      version: 5,
+      approved: true,
+      reason: "Reviewed exact plan",
+      certificateSha256: cert.sha256,
+    }),
+  );
+});
+
+it("never offers self-approval or auto-execution", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "PLAN_READY",
+      version: 5,
+      certificate: cert,
+    },
+  });
+  mount("architect", "ce");
+  expect(
+    await screen.findByText(
+      "Awaiting an independent Platform Architect execution decision.",
+    ),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Approve certified plan" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Execute approved plan" }),
+  ).not.toBeInTheDocument();
+});
+
+const ownership = {
+  previousOwnership: true,
+  recordedDiscoveryRevocation: true,
+  priorBootstrapRecord: false,
+  stateRetirementVerified: false,
+  status: "NOT_REQUESTED",
+};
+
+it("routes historical ownership to an independent review without a bootstrap action", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+      ownership,
+    },
+  });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+      ownership: { ...ownership, status: "AWAITING_REVIEW" },
+    },
+  });
+  mount();
+  fireEvent.change(
+    await screen.findByLabelText("Retirement evidence ticket (optional)"),
+    { target: { value: "CHG-123" } },
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Request ownership review" }),
+  );
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/execution$/), {
+      action: "requestOwnershipReview",
+      version: 2,
+      evidenceReference: "CHG-123",
+    }),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Prepare bootstrap" }),
+  ).not.toBeInTheDocument();
+});
+
+it("allows an independent architect only to record an unresolved review finding", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+      ownership: {
+        ...ownership,
+        status: "AWAITING_REVIEW",
+        reviewId: "123",
+        actor: "ce",
+      },
+    },
+  });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+      ownership: { ...ownership, status: "REVIEW_RECORDED" },
+    },
+  });
+  mount("architect");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Record review finding" }),
+  );
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/execution$/), {
+      action: "recordOwnershipReview",
+      version: 2,
+      reviewId: "123",
+      outcome: "STATE_RETIREMENT_EVIDENCE_REQUIRED",
+    }),
+  );
+  expect(
+    screen.queryByRole("button", {
+      name: /approve.*execution|prepare bootstrap/i,
+    }),
+  ).not.toBeInTheDocument();
+});

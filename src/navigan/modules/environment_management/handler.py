@@ -218,15 +218,30 @@ def execute(event, principal, correlation, tx=transaction):
         with tx() as db:
             repo = Repository(db, principal)
             if "connectionId" in raw:
-                body = CloudConnections(repo).discovery_input(
-                    RegisteredAwsDiscoveryRequest.model_validate(raw).model_dump()
-                )
+                registered = RegisteredAwsDiscoveryRequest.model_validate(raw).model_dump()
+                repo.validate_parent(registered["customerId"], "AWS", active=True)
+                account = db.execute(
+                    "SELECT account_id FROM environment_management.cloud_connections WHERE customer_id=%s AND connection_id=%s",
+                    [registered["customerId"], registered["connectionId"]],
+                ).fetchone()
+                if not account:
+                    raise ApiError(404, "CLOUD_CONNECTION_NOT_FOUND", "Cloud account connection not found.")
+                assert_account_available(db, account["account_id"], registered["customerId"])
+                body = CloudConnections(repo).discovery_input(registered)
             else:
                 body = AwsDiscoveryRequest.model_validate(raw).model_dump()
                 repo.validate_parent(body["customerId"], "AWS", active=True)
                 assert_account_available(db, body["accountId"])
-        with phase("environment_aws_discovery"):
-            return response(200, discover_aws(body), correlation)
+            from .bootstrap_control import governed_run, governed_required
+            governed = (governed_run(db, account_id=body["accountId"], customer_id=body["customerId"])
+                        or governed_required(db, account_id=body["accountId"], customer_id=body["customerId"]))
+            with phase("environment_aws_discovery"):
+                # Keep the account lock until this potentially secret-registering
+                # legacy discovery finishes. A governed run defers registration
+                # to its explicit verification transition.
+                if governed:
+                    return response(200, discover_aws(body, register_external_id=False), correlation)
+                return response(200, discover_aws(body), correlation)
     if method == "POST" and parts == ["blueprint-readiness"]:
         headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
         if not headers.get("content-type", "").lower().startswith("application/json"):
@@ -272,6 +287,23 @@ def execute(event, principal, correlation, tx=transaction):
         decision = parts[2] if len(parts) > 2 else None
         if request_id and not re.fullmatch(r"BRQ-[A-Fa-f0-9]{32}", request_id):
             raise ApiError(404, "ROUTE_NOT_FOUND", "Endpoint not found.")
+        if request_id and decision == "execution" and len(parts) == 3 and method in {"GET", "POST"}:
+            from .bootstrap_control import GovernedBootstrap
+            from .bootstrap_contract import BootstrapContractError
+            try:
+                controller = GovernedBootstrap(tx, principal, correlation)
+                if method == "GET":
+                    value = controller.get(request_id)
+                else:
+                    if not headers.get("content-type", "").lower().startswith("application/json"):
+                        raise ApiError(400, "INVALID_CONTENT_TYPE", "Use application/json.")
+                    value = controller.post(request_id, body_json(event))
+                return response(200, value, correlation)
+            except BootstrapContractError as error:
+                code = str(error)
+                if not re.fullmatch(r"[A-Z0-9_]{1,100}", code):
+                    code = "BOOTSTRAP_VALIDATION_FAILED"
+                raise ApiError(409, code, "Bootstrap operation cannot proceed. Review the current request status.") from None
         if (
             (method == "POST" and not request_id and len(parts) == 1)
             or (
@@ -312,6 +344,10 @@ def execute(event, principal, correlation, tx=transaction):
                 elif decision == "verify":
                     current = service.get(request_id)
                     assert_account_available(db, current["accountId"], current["customerId"])
+                    from .bootstrap_control import governed_run, governed_required
+                    if governed_run(db, request_id=request_id) or governed_required(db, request_id=request_id):
+                        raise ApiError(409, "GOVERNED_BOOTSTRAP_REQUIRED",
+                                       "Verify this request through its governed execution workflow.")
                     discovery = discover_aws(
                         {
                             "customerId": current["customerId"],

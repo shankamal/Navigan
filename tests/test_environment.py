@@ -379,7 +379,9 @@ def test_gateway_routes_and_scopes():
     for condition in ("IsDev", "IsProd"):
         active = [r['Properties']['RouteKey'] for r in template['Resources'].values()
                   if r['Type'] == 'AWS::ApiGatewayV2::Route' and r.get('Condition') in (None, condition)]
-        assert len(active) == len(set(active)) == 36
+        assert len(active) == len(set(active)) == 38
+        assert "GET /api/v1/environments/bootstrap-remediations/{requestId}/execution" in active
+        assert "POST /api/v1/environments/bootstrap-remediations/{requestId}/execution" in active
     assert all(
         r["AuthorizationType"] == "JWT" and r["AuthorizationScopes"] == [{"Ref": "JwtScope"}] for r in routes
     )

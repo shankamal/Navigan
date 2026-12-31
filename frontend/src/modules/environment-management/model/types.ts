@@ -294,6 +294,7 @@ export const bootstrapRemediationSchema = z.object({
     "COMPLETED",
     "FAILED",
   ]),
+  executionStatus: z.string().nullable().optional(),
   confirmedBy: z.string(),
   confirmedAt: z.string(),
   requestedBy: z.string(),

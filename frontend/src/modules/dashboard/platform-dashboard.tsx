@@ -185,7 +185,12 @@ export function PlatformDashboard() {
       id: request.requestId,
       title: request.customerName || request.customerId,
       kind: "Bootstrap · " + request.accountId + " · " + request.region,
-      status: request.status,
+      status:
+        request.executionStatus === "PLAN_READY"
+          ? "Certified plan review"
+          : request.executionStatus === "OWNERSHIP_REVIEW_PENDING"
+            ? "Ownership review"
+            : request.status,
       href: `/environments/remediations/${request.requestId}`,
     })),
     ...(cs ?? [])

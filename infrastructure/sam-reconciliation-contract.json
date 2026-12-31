@@ -1,15 +1,17 @@
 {
   "version": 2,
   "sources": {
-    "infrastructure/template.yaml": "3c29b2d9d604daac5b4e6521abbba8dd901e1604e13ed0c273a13108300e2647",
+    "infrastructure/template.yaml": "55d1a85911205074d68217072b6455d32199e0540593223eb69ea405316f8a72",
     "infrastructure/modules/customer-management/template.yaml": "84941ee3fc783f123f2bfabf163802bb7c0129949bd34a1c33bb49aa90c91cd1",
-    "infrastructure/modules/environment-management/template.yaml": "bf964dd323970f84020fef88726613402a203b3a8cd6ba9df71305841e91eda3",
+    "infrastructure/modules/environment-management/template.yaml": "b94671307274ae6999fa1755dafc0a3641c3c0dab1c68532f2749160b59ad5c0",
     "infrastructure/modules/cluster-management/template.yaml": "d19b4244ebb341349ecb58f2c49cd2c95986c5d21f5f2db5b47341e2d4e4236b",
     "infrastructure/modules/migration-management/template.yaml": "5a66ab6f2f0cf2aa7352884841288f7e3606cd74dd687c2e1c85ba64c65f7525",
     "infrastructure/modules/access-management/template.yaml": "2565a77d63d9ea23465e4a0f3f2fcb09a2cce347c9ff30592fbc353f4f7f80aa",
     "infrastructure/companion/dev-route-ownership.yaml": "b9a24be23c5c876542e8a8e44ccf0c66f003758bf7fd55450cba861d6f574825"
   },
   "parameters": [
+    "BootstrapRunnerImageUri",
+    "BootstrapModuleSha256",
     "DeploymentEnvironment",
     "JwtIssuer",
     "JwtAudience",
@@ -746,6 +748,15 @@
       },
       {
         "module": "EnvironmentManagement",
+        "sourceLogicalId": "GetBootstrapExecutionRoute",
+        "routeKey": "GET /api/v1/environments/bootstrap-remediations/{requestId}/execution",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "GetBootstrapExecutionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
         "sourceLogicalId": "ListCloudConnectionsRoute",
         "routeKey": "GET /api/v1/environments/cloud-connections",
         "owner": {
@@ -886,6 +897,15 @@
         "owner": {
           "captureStack": "root--EnvironmentManagement",
           "logicalId": "ApproveBootstrapRemediationRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "PostBootstrapExecutionRoute",
+        "routeKey": "POST /api/v1/environments/bootstrap-remediations/{requestId}/execution",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "PostBootstrapExecutionRoute"
         }
       },
       {
@@ -2179,6 +2199,15 @@
       },
       {
         "module": "EnvironmentManagement",
+        "sourceLogicalId": "GetBootstrapExecutionRoute",
+        "routeKey": "GET /api/v1/environments/bootstrap-remediations/{requestId}/execution",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "GetBootstrapExecutionRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
         "sourceLogicalId": "ListCloudConnectionsRoute",
         "routeKey": "GET /api/v1/environments/cloud-connections",
         "owner": {
@@ -2319,6 +2348,15 @@
         "owner": {
           "captureStack": "root--EnvironmentManagement",
           "logicalId": "ApproveBootstrapRemediationRoute"
+        }
+      },
+      {
+        "module": "EnvironmentManagement",
+        "sourceLogicalId": "PostBootstrapExecutionRoute",
+        "routeKey": "POST /api/v1/environments/bootstrap-remediations/{requestId}/execution",
+        "owner": {
+          "captureStack": "root--EnvironmentManagement",
+          "logicalId": "PostBootstrapExecutionRoute"
         }
       },
       {

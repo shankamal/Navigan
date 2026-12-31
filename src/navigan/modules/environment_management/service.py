@@ -175,6 +175,14 @@ class Service:
                 row["approved_status"] = "DEACTIVATED"
         if row["provider_code"] == "AWS" and action not in {"reject", "suspend", "deactivate"}:
             assert_account_available(self.repo.db, (row.get("configuration") or {}).get("account", {}).get("accountId"), row["customer_id"])
+        if row["provider_code"] == "AWS" and action in {"submit", "resubmit", "approve", "activate", "reactivate"}:
+            from .bootstrap_control import governed_required
+            account = (row.get("configuration") or {}).get("account", {}).get("accountId")
+            if account:
+                governed = governed_required(self.repo.db, account_id=account, customer_id=row["customer_id"])
+                if governed:
+                    raise ApiError(409, "GOVERNED_BOOTSTRAP_INCOMPLETE",
+                                   "Complete governed bootstrap verification before submitting this environment.")
         row["version"] += 1
         row["updated_by"], row["updated_at"] = self.principal.user_id, datetime.now(timezone.utc)
         self.repo.save(row)

@@ -226,6 +226,13 @@ export function isAllowedRoute(method: string, path: string[]): boolean {
       path.length === 4 &&
       path[1] === "bootstrap-remediations" &&
       /^BRQ-[A-Fa-f0-9]{32}$/.test(path[2]) &&
+      path[3] === "execution"
+    )
+      return ["GET", "POST"].includes(method);
+    if (
+      path.length === 4 &&
+      path[1] === "bootstrap-remediations" &&
+      /^BRQ-[A-Fa-f0-9]{32}$/.test(path[2]) &&
       ["approve", "reject", "verify"].includes(path[3])
     )
       return method === "POST";

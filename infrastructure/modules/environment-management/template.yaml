@@ -60,10 +60,311 @@ Parameters:
   BlueprintAdvisorModelId:
     Type: String
     Default: ''
+  BootstrapRunnerImageUri:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/navigan/bootstrap-runner@sha256:[a-f0-9]{64}$'
+  BootstrapModuleSha256:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-f0-9]{64}$'
+  NaviganTerraformExecutionRoleArn:
+    Type: String
+    Default: ''
 Conditions:
+  GovernedBootstrapEnabled: !And
+    - !Not [!Equals [!Ref BootstrapRunnerImageUri, '']]
+    - !Not [!Equals [!Ref BootstrapModuleSha256, '']]
   IsDev: !Equals [!Ref DeploymentEnvironment, dev]
   IsProd: !Equals [!Ref DeploymentEnvironment, prod]
 Resources:
+  BootstrapArtifactKey:
+    Type: AWS::KMS::Key
+    Condition: GovernedBootstrapEnabled
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Dedicated governed bootstrap artifacts and state
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal: {AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'}
+          Action: 'kms:*'
+          Resource: '*'
+  BootstrapArtifactBucket:
+    Type: AWS::S3::Bucket
+    Condition: GovernedBootstrapEnabled
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: aws:kms
+            KMSMasterKeyID: !GetAtt BootstrapArtifactKey.Arn
+  BootstrapArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      Bucket: !Ref BootstrapArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Deny
+          Principal: '*'
+          Action: 's3:*'
+          Resource: [!GetAtt BootstrapArtifactBucket.Arn, !Sub '${BootstrapArtifactBucket.Arn}/*']
+          Condition: {Bool: {'aws:SecureTransport': 'false'}}
+        - Effect: Deny
+          Principal: '*'
+          Action: s3:PutObject
+          Resource: !Sub '${BootstrapArtifactBucket.Arn}/*'
+          Condition: {StringNotEquals: {'s3:x-amz-server-side-encryption': aws:kms}}
+        - Effect: Deny
+          Principal: '*'
+          Action: s3:PutObject
+          Resource: !Sub '${BootstrapArtifactBucket.Arn}/*'
+          Condition: {StringNotEquals: {'s3:x-amz-server-side-encryption-aws-kms-key-id': !GetAtt BootstrapArtifactKey.Arn}}
+  BootstrapPlanLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/navigan-${DeploymentEnvironment}-governed-bootstrap-plan'
+      RetentionInDays: 30
+  BootstrapPlanRole:
+    Type: AWS::IAM::Role
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal: {Service: codebuild.amazonaws.com}
+          Action: sts:AssumeRole
+          Condition:
+            StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}
+            ArnEquals: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/navigan-${DeploymentEnvironment}-governed-bootstrap-plan'}
+      Policies:
+      - PolicyName: BootstrapPlanOnly
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Effect: Allow
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/navigan/bootstrap-runner'
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/navigan-${DeploymentEnvironment}-governed-bootstrap-plan:log-stream:*'
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganBootstrapPlan-*'
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/provisioning-external-id-*'
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/plan-authorization-*'
+          - Effect: Allow
+            Action: [s3:ListBucket, s3:ListBucketVersions]
+            Resource: !GetAtt BootstrapArtifactBucket.Arn
+            Condition: {StringLike: {'s3:prefix': ['bootstrap/state/*', 'bootstrap/artifacts/*']}}
+          - Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectVersion]
+            Resource:
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/input.json'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*'
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource:
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/result.json'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*.tflock'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/saved.tfplan'
+          - Effect: Allow
+            Action: s3:DeleteObject
+            Resource: !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*.tflock'
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+            Resource: !GetAtt BootstrapArtifactKey.Arn
+            Condition: {StringEquals: {'kms:ViaService': !Sub 's3.${AWS::Region}.amazonaws.com'}}
+  BootstrapPlanProject:
+    Type: AWS::CodeBuild::Project
+    Condition: GovernedBootstrapEnabled
+    DependsOn: BootstrapPlanLogs
+    Properties:
+      Name: !Sub 'navigan-${DeploymentEnvironment}-governed-bootstrap-plan'
+      ServiceRole: !GetAtt BootstrapPlanRole.Arn
+      TimeoutInMinutes: 15
+      QueuedTimeoutInMinutes: 5
+      ConcurrentBuildLimit: 1
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: !Sub |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - /opt/venv/bin/python /opt/navigan/runner/main.py --bucket '${BootstrapArtifactBucket}' --kms-key '${BootstrapArtifactKey.Arn}' --owner '${AWS::AccountId}'
+      Artifacts: {Type: NO_ARTIFACTS}
+      Cache: {Type: NO_CACHE}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: !Ref BootstrapRunnerImageUri
+        ImagePullCredentialsType: SERVICE_ROLE
+        PrivilegedMode: false
+        EnvironmentVariables:
+        - Name: NAVIGAN_BOOTSTRAP_PHASE
+          Type: PLAINTEXT
+          Value: PLAN
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BootstrapPlanLogs
+  BootstrapApplyLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/navigan-${DeploymentEnvironment}-governed-bootstrap-apply'
+      RetentionInDays: 30
+  BootstrapApplyRole:
+    Type: AWS::IAM::Role
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal: {Service: codebuild.amazonaws.com}
+          Action: sts:AssumeRole
+          Condition:
+            StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}
+            ArnEquals: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/navigan-${DeploymentEnvironment}-governed-bootstrap-apply'}
+      Policies:
+      - PolicyName: BootstrapApplyOnly
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Effect: Allow
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/navigan/bootstrap-runner'
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/navigan-${DeploymentEnvironment}-governed-bootstrap-apply:log-stream:*'
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/NaviganBootstrapApply-*'
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/provisioning-external-id-*'
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/apply-authorization-*'
+          - Effect: Allow
+            Action: [s3:ListBucket, s3:ListBucketVersions]
+            Resource: !GetAtt BootstrapArtifactBucket.Arn
+            Condition: {StringLike: {'s3:prefix': ['bootstrap/state/*', 'bootstrap/artifacts/*']}}
+          - Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectVersion]
+            Resource:
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/input.json'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/saved.tfplan'
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource:
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/result.json'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*.tflock'
+            - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*/terraform.tfstate'
+          - Effect: Allow
+            Action: s3:DeleteObject
+            Resource: !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/state/*.tflock'
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+            Resource: !GetAtt BootstrapArtifactKey.Arn
+            Condition: {StringEquals: {'kms:ViaService': !Sub 's3.${AWS::Region}.amazonaws.com'}}
+  BootstrapApplyProject:
+    Type: AWS::CodeBuild::Project
+    Condition: GovernedBootstrapEnabled
+    DependsOn: BootstrapApplyLogs
+    Properties:
+      Name: !Sub 'navigan-${DeploymentEnvironment}-governed-bootstrap-apply'
+      ServiceRole: !GetAtt BootstrapApplyRole.Arn
+      TimeoutInMinutes: 15
+      QueuedTimeoutInMinutes: 5
+      ConcurrentBuildLimit: 1
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: !Sub |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - /opt/venv/bin/python /opt/navigan/runner/main.py --bucket '${BootstrapArtifactBucket}' --kms-key '${BootstrapArtifactKey.Arn}' --owner '${AWS::AccountId}'
+      Artifacts: {Type: NO_ARTIFACTS}
+      Cache: {Type: NO_CACHE}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: !Ref BootstrapRunnerImageUri
+        ImagePullCredentialsType: SERVICE_ROLE
+        PrivilegedMode: false
+        EnvironmentVariables:
+        - Name: NAVIGAN_BOOTSTRAP_PHASE
+          Type: PLAINTEXT
+          Value: APPLY
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BootstrapApplyLogs
+
+  BootstrapApiPolicy:
+    Type: AWS::IAM::Policy
+    Condition: GovernedBootstrapEnabled
+    Properties:
+      PolicyName: GovernedBootstrapControl
+      Roles: [!Ref EnvironmentFunctionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Action: [codebuild:StartBuild, codebuild:BatchGetProjects]
+          Resource: [!GetAtt BootstrapPlanProject.Arn, !GetAtt BootstrapApplyProject.Arn]
+        - Effect: Allow
+          Action: codebuild:BatchGetBuilds
+          Resource:
+          - !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/navigan-${DeploymentEnvironment}-governed-bootstrap-plan:*'
+          - !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/navigan-${DeploymentEnvironment}-governed-bootstrap-apply:*'
+        - Effect: Allow
+          Action: [secretsmanager:CreateSecret, secretsmanager:GetSecretValue, secretsmanager:TagResource]
+          Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*'
+        - Effect: Allow
+          Action: s3:PutObject
+          Resource:
+          - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/input.json'
+          - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/authorization/*'
+        - Effect: Allow
+          Action: [s3:GetObject, s3:GetObjectVersion]
+          Resource:
+          - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/artifacts/*/result.json'
+          - !Sub '${BootstrapArtifactBucket.Arn}/bootstrap/authorization/*'
+        - Effect: Allow
+          Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+          Resource: !GetAtt BootstrapArtifactKey.Arn
+          Condition: {StringEquals: {'kms:ViaService': !Sub 's3.${AWS::Region}.amazonaws.com'}}
   DiscoveryAuthorizationBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -111,6 +412,11 @@ Resources:
           DB_SECRET_ARN:
             Ref: ApiDatabaseSecretArn
           NAVIGAN_DISCOVERY_AUTHORIZATION_BUCKET: !Ref DiscoveryAuthorizationBucket
+          NAVIGAN_BOOTSTRAP_RELEASE: !If
+            - GovernedBootstrapEnabled
+            - !Sub >-
+                {"owner":"${AWS::AccountId}","bucket":"${BootstrapArtifactBucket}","kms":"${BootstrapArtifactKey.Arn}","moduleSha256":"${BootstrapModuleSha256}","principals":{"execution":"${NaviganTerraformExecutionRoleArn}","validation":"${EnvironmentFunctionRole.Arn}","automatic":"${NaviganStatusRoleArn}","manual":"${NaviganClusterRoleArn}"},"PLAN":{"projectArn":"${BootstrapPlanProject.Arn}","workerRoleArn":"${BootstrapPlanRole.Arn}","imageUri":"${BootstrapRunnerImageUri}"},"APPLY":{"projectArn":"${BootstrapApplyProject.Arn}","workerRoleArn":"${BootstrapApplyRole.Arn}","imageUri":"${BootstrapRunnerImageUri}"}}
+            - ''
           NAVIGAN_DISCOVERY_PRINCIPAL_ARN: !GetAtt EnvironmentFunctionRole.Arn
           NAVIGAN_STATUS_ROLE_ARN: !Ref NaviganStatusRoleArn
           NAVIGAN_CLUSTER_ROLE_ARN: !Ref NaviganClusterRoleArn
@@ -264,6 +570,26 @@ Resources:
         Ref: AuthorizerId
       AuthorizationScopes:
       - Ref: JwtScope
+  GetBootstrapExecutionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: EnvironmentInvokePermission
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: GET /api/v1/environments/bootstrap-remediations/{requestId}/execution
+      Target: !Join ['/', [integrations, !Ref EnvironmentIntegration]]
+      AuthorizationType: JWT
+      AuthorizerId: !Ref AuthorizerId
+      AuthorizationScopes: [!Ref JwtScope]
+  PostBootstrapExecutionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: EnvironmentInvokePermission
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: POST /api/v1/environments/bootstrap-remediations/{requestId}/execution
+      Target: !Join ['/', [integrations, !Ref EnvironmentIntegration]]
+      AuthorizationType: JWT
+      AuthorizerId: !Ref AuthorizerId
+      AuthorizationScopes: [!Ref JwtScope]
   GetBootstrapRemediationRoute:
     Type: AWS::ApiGatewayV2::Route
     DependsOn:

@@ -322,12 +322,108 @@ for method, suffix, model, result in [
         operation["parameters"] = [{"name": "connectionId", "in": "path", "required": True, "schema": {"type": "string"}}]
     paths.setdefault("/api/v1/environments" + suffix, {})[method] = operation
 
+
+# Dedicated governed execution is opt-in, and never turns planning approval
+# into an apply. Action payloads are a closed union; no plan, IAM policy or
+# Terraform source can be supplied by the client.
+execution_actions = {
+    "initialize": {"kmsKeyArn": {"type": "string"}},
+    "authorization": {},
+    "confirm": {"templateSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmed": {"const": True}},
+    "start": {},
+    "refresh": {},
+    "decide": {"approved": {"type": "boolean"}, "certificateSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+               "reason": {"type": "string", "minLength": 1, "maxLength": 2000}},
+    "verify": {},
+    "requestOwnershipReview": {"evidenceReference": {"type": "string", "pattern": "^([A-Z][A-Z0-9]{1,15}-[0-9]{1,15})?$"}},
+    "recordOwnershipReview": {"reviewId": {"type": "string", "pattern": "^[0-9]+$"},
+                              "outcome": {"enum": ["STATE_RETIREMENT_EVIDENCE_REQUIRED", "OWNERSHIP_CONFLICT"]}},
+}
+components["GovernedBootstrapAction"] = {"oneOf": [
+    {"type": "object", "additionalProperties": False, "required": ["action", "version", *fields],
+     "properties": {"action": {"const": action}, "version": {"type": "integer", "minimum": 1}, **fields}}
+    for action, fields in execution_actions.items()
+]}
+components["GovernedBootstrapOwnership"] = {
+    "type": "object",
+    "required": ["previousOwnership", "recordedDiscoveryRevocation", "priorBootstrapRecord",
+                 "stateRetirementVerified", "status"],
+    "properties": {
+        "previousOwnership": {"type": "boolean"},
+        "recordedDiscoveryRevocation": {"type": "boolean"},
+        "priorBootstrapRecord": {"type": "boolean"},
+        "stateRetirementVerified": {"const": False},
+        "status": {"enum": ["NOT_REQUESTED", "AWAITING_REVIEW", "REVIEW_RECORDED"]},
+        "reviewId": {"type": "string"},
+        "actor": {"type": "string"},
+        "evidenceReference": {"type": "string"},
+        "outcome": {"type": ["string", "null"]},
+        "factsSha256": {"type": "string"},
+    },
+}
+components["GovernedBootstrapExecution"] = {
+    "type": "object", "required": ["enabled", "status"],
+    "properties": {
+        "enabled": {"type": "boolean"},
+        "status": {"enum": ["UNAVAILABLE", "NOT_STARTED", "AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN",
+                            "PLAN_STARTING", "PLAN_RUNNING", "PLAN_READY", "AWAITING_APPLY_AUTHORIZATION",
+                            "READY_TO_APPLY", "APPLY_STARTING", "APPLY_RUNNING", "VERIFY_REQUIRED",
+                            "COMPLETED", "REJECTED", "FAILED", "RECONCILIATION_REQUIRED"]},
+        "version": {"type": "integer", "minimum": 1},
+        "requestVersion": {"type": "integer", "minimum": 1},
+        "blocker": {"type": ["string", "null"]},
+        "ownership": {"$ref": "#/components/schemas/GovernedBootstrapOwnership"},
+        "certificate": {"type": "object",
+            "required": ["sha256", "planSha256", "resourceCount", "expiresAt", "planActor"],
+            "properties": {
+                "sha256": {"type": "string"}, "planSha256": {"type": "string"},
+                "resourceCount": {"type": "integer"}, "expiresAt": {"type": "string", "format": "date-time"},
+                "planActor": {"type": "string"},
+                "resources": {"type": "array", "items": {"type": "object", "required": ["address", "name", "action"],
+                  "properties": {"address": {"type": "string"}, "resourceType": {"type": "string"},
+                                 "name": {"type": "string"}, "action": {"const": "create"}}}},
+            }},
+    },
+}
+components["GovernedBootstrapAuthorization"] = {
+    "type": "object",
+    "required": ["phase", "accountId", "region", "stackName", "template", "templateSha256"],
+    "properties": {
+        "phase": {"enum": ["PLAN", "APPLY"]},
+        **{name: {"type": "string"} for name in ["accountId", "region", "stackName", "template", "templateSha256"]},
+        "launchUrl": {"type": "string", "format": "uri"},
+    },
+    "description": "Private, short-lived customer authorization template. Do not log or persist the response in browser storage.",
+}
+execution_path = "/api/v1/environments/bootstrap-remediations/{requestId}/execution"
+for method in ["get", "post"]:
+    operation = {
+        "operationId": "GetGovernedBootstrapExecution" if method == "get" else "AdvanceGovernedBootstrapExecution",
+        "security": [{"Cognito": ["navigan/api"]}],
+        "parameters": [{"name": "requestId", "in": "path", "required": True,
+                        "schema": {"type": "string", "pattern": "^BRQ-[a-f0-9]{32}$"}}],
+        "responses": {
+            "200": {"description": "Scoped execution status or separately issued customer grant",
+                    "content": {"application/json": {"schema":
+                       {"$ref": "#/components/schemas/GovernedBootstrapExecution"} if method == "get" else {"oneOf": [
+                           {"$ref": "#/components/schemas/GovernedBootstrapExecution"},
+                           {"$ref": "#/components/schemas/GovernedBootstrapAuthorization"}]}}}},
+            **{code: {"description": "Request unavailable, invalid or not authorized",
+                      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+               for code in ["400", "401", "403", "404", "409", "413", "500", "503"]},
+        },
+    }
+    if method == "post":
+        operation["requestBody"] = {"required": True, "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/GovernedBootstrapAction"}}}}
+    paths.setdefault(execution_path, {})[method] = operation
+
 out = {
     "openapi": "3.1.0",
     "info": {
         "title": "Navigan Environment Management",
         "version": "1.1.0",
-        "description": "Provider-specific infrastructure baselines, governance and immutable version history. No cloud provisioning.",
+        "description": "Provider-specific infrastructure baselines, governance and immutable version history. Opt-in governed prerequisite bootstrap; no environment or cluster provisioning by this API.",
     },
     "servers": [{"url": "https://q0i8bcekw1.execute-api.ap-south-1.amazonaws.com/v1"}],
     "paths": paths,
