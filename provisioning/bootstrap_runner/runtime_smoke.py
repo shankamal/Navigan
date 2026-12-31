@@ -126,6 +126,13 @@ def offline_plan():
         run("plan", "-input=false", "-refresh=false", "-lock=false", "-out=saved.tfplan", "-no-color")
         assert LocalSTS.calls > 0, "Account validation did not use local STS"
         plan = json.loads(run("show", "-json", "saved.tfplan"))
+        # Only attribute names and JSON value types for synthetic fixtures.
+        # Never print a plan, policies, account credentials or Terraform state.
+        for change in plan["resource_changes"]:
+            fields = change["change"]
+            print("PROVIDER_PLAN_SHAPE", change["address"],
+                  json.dumps({"afterTypes": {k: type(v).__name__ for k, v in fields["after"].items()},
+                              "unknown": fields["after_unknown"]}, sort_keys=True), flush=True)
         facts = certify_resource_projection(plan, exact, VERSION)
         assert len(facts) == 8
         # A real provider plan must still be refused if a fixed approved value is changed.
