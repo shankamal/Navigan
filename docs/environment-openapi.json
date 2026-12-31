@@ -6251,6 +6251,33 @@
               "action",
               "version",
               "reviewId",
+              "evidenceSha256"
+            ],
+            "properties": {
+              "action": {
+                "const": "confirmOwnershipRetirement"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "reviewId": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              "evidenceSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "reviewId",
               "outcome"
             ],
             "properties": {
@@ -6295,7 +6322,24 @@
             "type": "boolean"
           },
           "stateRetirementVerified": {
-            "const": false
+            "type": "boolean"
+          },
+          "priorGovernedLineage": {
+            "type": "boolean"
+          },
+          "registeredEvidenceSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "receiptSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "kmsKeyArn": {
+            "type": "string"
+          },
+          "custodianActor": {
+            "type": "string"
           },
           "status": {
             "enum": [

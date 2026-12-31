@@ -267,3 +267,62 @@ it("allows an independent architect only to record an unresolved review finding"
     }),
   ).not.toBeInTheDocument();
 });
+
+it("allows only an independent architect to confirm platform-registered retirement", async () => {
+  const data = {
+    enabled: true,
+    status: "NOT_STARTED",
+    requestVersion: 2,
+    blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+    ownership: {
+      ...ownership,
+      status: "AWAITING_REVIEW",
+      reviewId: "123",
+      actor: "ce",
+      custodianActor: "custodian",
+      registeredEvidenceSha256: "a".repeat(64),
+      receiptSha256: "b".repeat(64),
+      kmsKeyArn: "arn:example:kms",
+    },
+  };
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data });
+  mount("architect");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Confirm verified retirement" }),
+  );
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/execution$/), {
+      action: "confirmOwnershipRetirement",
+      version: 2,
+      reviewId: "123",
+      evidenceSha256: "a".repeat(64),
+    }),
+  );
+});
+
+it("does not let the state custodian confirm their own retirement evidence", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      blocker: "OWNERSHIP_RECONCILIATION_REQUIRED",
+      ownership: {
+        ...ownership,
+        status: "AWAITING_REVIEW",
+        reviewId: "123",
+        actor: "ce",
+        custodianActor: "pa",
+        registeredEvidenceSha256: "a".repeat(64),
+      },
+    },
+  });
+  mount("architect");
+  expect(
+    await screen.findByText(/state custodian cannot approve/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Confirm verified retirement" }),
+  ).not.toBeInTheDocument();
+});

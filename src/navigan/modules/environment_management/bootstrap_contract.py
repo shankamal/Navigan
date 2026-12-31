@@ -80,8 +80,36 @@ class Binding:
         return f"arn:aws:iam::{self.account_id}:role/NaviganBootstrap{phase.title()}-{self.request_id[4:]}"
 
 
+def validate_retirement_proof(request: Mapping, connection: Mapping, proof: Mapping) -> None:
+    """Only a server-owned, independently reviewed authority record is admitted.
+    The dispatcher sources this from the administrator-only registry; no caller
+    may supply this object. The worker rechecks the entire scope and digest.
+    """
+    fields = {"requestId", "requestVersion", "accountId", "customerId", "region",
+              "connectionId", "previousConnectionId", "receiptSha256", "stateSha256",
+              "kmsKeyArn", "custodianActor", "reviewId", "reviewer",
+              "reviewRequestedBy", "factsSha256"}
+    require(isinstance(proof, Mapping) and set(proof) == fields, "OWNERSHIP_RETIREMENT_EVIDENCE_REQUIRED")
+    require(all(proof[k] == request.get(k if k != "requestVersion" else "version")
+                for k in ("requestId", "requestVersion", "accountId", "customerId", "region"))
+            and proof["connectionId"] == connection.get("connection_id")
+            and proof["previousConnectionId"] == connection.get("reconnect_after")
+            and bool(re.fullmatch(r"CAC-[a-f0-9]{32}", str(proof["previousConnectionId"])))
+            and proof["connectionId"] != proof["previousConnectionId"],
+            "OWNERSHIP_RETIREMENT_SCOPE_MISMATCH")
+    require(all(is_sha(proof[k]) for k in ("receiptSha256","stateSha256","factsSha256"))
+            and bool(re.fullmatch(r"[0-9]+", str(proof["reviewId"])))
+            and all(isinstance(proof[k], str) and 0 < len(proof[k]) <= 100
+                    for k in ("custodianActor","reviewer","reviewRequestedBy"))
+            and proof["reviewer"] not in {proof["custodianActor"], proof["reviewRequestedBy"], request.get("requestedBy")},
+            "INDEPENDENT_REVIEW_REQUIRED")
+    require(bool(re.fullmatch(r"arn:aws:kms:" + re.escape(request["region"]) + ":" +
+                        re.escape(request["accountId"]) + r":key/[a-zA-Z0-9-]+", str(proof["kmsKeyArn"]))),
+            "KMS_OWNERSHIP_REQUIRED")
+
+
 def validate_fresh_scope(request: Mapping, connection: Mapping, *, historical_ownership: bool,
-                         approved_lineage_exists: bool, mandatory_names_present: bool) -> None:
+                         approved_lineage_exists: bool, mandatory_names_present: bool, retirement_proof=None) -> None:
     """Initial create-only scope; no adoption, collision repair or legacy state takeover.
 
     Historical ownership flags must be derived server-side from the offboarded
@@ -95,9 +123,12 @@ def validate_fresh_scope(request: Mapping, connection: Mapping, *, historical_ow
             and connection.get("account_id") == request.get("accountId")
             and connection.get("discovery_role_arn") == request.get("discoveryRoleArn"),
             "VERIFIED_CONNECTION_REQUIRED")
-    require(not historical_ownership and not connection.get("reconnect_after")
-            and not approved_lineage_exists and not mandatory_names_present,
-            "OWNERSHIP_RECONCILIATION_REQUIRED")
+    require(not approved_lineage_exists and not mandatory_names_present, "OWNERSHIP_RECONCILIATION_REQUIRED")
+    if historical_ownership or connection.get("reconnect_after"):
+        require(historical_ownership and retirement_proof is not None, "OWNERSHIP_RECONCILIATION_REQUIRED")
+        validate_retirement_proof(request, connection, retirement_proof)
+    else:
+        require(retirement_proof is None, "OWNERSHIP_RETIREMENT_SCOPE_MISMATCH")
     # Only the initial three-role bootstrap is implemented by this contract.
     # Creating KMS keys or repairing discovery requires their own certified
     # resource specification. Existing KMS is never implicitly adopted here.

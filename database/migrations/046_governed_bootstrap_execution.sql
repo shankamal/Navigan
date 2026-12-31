@@ -184,13 +184,41 @@ REVOKE ALL ON environment_management.bootstrap_execution_lineages,
     environment_management.bootstrap_execution_results,
     environment_management.bootstrap_execution_events FROM PUBLIC;
 
+-- Platform administrator registered, externally verified legacy retirement evidence.
+-- No runtime principal may insert or amend the authority record. A separate
+-- authenticated Architect review is still mandatory, and all live checks stay.
+CREATE TABLE environment_management.bootstrap_legacy_retirements (
+    request_id varchar(50) PRIMARY KEY,
+    account_id varchar(12) NOT NULL UNIQUE CHECK (account_id ~ '^[0-9]{12}$'),
+    customer_id varchar(50) NOT NULL,
+    region varchar(32) NOT NULL,
+    connection_id varchar(36) NOT NULL,
+    previous_connection_id varchar(36) NOT NULL REFERENCES environment_management.cloud_connections(connection_id),
+    request_version bigint NOT NULL CHECK (request_version > 0),
+    receipt_sha256 varchar(64) NOT NULL UNIQUE CHECK (receipt_sha256 ~ '^[a-f0-9]{64}$'),
+    state_sha256 varchar(64) NOT NULL CHECK (state_sha256 ~ '^[a-f0-9]{64}$'),
+    kms_key_arn text NOT NULL,
+    custodian_actor varchar(100) NOT NULL CHECK (length(custodian_actor)>0),
+    registered_by text NOT NULL DEFAULT session_user,
+    registered_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (previous_connection_id <> connection_id),
+    FOREIGN KEY (request_id, customer_id, account_id, region)
+        REFERENCES environment_management.bootstrap_remediation_requests (request_id,customer_id,account_id,region),
+    FOREIGN KEY (connection_id,customer_id,account_id)
+        REFERENCES environment_management.cloud_connections (connection_id,customer_id,account_id)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON environment_management.bootstrap_legacy_retirements
+    FOR EACH ROW EXECUTE FUNCTION customer_management.reject_mutation();
+REVOKE ALL ON environment_management.bootstrap_legacy_retirements FROM PUBLIC;
+
 -- Immutable request context and private versioned secret references. Never
 -- persist raw external IDs, signed URLs, role credentials or Terraform binary.
 CREATE TABLE environment_management.bootstrap_execution_inputs (
     request_id varchar(50) PRIMARY KEY REFERENCES environment_management.bootstrap_execution_runs,
     kms_key_arn text NOT NULL,
     provisioning_secret jsonb NOT NULL CHECK (jsonb_typeof(provisioning_secret)='object'),
-    release jsonb NOT NULL CHECK (jsonb_typeof(release)='object')
+    release jsonb NOT NULL CHECK (jsonb_typeof(release)='object'),
+    ownership_proof jsonb CHECK (ownership_proof IS NULL OR jsonb_typeof(ownership_proof)='object')
 );
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON environment_management.bootstrap_execution_inputs
     FOR EACH ROW EXECUTE FUNCTION customer_management.reject_mutation();
@@ -223,6 +251,8 @@ BEGIN
                 environment_management.bootstrap_execution_events,
                 environment_management.bootstrap_execution_inputs,
                 environment_management.bootstrap_execution_authorizations TO %I',role_name);
+            EXECUTE format('REVOKE ALL ON environment_management.bootstrap_legacy_retirements FROM %I',role_name);
+            EXECUTE format('GRANT SELECT ON environment_management.bootstrap_legacy_retirements TO %I',role_name);
             EXECUTE format('GRANT UPDATE (status,version,updated_at) ON environment_management.bootstrap_execution_runs TO %I',role_name);
         END IF;
     END LOOP;

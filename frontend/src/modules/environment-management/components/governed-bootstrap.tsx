@@ -18,7 +18,11 @@ const executionSchema = z.object({
       previousOwnership: z.boolean(),
       recordedDiscoveryRevocation: z.boolean(),
       priorBootstrapRecord: z.boolean(),
-      stateRetirementVerified: z.literal(false),
+      stateRetirementVerified: z.boolean(),
+      registeredEvidenceSha256: z.string().optional(),
+      receiptSha256: z.string().optional(),
+      kmsKeyArn: z.string().optional(),
+      custodianActor: z.string().optional(),
       status: z.enum(["NOT_REQUESTED", "AWAITING_REVIEW", "REVIEW_RECORDED"]),
       reviewId: z.string().optional(),
       actor: z.string().optional(),
@@ -139,7 +143,13 @@ export function GovernedBootstrap({
   const busy = mutation.isPending || query.isFetching || !version;
   const cert = state.certificate;
   const expired = cert && Date.parse(cert.expiresAt) <= Date.now();
-  const keys = kmsKeys.filter((v) => typeof v.keyArn === "string" && v.keyArn);
+  const keys = kmsKeys.filter(
+    (v) =>
+      typeof v.keyArn === "string" &&
+      v.keyArn &&
+      (!state.ownership?.stateRetirementVerified ||
+        v.keyArn === state.ownership.kmsKeyArn),
+  );
   const selected = key || (keys.length === 1 ? keys[0].keyArn : "");
   const upload = () => {
     if (!authorization) return;
@@ -241,6 +251,42 @@ export function GovernedBootstrap({
                     (reviewer !== requester &&
                     reviewer !== state.ownership.actor ? (
                       <>
+                        {state.ownership.registeredEvidenceSha256 &&
+                          reviewer !== state.ownership.custodianActor && (
+                            <div>
+                              <p>
+                                Platform-registered retirement receipt:{" "}
+                                <code>{state.ownership.receiptSha256}</code>
+                              </p>
+                              <p>
+                                Independently verify the archived ownership
+                                evidence and retained encryption key before
+                                approving. This permits planning only, never AWS
+                                changes.
+                              </p>
+                              <Button
+                                type="button"
+                                disabled={busy || !state.ownership.reviewId}
+                                onClick={() =>
+                                  run("confirmOwnershipRetirement", {
+                                    reviewId: state.ownership?.reviewId,
+                                    evidenceSha256:
+                                      state.ownership?.registeredEvidenceSha256,
+                                  })
+                                }
+                              >
+                                Confirm verified retirement
+                              </Button>
+                            </div>
+                          )}
+                        {state.ownership.registeredEvidenceSha256 &&
+                          reviewer === state.ownership.custodianActor && (
+                            <p>
+                              The state custodian cannot approve their own
+                              retirement evidence. A different Platform
+                              Architect must review it.
+                            </p>
+                          )}
                         <label className="field">
                           <span>Review finding</span>
                           <select
@@ -305,6 +351,8 @@ export function GovernedBootstrap({
         mode === "engineer" ? (
           <>
             <p>
+              {state.ownership?.stateRetirementVerified &&
+                "Previous ownership reviewed and retired. "}
               Prepare a read-only plan for the approved prerequisites. No AWS
               resources will be created in this step.
             </p>

@@ -82,16 +82,17 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
     require(identity.get("Arn", "").startswith(f"arn:aws:sts::{owner}:assumed-role/{worker_name}/"),
             "WORKER_ROLE_IDENTITY_MISMATCH")
     request, connection = payload["request"], payload["connection"]
-    # Historical accounts are refused until a separate approved ownership
-    # reconciliation flow supplies authoritative evidence. No override is
-    # accepted in this worker version.
+    # Only immutable server-owned input may carry independently reviewed retirement proof.
+    proof = payload.get("retirementProof")
+    require(payload.get("retirementProofSha256") == (digest(proof) if proof else None),
+            "OWNERSHIP_RETIREMENT_SCOPE_MISMATCH")
     validate_fresh_scope(request, connection, historical_ownership=payload["historicalOwnership"],
-                         approved_lineage_exists=False, mandatory_names_present=False)
+                         approved_lineage_exists=False, mandatory_names_present=False, retirement_proof=proof)
     require((request["requestId"], request["version"], request["customerId"], request["accountId"],
              request["region"], connection["connection_id"]) ==
             (binding.request_id, binding.request_version, binding.customer_id, binding.account_id,
              binding.region, binding.connection_id), "REQUEST_SCOPE_MISMATCH")
-    require(payload["historicalOwnership"] is False, "OWNERSHIP_RECONCILIATION_REQUIRED")
+    require(payload["historicalOwnership"] is bool(proof), "OWNERSHIP_RECONCILIATION_REQUIRED")
     client = platform.client("secretsmanager", region_name=platform_region)
     external_id = read_external_id(client, payload["provisioningSecret"], binding, owner, platform_region,
                                    "provisioning-external-id")
@@ -99,6 +100,7 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
                                 phase.lower() + "-authorization")
     require(grant_id != external_id, "GRANT_EXTERNAL_ID_REUSE")
     principals, kms_key = payload["principals"], payload["existingKmsKeyArn"]
+    require(not proof or proof["kmsKeyArn"] == kms_key, "KMS_OWNERSHIP_REQUIRED")
     require(all(isinstance(arn, str) and arn.startswith(f"arn:aws:iam::{owner}:role/")
                 for arn in principals.values()), "PLATFORM_PRINCIPALS_ACCOUNT_MISMATCH")
     document = spec(request, principals, external_id, kms_key, PROVIDER_VERSION)
@@ -110,8 +112,8 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
     if phase == "PLAN":
         template = plan_authorization_template(
             binding, request, connection, platform_plan_principal=dispatch.worker_role_arn, external_id=grant_id,
-            existing_kms_key_arn=kms_key, now=issued, expires_at=expiry, historical_ownership=False,
-            approved_lineage_exists=False, mandatory_names_present=False)
+            existing_kms_key_arn=kms_key, now=issued, expires_at=expiry, historical_ownership=bool(proof),
+            approved_lineage_exists=False, mandatory_names_present=False, retirement_proof=proof)
     else:
         managed = payload["managedPolicyRecords"]
         template = apply_template(binding, document, managed, dispatch.worker_role_arn, grant_id, issued, expiry)

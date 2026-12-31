@@ -99,3 +99,53 @@ def test_review_is_scoped_auditable_and_never_releases_lineage(monkeypatch):
         assert latest_review(db, req, conn)["status"] == "REVIEW_RECORDED"
         assert governed_required(db, request_id=req["requestId"])
         db.rollback()
+
+
+def test_legacy_retirement_registry_is_admin_write_only_and_review_bound():
+    from navigan.modules.environment_management.bootstrap_contract import digest
+    from navigan.modules.environment_management.bootstrap_ownership import registered_retirement, approved_retirement
+    old, new = parent("AWS")["customerId"], parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db:
+        _, prev = create_scope(db, old, account, offboarded=True)
+        req, conn = create_scope(db, new, account)
+        db.execute("UPDATE environment_management.cloud_connections SET offboarding=%s::jsonb WHERE connection_id=%s",
+                   ['{"discoveryAssumption":"DENIED","completedAt":"2026-12-31","completedBy":"operator","revocationEvidence":"test"}',
+                    prev["connection_id"]])
+        conn["reconnect_after"] = prev["connection_id"]
+        db.execute("UPDATE environment_management.cloud_connections SET reconnect_after=%s WHERE connection_id=%s",
+                   [prev["connection_id"], conn["connection_id"]])
+        query = ("INSERT INTO environment_management.bootstrap_legacy_retirements "
+                 "(request_id,account_id,customer_id,region,connection_id,previous_connection_id,request_version,"
+                 "receipt_sha256,state_sha256,kms_key_arn,custodian_actor) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)")
+        values = [req["requestId"], account, new, req["region"], conn["connection_id"], prev["connection_id"],
+                  req["version"], uuid.uuid4().hex*2, "b"*64, f"arn:aws:kms:{req['region']}:{account}:key/test",
+                  "custodian"]
+        db.execute("SET LOCAL ROLE navigan_api")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+            db.execute(query, values)
+        db.execute("RESET ROLE")
+        db.execute(query, values)
+        with pytest.raises(psycopg.Error), db.transaction():
+            db.execute("UPDATE environment_management.bootstrap_legacy_retirements SET custodian_actor='other' WHERE request_id=%s",
+                       [req["requestId"]])
+        db.execute("SET LOCAL ROLE navigan_api")
+        principal = Mock(user_id="maker", platform_scope=True)
+        service = BootstrapRemediationService(Mock(db=db, principal=principal), "test")
+        facts = ownership_facts(db, req, conn)
+        registry = registered_retirement(db, req, conn, facts)
+        assert registry["receiptSha256"] == values[7]
+        assert approved_retirement(req, conn, facts, registry, latest_review(db, req, conn)) is None
+        submit_review(db, service, req, conn, {"action": "requestOwnershipReview", "version": 2,
+                                              "evidenceReference": "SEC-456"}, "maker")
+        review = latest_review(db, req, conn)
+        body = {"action":"confirmOwnershipRetirement", "version":2,"reviewId":review["reviewId"],
+                "evidenceSha256":digest(registry)}
+        with pytest.raises(BootstrapContractError):
+            submit_review(db, service, req, conn, body, "custodian")
+        principal.user_id = "architect"
+        submit_review(db, service, req, conn, body, "architect")
+        proof = approved_retirement(req, conn, facts, registry, latest_review(db, req, conn))
+        assert proof["reviewer"] == "architect"
+        assert governed_required(db, request_id=req["requestId"])
+        db.rollback()

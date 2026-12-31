@@ -15,7 +15,7 @@ def plan_authorization_template(binding: Binding, request: dict, connection: dic
                                 platform_plan_principal: str, external_id: str,
                                 existing_kms_key_arn: str, now: datetime, expires_at: datetime,
                                 historical_ownership: bool, approved_lineage_exists: bool,
-                                mandatory_names_present: bool) -> dict:
+                                mandatory_names_present: bool, retirement_proof=None) -> dict:
     """Render the private customer-admin consent document.
 
     The caller must obtain the platform principal from verified infrastructure
@@ -25,7 +25,7 @@ def plan_authorization_template(binding: Binding, request: dict, connection: dic
     """
     validate_fresh_scope(request, connection, historical_ownership=historical_ownership,
                          approved_lineage_exists=approved_lineage_exists,
-                         mandatory_names_present=mandatory_names_present)
+                         mandatory_names_present=mandatory_names_present, retirement_proof=retirement_proof)
     require((request["requestId"], request["version"], request["customerId"],
              request["accountId"], request["region"], connection["connection_id"]) ==
             (binding.request_id, binding.request_version, binding.customer_id,

@@ -21,7 +21,7 @@ from .bootstrap_apply_authorization import apply_template
 from .bootstrap_browser import authorization_response
 from .bootstrap_dispatch import Dispatch, start, observe, validate_result
 from .bootstrap_ledger import BootstrapLedger, binding_from, certificate_from
-from .bootstrap_ownership import ownership_facts, latest_review, submit_review
+from .bootstrap_ownership import ownership_facts, latest_review, submit_review, registered_retirement, approved_retirement
 
 SCHEMA = "environment_management."
 PROVIDER_VERSION = "6.66.0"
@@ -252,7 +252,16 @@ class GovernedBootstrap:
                       "blocker": "OWNERSHIP_RECONCILIATION_REQUIRED" if historical else
                       "VERIFIED_CONNECTION_REQUIRED" if not connection else None}
             if historical:
-                result["ownership"] = {**facts, **latest_review(db, request, connection)}
+                review = latest_review(db, request, connection)
+                registry = registered_retirement(db, request, connection, facts)
+                proof = approved_retirement(request, connection, facts, registry, review)
+                result["ownership"] = {**facts, **review, "stateRetirementVerified": bool(proof)}
+                if registry:
+                    result["ownership"].update({"registeredEvidenceSha256": digest(registry),
+                        "receiptSha256": registry["receiptSha256"], "kmsKeyArn": registry["kmsKeyArn"],
+                        "custodianActor": registry["custodianActor"]})
+                if proof:
+                    result["blocker"] = None
             return result
         binding = binding_from(row)
         result = {"enabled": True, "status": row["status"], "version": row["version"],
@@ -294,8 +303,15 @@ class GovernedBootstrap:
         require(body["version"] == request["version"], "CONCURRENT_UPDATE")
         require(run_row(db, request) is None, "BOOTSTRAP_ALREADY_STARTED")
         facts = ownership_facts(db, request, conn)
+        proof = None
+        if facts["previousOwnership"]:
+            registry = registered_retirement(db, request, conn, facts)
+            if registry:
+                proof = approved_retirement(request, conn, facts, registry, latest_review(db, request, conn))
         validate_fresh_scope(request, conn, historical_ownership=facts["previousOwnership"],
-                             approved_lineage_exists=facts["priorBootstrapRecord"], mandatory_names_present=False)
+                             approved_lineage_exists=facts["priorGovernedLineage"], mandatory_names_present=False,
+                             retirement_proof=proof)
+        require(not proof or body["kmsKeyArn"] == proof["kmsKeyArn"], "KMS_OWNERSHIP_REQUIRED")
         inv = self.inventory(repo, conn, request)
         require(inv["account"]["accountId"] == request["accountId"], "AWS_ACCOUNT_MISMATCH")
         kms = body["kmsKeyArn"]
@@ -314,10 +330,10 @@ class GovernedBootstrap:
         BootstrapLedger(db, binding, self.principal.user_id).create(
             ownership_evidence_sha256=digest({"connection": binding.connection_id,
                                              "inventoryAt": inv["fetchedAt"], "account": binding.account_id,
-                                             "history": False, "kms": kms}))
+                                             "history": bool(proof), "retirementProof": proof, "kms": kms}))
         db.execute("INSERT INTO " + SCHEMA + "bootstrap_execution_inputs "
-                   "(request_id,kms_key_arn,provisioning_secret,release) VALUES (%s,%s,%s::jsonb,%s::jsonb)",
-                   [binding.request_id, kms, json.dumps(ref), json.dumps(self.release)])
+                   "(request_id,kms_key_arn,provisioning_secret,release,ownership_proof) VALUES (%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)",
+                   [binding.request_id, kms, json.dumps(ref), json.dumps(self.release), json.dumps(proof) if proof else None])
 
     def context(self, db, request, conn, row):
         b = binding_from(row)
@@ -325,6 +341,17 @@ class GovernedBootstrap:
                 and request["status"] == "APPROVED", "BOOTSTRAP_CONTEXT_CHANGED")
         inputs = record(db, "bootstrap_execution_inputs", b.request_id)
         require(inputs is not None and inputs["release"] == self.release, "BOOTSTRAP_RELEASE_CHANGED")
+        facts = ownership_facts(db, request, conn, lineage_id=b.lineage_id)
+        proof = None
+        if facts["previousOwnership"]:
+            registry = registered_retirement(db, request, conn, facts)
+            if registry:
+                proof = approved_retirement(request, conn, facts, registry, latest_review(db, request, conn))
+        validate_fresh_scope(request, conn, historical_ownership=facts["previousOwnership"],
+                             approved_lineage_exists=facts["priorGovernedLineage"], mandatory_names_present=False,
+                             retirement_proof=proof)
+        require(inputs.get("ownership_proof") == proof and
+                (not proof or inputs["kms_key_arn"] == proof["kmsKeyArn"]), "OWNERSHIP_RETIREMENT_SCOPE_MISMATCH")
         external = self.artifacts.read_secret(inputs["provisioning_secret"])
         document = spec(request, self.release["principals"], external, inputs["kms_key_arn"], PROVIDER_VERSION)
         require(digest(document) == b.expected_spec_sha256, "BOOTSTRAP_SPEC_CHANGED")
@@ -354,7 +381,8 @@ class GovernedBootstrap:
         if phase == "PLAN":
             return plan_authorization_template(b, request, conn, platform_plan_principal=self.release[phase]["workerRoleArn"],
                 external_id=value, existing_kms_key_arn=inputs["kms_key_arn"], now=issued, expires_at=expiry,
-                historical_ownership=False, approved_lineage_exists=False, mandatory_names_present=False)
+                historical_ownership=bool(inputs.get("ownership_proof")), approved_lineage_exists=False,
+                mandatory_names_present=False, retirement_proof=inputs.get("ownership_proof"))
         return apply_template(b, document, managed, self.release[phase]["workerRoleArn"], value, issued, expiry)
 
     def authorize(self, db, request, conn, row, b, inputs, document):
@@ -396,7 +424,9 @@ class GovernedBootstrap:
                    "request": {k: request[k] for k in ("requestId", "version", "customerId", "accountId", "region",
                           "status", "requestedBy", "decidedBy", "discoveryRoleArn", "missingResources",
                           "requestedActions", "desiredResources")}, "connection": connection,
-                   "historicalOwnership": False, "release": self.release[phase], "principals": self.release["principals"],
+                   "historicalOwnership": bool(inputs.get("ownership_proof")), "retirementProof": inputs.get("ownership_proof"),
+                   "retirementProofSha256": digest(inputs["ownership_proof"]) if inputs.get("ownership_proof") else None,
+                   "release": self.release[phase], "principals": self.release["principals"],
                    "existingKmsKeyArn": inputs["kms_key_arn"], "provisioningSecret": inputs["provisioning_secret"],
                    "grantSecret": grant["grant_secret"], "grantIssuedAt": grant["issued_at"].isoformat(),
                    "grantExpiresAt": grant["expires_at"].isoformat(), "grantTemplateSha256": grant["template_sha256"]}
@@ -490,18 +520,19 @@ class GovernedBootstrap:
                   "refresh": {"version"}, "decide": {"version", "approved", "certificateSha256", "reason"},
                   "verify": {"version"},
                   "requestOwnershipReview": {"version", "evidenceReference"},
-                  "recordOwnershipReview": {"version", "reviewId", "outcome"}}
+                  "recordOwnershipReview": {"version", "reviewId", "outcome"},
+                  "confirmOwnershipRetirement": {"version", "reviewId", "evidenceSha256"}}
         require(isinstance(action, str) and action in fields and set(body) == fields[action] | {"action"}
                 and type(body["version"]) is int and body["version"] > 0, "INVALID_BOOTSTRAP_ACTION")
-        self.principal.require("PLATFORM_ARCHITECT" if action in {"decide", "recordOwnershipReview"} else "CLOUD_ENGINEER")
+        self.principal.require("PLATFORM_ARCHITECT" if action in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement"} else "CLOUD_ENGINEER")
         require(self.release is not None, "BOOTSTRAP_EXECUTOR_UNAVAILABLE")
         pending = None
         with self.tx() as db:
             repo, service, request, conn = self.scope(db, request_id, write=True)
-            if action not in {"decide", "recordOwnershipReview"}:
+            if action not in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement"}:
                 require(request["requestedBy"] == self.principal.user_id or self.principal.platform_scope,
                         "BOOTSTRAP_REQUESTER_REQUIRED")
-            if action in {"requestOwnershipReview", "recordOwnershipReview"}:
+            if action in {"requestOwnershipReview", "recordOwnershipReview", "confirmOwnershipRetirement"}:
                 require(run_row(db, request) is None, "BOOTSTRAP_ALREADY_STARTED")
                 submit_review(db, service, request, conn, body, self.principal.user_id)
             elif action == "initialize":

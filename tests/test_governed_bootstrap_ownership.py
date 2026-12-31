@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from navigan.modules.environment_management.bootstrap_contract import BootstrapContractError, digest
 from navigan.modules.environment_management.bootstrap_control import governed_required
 from navigan.modules.environment_management.bootstrap_ownership import (
-    REQUESTED, RECORDED, latest_review, ownership_facts, submit_review,
+    REQUESTED, RECORDED, latest_review, ownership_facts, submit_review, registered_retirement, approved_retirement,
 )
 import test_governed_bootstrap_contract as fixture
 
@@ -18,7 +18,8 @@ class OwnershipTests(TestCase):
         self.conn["reconnect_after"] = "CAC-" + "0" * 32
         self.db, self.service = Mock(), Mock()
         self.facts = {"previousOwnership": True, "recordedDiscoveryRevocation": True,
-                      "priorBootstrapRecord": False, "stateRetirementVerified": False}
+                      "priorBootstrapRecord": False, "priorGovernedLineage": False,
+                      "historicalConnectionSha256": digest(None), "stateRetirementVerified": False}
         self.request_body = {"action": "requestOwnershipReview", "version": 2, "evidenceReference": "CHG-123"}
         self.review_body = {"action": "recordOwnershipReview", "version": 2, "reviewId": "123",
                             "outcome": "STATE_RETIREMENT_EVIDENCE_REQUIRED"}
@@ -108,3 +109,57 @@ class OwnershipTests(TestCase):
                 self.db.execute.return_value.fetchone.side_effect = [{"found": 1}]
                 self.assertTrue(governed_required(self.db, request_id=self.request["requestId"]))
                 self.assertIn("OWNERSHIP_REVIEW_REQUESTED", self.db.execute.call_args.args[0])
+
+
+    def registry(self):
+        return {"requestId": self.request["requestId"], "requestVersion": self.request["version"],
+                "accountId": self.request["accountId"], "customerId": self.request["customerId"],
+                "region": self.request["region"], "connectionId": self.conn["connection_id"],
+                "previousConnectionId": self.conn["reconnect_after"], "receiptSha256": "a"*64,
+                "stateSha256": "b"*64, "kmsKeyArn": f"arn:aws:kms:{self.request['region']}:{self.request['accountId']}:key/1234",
+                "custodianActor": "custodian"}
+
+    def test_positive_requires_trusted_record_and_independent_actor(self):
+        registry = self.registry()
+        body = {"action": "confirmOwnershipRetirement", "version": 2, "reviewId": "123",
+                "evidenceSha256": digest(registry)}
+        for trusted, actor, error in [(None, "pa", "OWNERSHIP_RETIREMENT_EVIDENCE_REQUIRED"),
+                                      (registry, "custodian", "INDEPENDENT_REVIEW_REQUIRED"),
+                                      (registry, "ce", "INDEPENDENT_REVIEW_REQUIRED")]:
+            self.responses(self.pending())
+            with patch("navigan.modules.environment_management.bootstrap_ownership.registered_retirement",
+                       return_value=trusted), self.assertRaisesRegex(BootstrapContractError, error):
+                submit_review(self.db, self.service, self.request, self.conn, body, actor)
+        self.service._history.assert_not_called()
+        self.responses(self.pending())
+        with patch("navigan.modules.environment_management.bootstrap_ownership.registered_retirement",
+                   return_value=registry):
+            submit_review(self.db, self.service, self.request, self.conn, body, "pa")
+        event = self.service._history.call_args.args[2]
+        self.assertEqual(event["outcome"], "RETIREMENT_VERIFIED")
+        self.assertEqual(event["retirementEvidenceSha256"], digest(registry))
+        review = {"status":"REVIEW_RECORDED","outcome":"RETIREMENT_VERIFIED","reviewId":"124",
+                  "actor":"pa","reviewRequestedBy":"ce","factsSha256":digest(self.facts),
+                  "retirementEvidenceSha256":digest(registry)}
+        proof = approved_retirement(self.request, self.conn, self.facts, registry, review)
+        self.assertEqual(proof["receiptSha256"], registry["receiptSha256"])
+        from navigan.modules.environment_management.bootstrap_contract import validate_fresh_scope
+        validate_fresh_scope(self.request, self.conn, historical_ownership=True,
+                             approved_lineage_exists=False, mandatory_names_present=False,
+                             retirement_proof=proof)
+        for field, bad in [("accountId","000000000000"),("requestVersion",3),("reviewer","custodian")]:
+            with self.assertRaises(BootstrapContractError):
+                validate_fresh_scope(self.request, self.conn, historical_ownership=True,
+                                     approved_lineage_exists=False, mandatory_names_present=False,
+                                     retirement_proof=proof | {field:bad})
+        self.assertIsNone(approved_retirement(self.request, self.conn,
+                        self.facts | {"historicalConnectionSha256":"f"*64}, registry, review))
+        with self.assertRaisesRegex(BootstrapContractError,"OWNERSHIP_RECONCILIATION_REQUIRED"):
+            validate_fresh_scope(self.request, self.conn, historical_ownership=True,
+                                 approved_lineage_exists=True, mandatory_names_present=False,
+                                 retirement_proof=proof)
+
+    def test_existing_governed_lineage_always_blocks_even_if_registry_exists(self):
+        self.assertIsNone(registered_retirement(self.db, self.request, self.conn,
+                          self.facts | {"priorGovernedLineage": True}))
+        self.db.execute.assert_not_called()
