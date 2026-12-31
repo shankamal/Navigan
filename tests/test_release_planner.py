@@ -57,6 +57,11 @@ def repository(tmp_path):
     ("migration_validation_worker/Dockerfile.dockerignore", set(), {"release-tooling"}),
     ("docs/openapi.json", set(), {"backend", "frontend", "api-contract"}),
     ("docs/design.md", set(), set()),
+    ("provisioning/bootstrap_runner/.terraform.lock.hcl", set(), {"release-tooling"}),
+    ("provisioning/bootstrap_runner/Dockerfile", set(), {"release-tooling"}),
+    ("provisioning/bootstrap_runner/certificate.py", set(), {"release-tooling"}),
+    ("provisioning/bootstrap_runner/executor.py", set(), {"release-tooling"}),
+    ("provisioning/bootstrap_runner/main.py", set(), {"release-tooling"}),
     ("platform/bootstrap-executor/Dockerfile", set(), {"release-tooling"}),
     ("platform/bootstrap-executor/install-connector.sh", set(), {"release-tooling"}),
     ("tests/test_customer.py", set(), {"backend"}),
@@ -85,6 +90,17 @@ def test_unknown_paths_do_not_silently_skip(repository):
     plan = planner.build_plan(base, head, root=root)
     assert not plan["readyForBuild"]
     assert plan["reviewRequired"][0]["path"] == "new-service/handler.go"
+
+
+def test_governed_bootstrap_runner_requires_separate_release(repository):
+    root, base = repository
+    head = commit(root, {"provisioning/bootstrap_runner/Dockerfile": "FROM scratch"})
+    plan = planner.build_plan(base, head, root=root)
+    assert plan["readyForBuild"]
+    assert plan["build"] == []
+    assert plan["validation"] == ["release-tooling"]
+    assert not plan["readyForDeployment"]
+    assert not plan["deploymentPerformed"]
 
 
 def test_docs_only_does_not_build_or_deploy(repository):

@@ -201,7 +201,6 @@ Resources:
   BootstrapPlanProject:
     Type: AWS::CodeBuild::Project
     Condition: GovernedBootstrapEnabled
-    DependsOn: BootstrapPlanLogs
     Properties:
       Name: !Sub 'navigan-${DeploymentEnvironment}-governed-bootstrap-plan'
       ServiceRole: !GetAtt BootstrapPlanRole.Arn
@@ -299,7 +298,6 @@ Resources:
   BootstrapApplyProject:
     Type: AWS::CodeBuild::Project
     Condition: GovernedBootstrapEnabled
-    DependsOn: BootstrapApplyLogs
     Properties:
       Name: !Sub 'navigan-${DeploymentEnvironment}-governed-bootstrap-apply'
       ServiceRole: !GetAtt BootstrapApplyRole.Arn
