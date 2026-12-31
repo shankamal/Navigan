@@ -299,9 +299,7 @@ describe("Existing environment explorer", () => {
   it("preserves lifecycle confirmation, expected version and idempotency on a new revision", async () => {
     mount();
     await screen.findByRole("heading", { name: "Network configuration" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create revision" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Create revision" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Confirm create new revision" }),
     );
