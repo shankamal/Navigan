@@ -8,6 +8,8 @@ import { ApiError } from "@/shared/api/client";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowRight,
+  Layers3,
   CheckCircle2,
   ChevronDown,
   CloudCog,
@@ -42,8 +44,10 @@ const readinessLabels = {
 export function AccountReadinessReport({
   report,
   selectedVpc,
+  guided = false,
 }: {
   report: OnboardingReadiness;
+  guided?: boolean;
   selectedVpc: string;
 }) {
   const checks = report.checks.filter(
@@ -84,7 +88,9 @@ export function AccountReadinessReport({
     >
       <div className="environment-section-heading">
         <div>
-          <h3 id="account-readiness-heading">Consolidated account readiness</h3>
+          <h3 id="account-readiness-heading">
+            {guided ? "AWS account checks" : "Consolidated account readiness"}
+          </h3>
           <p className="muted">
             {report.accountId} · {selectedVpc || "All candidate VPCs"} ·{" "}
             {formatDate(report.fetchedAt)}
@@ -113,7 +119,9 @@ export function AccountReadinessReport({
         </article>
       </div>
       <p className="muted">
-        Discovery is not setup approval or live bootstrap proof.
+        {guided
+          ? "Review open items with the cloud administrator before using this account."
+          : "Discovery is not setup approval or live bootstrap proof."}
       </p>
       <details className="onboarding-finding-group" open={blocked.length > 0}>
         <summary>
@@ -144,8 +152,9 @@ export function AccountReadinessReport({
           </details>
         </div>
         <p className="muted onboarding-finding">
-          Resolve missing prerequisites in Infrastructure below. Discovery does
-          not initiate changes.
+          {guided
+            ? "After any changes, check the AWS inventory again."
+            : "Resolve missing prerequisites in Infrastructure below. Discovery does not initiate changes."}
         </p>
       </details>
     </section>
@@ -1561,6 +1570,14 @@ export function AwsDiscoveryPanel({
         : "Supported Kubernetes versions and EKS discovery permissions";
     }),
   ];
+  const matchingResources =
+    guided && resourceStrategy === "DEDICATED"
+      ? managedResourceDefinitions.filter(
+          ({ type }) =>
+            namedResourceTypes.includes(type) &&
+            !outstandingNamedResourceTypes.includes(type),
+        )
+      : [];
   const requestedActions = missingResources.map(
     (resource) =>
       actionByResource[resource] ||
@@ -1662,6 +1679,8 @@ export function AwsDiscoveryPanel({
     guided &&
     !!trackedId &&
     (tracked?.status !== "COMPLETED" || requestQuery.isFetching);
+  const showChecklist =
+    guided && currentEvidence && gaps.length > 0 && !awaitingVerification;
   const remediationMutation = useMutation({
     mutationFn: (_scope: string) =>
       environments.requestBootstrapRemediation(
@@ -1944,20 +1963,31 @@ export function AwsDiscoveryPanel({
         actionTarget &&
         stage === 1 &&
         createPortal(
-          <Button
-            type="button"
-            disabled={
-              disabled ||
-              !currentEvidence ||
-              requiresSetup ||
-              !!inventoryIssues.length ||
-              awaitingVerification ||
-              remediationMutation.isPending
-            }
-            onClick={() => onStage?.(2)}
-          >
-            Configure resources
-          </Button>,
+          showChecklist ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canDiscover}
+              onClick={refreshDiscovery}
+            >
+              <RefreshCw size={16} aria-hidden="true" /> Check again
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={
+                disabled ||
+                !currentEvidence ||
+                requiresSetup ||
+                !!inventoryIssues.length ||
+                awaitingVerification ||
+                remediationMutation.isPending
+              }
+              onClick={() => onStage?.(2)}
+            >
+              Select resources <ArrowRight size={16} aria-hidden="true" />
+            </Button>
+          ),
           actionTarget,
         )}
       {!guided &&
@@ -2432,36 +2462,52 @@ export function AwsDiscoveryPanel({
         hidden={stage !== 1}
       >
         <div className="environment-section-heading">
-          <h2>{guided ? "Discovered resources" : "Account readiness"}</h2>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={!canDiscover}
-            onClick={refreshDiscovery}
-          >
-            <RefreshCw size={16} />{" "}
-            {mutation.isPending ? "Checking…" : "Refresh AWS inventory"}
-          </Button>
+          <h2 className={guided ? "env-v2-question" : undefined}>
+            {guided
+              ? "Which resources do you want to use?"
+              : "Account readiness"}
+          </h2>
+          {!showChecklist && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canDiscover}
+              onClick={refreshDiscovery}
+            >
+              <RefreshCw size={16} />{" "}
+              {mutation.isPending ? "Checking…" : "Refresh AWS inventory"}
+            </Button>
+          )}
         </div>
         {stage === 1 && mutation.error && (
           <ErrorNotice error={mutation.error} />
         )}
         {currentEvidence && result && region && selection ? (
           <>
-            <div className="notice notice-success discovery-success">
-              <CheckCircle2 size={22} />
-              <div>
-                <strong>
-                  AWS account {result.account.accountId} connected
-                </strong>
-                <p>
-                  {count} references discovered · {region.region}
-                </p>
+            {guided ? (
+              <div className="env-v2-account">
+                <CheckCircle2 size={17} aria-hidden="true" />
+                <strong>AWS account {result.account.accountId}</strong>
+                <span>
+                  · {region.region} · Checked {formatDate(result.fetchedAt)}
+                </span>
               </div>
-              <span className="metadata">
-                Fetched {formatDate(result.fetchedAt)}
-              </span>
-            </div>
+            ) : (
+              <div className="notice notice-success discovery-success">
+                <CheckCircle2 size={22} />
+                <div>
+                  <strong>
+                    AWS account {result.account.accountId} connected
+                  </strong>
+                  <p>
+                    {count} references discovered · {region.region}
+                  </p>
+                </div>
+                <span className="metadata">
+                  Fetched {formatDate(result.fetchedAt)}
+                </span>
+              </div>
+            )}
             {guided && (
               <section
                 className="env-v2-strategy"
@@ -2475,8 +2521,19 @@ export function AwsDiscoveryPanel({
                       checked={resourceStrategy === "EXISTING"}
                       disabled={remediationMutation.isPending || disabled}
                       onChange={() => chooseResourceStrategy("EXISTING")}
-                    />{" "}
-                    Use existing resources
+                      aria-labelledby="env-v2-existing"
+                      aria-describedby="env-v2-existing-help"
+                    />
+                    <span>
+                      <strong id="env-v2-existing">
+                        Use existing resources
+                      </strong>
+                      <span id="env-v2-existing-help">
+                        Choose a network, roles and an encryption key already in
+                        this account.
+                      </span>
+                    </span>
+                    <Layers3 size={22} aria-hidden="true" />
                   </label>
                   <label>
                     <input
@@ -2485,143 +2542,217 @@ export function AwsDiscoveryPanel({
                       checked={resourceStrategy === "DEDICATED"}
                       disabled={remediationMutation.isPending || disabled}
                       onChange={() => chooseResourceStrategy("DEDICATED")}
-                    />{" "}
-                    Request dedicated resources
+                      aria-labelledby="env-v2-dedicated"
+                      aria-describedby="env-v2-dedicated-help"
+                    />
+                    <span>
+                      <strong id="env-v2-dedicated">
+                        Use dedicated resources
+                      </strong>
+                      <span id="env-v2-dedicated-help">
+                        Use EKS roles and a key named for this environment. The
+                        network and provisioning access stay shared.
+                      </span>
+                    </span>
+                    <ShieldCheck size={22} aria-hidden="true" />
                   </label>
                 </div>
-                <dl className="env-v2-counts">
-                  {Object.entries({
-                    VPCs: region.vpcs.length,
-                    "Private subnets": region.subnets.filter(
-                      (item) =>
-                        item.type === "PRIVATE" &&
-                        !item.mapPublicIpOnLaunch &&
-                        item.availableIpAddressCount > 0,
-                    ).length,
-                    "Security groups": region.securityGroups.length,
-                    "Cluster roles": readyClusterRoles.length,
-                    "Node roles": readyNodeRoles.length,
-                    "KMS keys": readyKmsKeys.length,
-                    "Provisioning roles": provisioningRoles.length,
-                    "Secret references": secretReferences.length,
-                  }).map(([label, value]) => (
-                    <div key={label}>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
+                {awaitingVerification ? (
+                  <div
+                    className="env-v2-message env-v2-attention"
+                    role="status"
+                  >
+                    <AlertTriangle size={23} aria-hidden="true" />
+                    <div>
+                      <strong>Check your setup request below</strong>
+                      <p>
+                        Review its status before selecting resources. If the
+                        request has closed, you can clear it and check AWS
+                        again.
+                      </p>
                     </div>
-                  ))}
-                </dl>
-                {resourceStrategy === "DEDICATED" && (
-                  <div>
+                  </div>
+                ) : showChecklist ? (
+                  <div className="env-v2-message env-v2-attention">
+                    <AlertTriangle size={23} aria-hidden="true" />
+                    <div>
+                      <strong role="status">
+                        {gaps.length}{" "}
+                        {gaps.length === 1 ? "item needs" : "items need"}{" "}
+                        attention
+                      </strong>
+                      <p>
+                        Send the checklist to the customer’s cloud
+                        administrator. Once they confirm the setup, select{" "}
+                        <b>Check again</b>.
+                      </p>
+                      <ul>
+                        {gaps.map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                      {missingResources.includes("EXTERNAL_ID_SECRET") && (
+                        <p>
+                          Ask the Navigan team to register the provisioning
+                          secret. Never send credentials or External IDs.
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          const text = [
+                            "Environment · " + environmentName,
+                            "Customer · " + customerId,
+                            "Account · " + input.accountId,
+                            "Region · " + region.region,
+                            "Please verify existing resources and create only missing prerequisites under your change controls.",
+                            ...gaps.map((item) => "- " + item),
+                            ...(missingResources.includes("EXTERNAL_ID_SECRET")
+                              ? [
+                                  "The Navigan team handles provisioning secret registration.",
+                                ]
+                              : []),
+                            "Do not send credentials or External IDs. Confirm when the inventory can be refreshed.",
+                          ].join("\n");
+                          const url = URL.createObjectURL(
+                            new Blob([text], { type: "text/plain" }),
+                          );
+                          const link = document.createElement("a");
+                          link.href = url;
+                          link.download = "navigan-resource-request.txt";
+                          link.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                      >
+                        <Download size={16} aria-hidden="true" /> Download
+                        checklist
+                      </Button>
+                      {assisted && !trackedId && (
+                        <div className="env-v2-assist">
+                          <p>
+                            Navigan can also prepare a plan for the three
+                            standard roles and secret registration. This
+                            requires an approved KMS key and separate customer
+                            authorization.
+                          </p>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={automaticSetupConfirmed}
+                              disabled={
+                                disabled || remediationMutation.isPending
+                              }
+                              onChange={(event) =>
+                                setAutomaticSetupConfirmed(event.target.checked)
+                              }
+                            />{" "}
+                            Request a plan for independent review. This does not
+                            authorize execution.
+                          </label>
+                          <Button
+                            type="button"
+                            disabled={
+                              !automaticSetupConfirmed ||
+                              disabled ||
+                              remediationMutation.isPending
+                            }
+                            onClick={() =>
+                              remediationMutation.mutate(requestScope)
+                            }
+                          >
+                            Request setup approval
+                          </Button>
+                          {remediationMutation.error && (
+                            <ErrorNotice error={remediationMutation.error} />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="env-v2-message env-v2-next" role="status">
+                    <CheckCircle2 size={23} aria-hidden="true" />
+                    <div>
+                      <strong>
+                        Next, choose your network and security settings
+                      </strong>
+                      <p>
+                        {resourceStrategy === "DEDICATED" ? (
+                          "Confirm the matching names with your administrator first. Then select your network and security groups."
+                        ) : (
+                          <>
+                            Click <b>Select resources</b> to pick a VPC,
+                            subnets, security groups, IAM roles and an
+                            encryption key.
+                          </>
+                        )}{" "}
+                        This step makes no changes in AWS.
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {matchingResources.length > 0 && (
+                  <details className="env-v2-matches">
+                    <summary>
+                      Matching resource names ({matchingResources.length})
+                    </summary>
                     <p>
-                      Dedicated EKS roles and encryption use these names.
-                      Networking and account provisioning access are shared.
-                      Existing names require verification.
+                      Confirm with the administrator that these resources can be
+                      used for this environment.
                     </p>
                     <ul>
-                      {managedResourceDefinitions.map(({ type, label }) => (
+                      {matchingResources.map(({ type, label }) => (
                         <li key={type}>
-                          {label} · {desiredResources[type]} ·{" "}
-                          {desiredResourceReady(type)
-                            ? "Available"
-                            : "Required"}
+                          {label} · {desiredResources[type]}
                         </li>
                       ))}
                     </ul>
-                  </div>
+                  </details>
                 )}
-                {gaps.length > 0 ? (
-                  <div className="env-v2-gaps">
-                    <strong>Contact the customer cloud administrator</strong>
-                    <p>
-                      Ask them to create or verify the items below for{" "}
-                      {customerId}, account {input.accountId}, {region.region}.
-                      Refresh AWS inventory after the changes.
-                    </p>
-                    <ul>
-                      {gaps.map((item) => (
-                        <li key={item}>{item}</li>
+                {resourceStrategy === "EXISTING" && (
+                  <div>
+                    <h3>AWS inventory</h3>
+                    <dl className="env-v2-counts">
+                      {Object.entries({
+                        VPCs: region.vpcs.length,
+                        "Private subnets": region.subnets.filter(
+                          (item) =>
+                            item.type === "PRIVATE" &&
+                            !item.mapPublicIpOnLaunch &&
+                            item.availableIpAddressCount > 0,
+                        ).length,
+                        "Security groups": region.securityGroups.length,
+                        "Cluster roles": readyClusterRoles.length,
+                        "Node roles": readyNodeRoles.length,
+                        "KMS keys": readyKmsKeys.length,
+                        "Provisioning roles": provisioningRoles.length,
+                        "Secret references": secretReferences.length,
+                      }).map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
                       ))}
-                    </ul>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        const text = [
-                          "Environment · " + environmentName,
-                          "Customer · " + customerId,
-                          "Account · " + input.accountId,
-                          "Region · " + region.region,
-                          "Please verify existing resources and create only missing prerequisites under your change controls.",
-                          ...gaps.map((item) => "- " + item),
-                          "Do not send credentials or External IDs. Confirm when the inventory can be refreshed.",
-                        ].join("\n");
-                        const url = URL.createObjectURL(
-                          new Blob([text], { type: "text/plain" }),
-                        );
-                        const link = document.createElement("a");
-                        link.href = url;
-                        link.download = "navigan-resource-request.txt";
-                        link.click();
-                        URL.revokeObjectURL(url);
-                      }}
-                    >
-                      Download administrator checklist
-                    </Button>
-                    {assisted && !trackedId && (
-                      <div className="env-v2-assist">
-                        <p>
-                          Alternatively, request platform-assisted setup for the
-                          three standard roles and secret registration. An
-                          existing approved KMS key and separate customer
-                          authorization are required.
-                        </p>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={automaticSetupConfirmed}
-                            disabled={disabled || remediationMutation.isPending}
-                            onChange={(event) =>
-                              setAutomaticSetupConfirmed(event.target.checked)
-                            }
-                          />{" "}
-                          Request a plan for independent review. This does not
-                          authorize execution.
-                        </label>
-                        <Button
-                          type="button"
-                          disabled={
-                            !automaticSetupConfirmed ||
-                            disabled ||
-                            remediationMutation.isPending
-                          }
-                          onClick={() =>
-                            remediationMutation.mutate(requestScope)
-                          }
-                        >
-                          Request bootstrap approval
-                        </Button>
-                        {remediationMutation.error && (
-                          <ErrorNotice error={remediationMutation.error} />
-                        )}
-                      </div>
-                    )}
+                    </dl>
                   </div>
-                ) : (
-                  <p role="status">
-                    Resource options are available. Confirm the exact network,
-                    roles and encryption key in the next step.
-                  </p>
                 )}
               </section>
             )}
             <section
-              className="discovery-selection wizard-bootstrap-status"
-              aria-label="Bootstrap request status"
+              className={
+                guided && !trackedId
+                  ? "env-v2-resume"
+                  : "discovery-selection wizard-bootstrap-status"
+              }
+              aria-label={
+                guided ? "Setup request status" : "Bootstrap request status"
+              }
             >
               {trackedId ? (
                 <>
-                  <h3>Bootstrap request</h3>
+                  <h3>
+                    {guided ? "Setup request status" : "Bootstrap request"}
+                  </h3>
                   <details>
                     <summary>Request reference</summary>
                     <p className="metadata">{trackedId}</p>
@@ -2755,9 +2886,20 @@ export function AwsDiscoveryPanel({
                 </>
               ) : (
                 <details>
-                  <summary>Resume an existing bootstrap request</summary>
+                  <summary>
+                    {guided
+                      ? "Already have a setup request ID?"
+                      : "Resume an existing bootstrap request"}
+                  </summary>
+                  {guided && (
+                    <p>
+                      Only use this if you previously asked Navigan to set up
+                      AWS resources. Enter your BRQ ID to check progress or
+                      continue that request.
+                    </p>
+                  )}
                   <label className="field">
-                    Request ID
+                    {guided ? "Setup request ID" : "Request ID"}
                     <input
                       value={resumeId}
                       onChange={(event) => setResumeId(event.target.value)}
@@ -2772,17 +2914,11 @@ export function AwsDiscoveryPanel({
                       rememberRequest(requestScope, resumeId.trim())
                     }
                   >
-                    Check request
+                    {guided ? "Check status" : "Check request"}
                   </Button>
                 </details>
               )}
             </section>
-            {awaitingVerification && (
-              <p role="status">
-                Verify the tracked request before continuing. Clear a closed
-                request to continue with independently verified resources.
-              </p>
-            )}
             {result.onboardingReadiness &&
             result.onboardingReadiness.customerId === customerId &&
             result.onboardingReadiness.accountId === input.accountId &&
@@ -2791,11 +2927,13 @@ export function AwsDiscoveryPanel({
               <AccountReadinessReport
                 report={result.onboardingReadiness}
                 selectedVpc={selection.vpcId}
+                guided={guided}
               />
             ) : (
               <p className="notice">
-                Consolidated readiness evidence is unavailable. Review current
-                dependencies with the account administrator.
+                {guided
+                  ? "Account checks are unavailable. Ask the cloud administrator to verify access."
+                  : "Consolidated readiness evidence is unavailable. Review current dependencies with the account administrator."}
               </p>
             )}
             {!guided && missingResources.length > 0 && (
@@ -3074,7 +3212,7 @@ export function AwsDiscoveryPanel({
         hidden={stage !== 2}
       >
         <div className="environment-section-heading">
-          <h2>{guided ? "Configure resources" : "Select infrastructure"}</h2>
+          <h2>{guided ? "Select resources" : "Select infrastructure"}</h2>
         </div>
         {invalidSelections.length > 0 && (
           <div className="notice notice-error" role="alert">

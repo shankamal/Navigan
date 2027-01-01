@@ -1,5 +1,19 @@
 # Navigan active task
 
+## 1 January 2027 — Review the two revised resource choices
+
+The user requested clear, prominent next actions for both Environment-2.0 discovery choices. Review screens 2 and 3 in the [local guidance revision](ENVIRONMENT_V2_CREATION.md#resource-guidance-after-pr128). The existing PR128 PROD preparation package contains the earlier wording. To include these changes in a single rollout, obtain publication approval, verify the new PR and CI, then obtain merge approval and prepare one updated release from the reviewed merge. Deployment requires separate approval.
+
+## 1 January 2027 — Prepare PROD from the verified PR128 merge
+
+Run the [consolidated Environment-2.0 preview](ENVIRONMENT_V2_CREATION.md#pr128-merge-and-prod-preparation) in the regular WSL account with Docker Desktop and the PR126/127 receipts. Verify the archive checksum. Return the preview SHA-256 and success marker or the STOP line. No further publication or merge is needed. Deployment requires a separate approval covering the verified preview. Keep the prior wizard and all customer data intact.
+
+## 1 January 2027 — PR128 CI passed, awaiting merge approval
+
+The user approved one consolidated PR and CI validation. [PR #128](https://github.com/shankamal/Navigan/pull/128) is open and mergeable with seven successful workflow runs. Its description contains the [validation evidence](ENVIRONMENT_V2_CREATION.md#pr128-publication-and-ci). The reviewed branch on GitHub is `feat/environment-v2-details` at `8c6b59a6`. The local branch `local/pr128-ci-checkpoint` carries only this follow-up record on top of that commit.
+
+Next obtain explicit merge approval. Recheck the live PR head, main, diff, reviews and check conclusions before merging. Verify the actual main revision afterward. Production deployment and any customer actions remain separate approval gates. Carry this record into the next continuity update. Preserve all existing environments.
+
 ## 1 January 2027 — Environment-2.0 ready for one consolidated PR
 
 The user authorized the full creation workflow locally. [Review the consolidated candidate](ENVIRONMENT_V2_CREATION.md) on `feat/environment-v2-details` through implementation `54675c1b`. This supersedes the separate Phase 1 release plan. Next obtain approval to publish one PR, verify main and run CI. Merge and production deployment require separate approvals. Preserve the original environment workflow and records.

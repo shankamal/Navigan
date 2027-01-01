@@ -39,7 +39,7 @@ import {
 const steps = [
   "Environment details",
   "Discover resources",
-  "Configure resources",
+  "Select resources",
   "Review and submit",
 ];
 
