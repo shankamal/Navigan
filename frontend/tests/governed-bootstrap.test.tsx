@@ -457,3 +457,104 @@ it("rejects a mismatched execution phase for a dedicated request", async () => {
     screen.queryByRole("button", { name: "Execute approved plan" }),
   ).toBeNull();
 });
+
+const expiredShared = {
+  enabled: true,
+  status: "AWAITING_APPLY_AUTHORIZATION",
+  version: 10,
+  planGeneration: 2,
+  certificate: { ...cert, expiresAt: "2025-01-01T00:00:00Z", resourceCount: 8 },
+};
+const pending = {
+  ...expiredShared,
+  freshPlanReview: {
+    status: "FRESH_PLAN_REQUESTED",
+    reviewId: "43",
+    canRequest: false,
+  },
+};
+
+it("checks AWS for an expired shared plan only on explicit request", async () => {
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({
+      data: {
+        ...expiredShared,
+        freshPlanReview: {
+          status: "AVAILABLE",
+          reviewId: "0",
+          canRequest: true,
+        },
+      },
+    })
+    .mockResolvedValue({ data: pending });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data: pending });
+  mount();
+  const request = await screen.findByRole("button", {
+    name: "Request fresh plan",
+  });
+  expect(post).not.toHaveBeenCalled();
+  expect(
+    screen.queryByText("Open customer authorization"),
+  ).not.toBeInTheDocument();
+  fireEvent.click(request);
+  expect(
+    await screen.findByText(/waiting for an independent platform architect/i),
+  ).toBeVisible();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith(expect.stringContaining(requestId), {
+    action: "requestFreshPlan",
+    version: 10,
+    certificateSha256: cert.sha256,
+    reviewId: "0",
+  });
+  expect(screen.queryByText("Request fresh plan")).not.toBeInTheDocument();
+});
+
+it("binds independent approval to the expired certificate and review, with no dispatch", async () => {
+  const renewed = {
+    enabled: true,
+    status: "AWAITING_PLAN_AUTHORIZATION",
+    version: 11,
+    planGeneration: 3,
+  };
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({ data: pending })
+    .mockResolvedValue({ data: renewed });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({ data: renewed });
+  mount("architect");
+  const approve = await screen.findByRole("button", {
+    name: "Approve planning only",
+  });
+  expect(approve).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Review reason"), {
+    target: { value: "Checked scope" },
+  });
+  fireEvent.click(approve);
+  await screen.findByText(/Waiting for customer administrator/);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith(expect.stringContaining(requestId), {
+    action: "reviewFreshPlan",
+    version: 10,
+    certificateSha256: cert.sha256,
+    reviewId: "43",
+    reason: "Checked scope",
+    approved: true,
+  });
+});
+
+it("keeps the recovery action hidden for self-review and ineligible expired requests", async () => {
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({ data: pending })
+    .mockResolvedValue({ data: expiredShared });
+  const post = vi.spyOn(apiClient, "post");
+  mount("architect", "ce");
+  await screen.findByText(/waiting for an independent platform architect/i);
+  expect(screen.queryByText("Approve planning only")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh plan status" }));
+  await screen.findByText(/earlier execution/);
+  expect(screen.queryByText("Request fresh plan")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("Open customer authorization"),
+  ).not.toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+});

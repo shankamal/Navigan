@@ -5,7 +5,7 @@ configuration, immutable provider evidence and server-created grants, never
 browser-provided Terraform plans, determine execution. All intent transitions
 are committed before external execution starts.
 """
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -139,6 +139,10 @@ def record(db, table, request_id, **where):
         require(field == "attempt_id", "INVALID_BOOTSTRAP_RECORD")
     conditions = [field + "=%s"]
     values = [value]
+    if table in {"bootstrap_execution_certificates", "bootstrap_execution_approvals"}:
+        conditions.append("approval_cycle=(SELECT approval_cycle FROM " + SCHEMA +
+                          "bootstrap_execution_runs WHERE request_id=%s)")
+        values.append(request_id)
     if "phase" in where:
         conditions.append("phase=%s")
         values.append(where["phase"])
@@ -148,6 +152,65 @@ def record(db, table, request_id, **where):
                           "bootstrap_execution_runs WHERE request_id=%s)")
         values.append(request_id)
     return db.execute("SELECT * FROM " + SCHEMA + table + " WHERE " + " AND ".join(conditions), values).fetchone()
+
+
+def renewal_review(db, row):
+    return db.execute(
+        "SELECT history_id,status,details FROM " + SCHEMA + "bootstrap_remediation_history "
+        "WHERE request_id=%s AND details->>'runVersion'=%s AND status IN "
+        "('FRESH_PLAN_REQUESTED','FRESH_PLAN_DECLINED') ORDER BY history_id DESC LIMIT 1",
+        [row["request_id"], str(row["version"])],
+    ).fetchone()
+
+
+def renewable(db, row, cert, now):
+    if not (row["status"] == "AWAITING_APPLY_AUTHORIZATION" and cert and cert["expires_at"] <= now
+            and cert["resource_count"] == 8):
+        return False
+    return bool(db.execute(
+        "SELECT 1 FROM environment_management.bootstrap_execution_approvals p "
+        "JOIN environment_management.bootstrap_execution_grants g USING(request_id,approval_cycle) "
+        "JOIN environment_management.bootstrap_execution_authorizations a USING(request_id,phase) "
+        "JOIN environment_management.bootstrap_execution_attempts t USING(request_id,phase,plan_generation) "
+        "JOIN environment_management.bootstrap_execution_results b USING(attempt_id) "
+        "WHERE p.request_id=%s AND p.approval_cycle=%s AND p.certificate_sha256=%s AND g.phase='PLAN' "
+        "AND a.plan_generation=%s AND g.expires_at<=%s AND a.expires_at<=%s "
+        "AND g.role_arn=%s AND t.initiated_by=%s AND p.approved_by<>t.initiated_by "
+        "AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_authorizations "
+        "WHERE request_id=p.request_id AND phase='APPLY') "
+        "AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_grants "
+        "WHERE request_id=p.request_id AND phase='APPLY') "
+        "AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_attempts "
+        "WHERE request_id=p.request_id AND phase='APPLY')",
+        [row["request_id"], row["approval_cycle"], cert["certificate_sha256"], row["plan_generation"],
+         now, now, binding_from(row).role_arn("PLAN"), cert["plan_actor"]],
+    ).fetchone())
+
+
+def renewal_binding(binding, previous, current):
+    # Only the worker module and image digest may advance. Keep repository,
+    # roles, projects, account, bucket, state, KMS, toolchain and spec pinned.
+    require(previous.get("moduleSha256") == binding.module_sha256
+            and binding.terraform_version == TERRAFORM_VERSION, "BOOTSTRAP_RELEASE_CHANGED")
+    candidate = replace(binding, module_sha256=current["moduleSha256"],
+                        image_sha256=current["PLAN"]["imageUri"].split("@sha256:")[-1])
+    expected = {**previous, "moduleSha256": candidate.module_sha256}
+    for phase in ("PLAN", "APPLY"):
+        repo, _, old = previous[phase]["imageUri"].partition("@sha256:")
+        require(old == binding.image_sha256, "BOOTSTRAP_RELEASE_CHANGED")
+        expected[phase] = {**previous[phase], "imageUri": repo + "@sha256:" + candidate.image_sha256}
+    require(expected == current, "BOOTSTRAP_RELEASE_CHANGED")
+    return candidate
+
+
+def require_absent_roles(iam, names):
+    # Inventory filters out unrelated trust policies. Check exact names too.
+    for name in names:
+        try:
+            iam.get_role(RoleName=name)
+        except iam.exceptions.NoSuchEntityException:
+            continue
+        raise BootstrapContractError("SHARED_INVENTORY_CHANGED")
 
 
 def frozen_release():
@@ -357,6 +420,13 @@ class GovernedBootstrap:
             result["certificate"] = {"sha256": cert["certificate_sha256"], "planSha256": cert["plan_sha256"],
                                      "resourceCount": cert["resource_count"], "expiresAt": cert["expires_at"],
                                      "planActor": cert["plan_actor"]}
+            if not request.get("dedicatedEnvironment") and renewable(db, row, cert, self.clock()):
+                review = renewal_review(db, row)
+                result["freshPlanReview"] = {
+                    "status": review["status"] if review else "AVAILABLE",
+                    "reviewId": str(review["history_id"]) if review else "0",
+                    "canRequest": self.principal.user_id == request["requestedBy"],
+                }
             if row["status"] == "PLAN_READY" and cert["expires_at"] > self.clock():
                 _, certificate, _, evidence = self.certified(db, binding)
                 facts = evidence["resources"]
@@ -461,12 +531,22 @@ class GovernedBootstrap:
                    "(request_id,kms_key_arn,provisioning_secret,release,ownership_proof) VALUES (%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)",
                    [binding.request_id, kms, json.dumps(ref), json.dumps(self.release), json.dumps(proof) if proof else None])
 
-    def context(self, db, request, conn, row):
+    def context(self, db, request, conn, row, *, renewing=False):
         b = binding_from(row)
         require(b.request_version == request["version"] and b.connection_id == conn["connection_id"]
                 and request["status"] == "APPROVED", "BOOTSTRAP_CONTEXT_CHANGED")
         inputs = record(db, "bootstrap_execution_inputs", b.request_id)
-        require(inputs is not None and inputs["release"] == self.release, "BOOTSTRAP_RELEASE_CHANGED")
+        require(inputs is not None, "BOOTSTRAP_RELEASE_CHANGED")
+        if row.get("approval_cycle"):
+            cycle = db.execute("SELECT release FROM " + SCHEMA + "bootstrap_plan_renewals "
+                               "WHERE request_id=%s AND plan_generation=%s AND binding_sha256=%s",
+                               [b.request_id, row["approval_cycle"] - 1, b.identity]).fetchone()
+            require(cycle, "BOOTSTRAP_RELEASE_CHANGED")
+            inputs = {**inputs, "release": cycle["release"]}
+        if renewing:
+            b = renewal_binding(b, inputs["release"], self.release)
+        else:
+            require(inputs["release"] == self.release, "BOOTSTRAP_RELEASE_CHANGED")
         if request.get("dedicatedEnvironment"):
             document = self.dedicated_document(db, request, conn)
             require(digest(document) == b.expected_spec_sha256 and not inputs["kms_key_arn"]
@@ -487,6 +567,70 @@ class GovernedBootstrap:
         document = spec(request, self.release["principals"], external, inputs["kms_key_arn"], PROVIDER_VERSION)
         require(digest(document) == b.expected_spec_sha256, "BOOTSTRAP_SPEC_CHANGED")
         return b, inputs, document
+
+    def renewal_checks(self, repo, request, conn, binding, inputs):
+        names = request["desiredResources"]
+        roles = [names[k] for k in ("EKS_CLUSTER_ROLE", "EKS_NODE_ROLE", "PROVISIONING_ROLE")]
+        roles.append(binding.role_arn("APPLY").split("/")[-1])
+        inv = self.inventory(repo, conn, request, role_verifier=lambda iam: require_absent_roles(iam, roles))
+        regions = inv["regions"]
+        require(inv["account"]["accountId"] == binding.account_id and inv["roleArn"] == request["discoveryRoleArn"]
+                and len(regions) == 1 and regions[0]["region"] == binding.region, "DISCOVERY_SCOPE_MISMATCH")
+        require(not any(c.get("code") == "ACCOUNT_PLAN" and c.get("status") == "BLOCKED"
+                        for c in inv["onboardingReadiness"]["checks"]), "ACCOUNT_PLAN_BLOCKED")
+        keys = [k for k in regions[0]["kmsKeys"] if k["keyArn"] == inputs["kms_key_arn"]]
+        require(keys and all(k["eligibility"] == "READY" for k in keys), "KMS_OWNERSHIP_REQUIRED")
+        existing = {r["roleName"].lower() for r in inv["iamRoles"] + inv["provisioningRoles"]}
+        require(not existing.intersection(name.lower() for name in roles)
+                and len(inv["provisioningSecrets"]) < 100
+                and all(s["name"] != names["EXTERNAL_ID_SECRET"] for s in inv["provisioningSecrets"]),
+                "SHARED_INVENTORY_CHANGED")
+        return {"bindingSha256": binding.identity, "stateSha256": self.artifacts.verify_empty_state_for_recovery(binding),
+                "inventorySha256": digest({"binding": binding.identity, "checked": inv["fetchedAt"],
+                                           "absent": names, "kms": inputs["kms_key_arn"]})}
+
+    def renew(self, db, repo, service, request, conn, row, body):
+        actor = self.principal.user_id
+        old = binding_from(row)
+        cert = record(db, "bootstrap_execution_certificates", old.request_id)
+        require(not request.get("dedicatedEnvironment") and row["binding_sha256"] == old.identity
+                and renewable(db, row, cert, self.clock())
+                and certificate_from(cert, old).identity == cert["certificate_sha256"] == body["certificateSha256"],
+                "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+        review = renewal_review(db, row)
+        pending = review and review["status"] == "FRESH_PLAN_REQUESTED"
+        require(body["reviewId"] == (str(review["history_id"]) if review else "0"), "CONCURRENT_UPDATE")
+        details = {"runVersion": row["version"], "certificateSha256": cert["certificate_sha256"]}
+        if body["action"] == "requestFreshPlan":
+            require(actor == request["requestedBy"] and not pending, "BOOTSTRAP_REQUESTER_REQUIRED")
+        else:
+            require(pending and actor not in {request["requestedBy"], row["initiated_by"], cert["plan_actor"]},
+                    "INDEPENDENT_REVIEW_REQUIRED")
+            reason = body["reason"]
+            require(type(body["approved"]) is bool and isinstance(reason, str) and 0 < len(reason.strip()) <= 2000,
+                    "DECISION_REASON_REQUIRED")
+            if not body["approved"]:
+                service._history(old.request_id, "FRESH_PLAN_DECLINED",
+                                 {**details, "reviewId": body["reviewId"], "reason": reason})
+                return
+        candidate, inputs, _ = self.context(db, request, conn, row, renewing=True)
+        attempt = record(db, "bootstrap_execution_attempts", old.request_id, phase="PLAN")
+        prior = dispatch_from(old, attempt)
+        require(inputs["release"]["PLAN"] == {
+            "projectArn": prior.project_arn, "workerRoleArn": prior.worker_role_arn,
+            "imageUri": prior.image_uri, "buildspecSha256": prior.buildspec_sha256,
+        }, "BOOTSTRAP_DISPATCH_CHANGED")
+        details.update(self.renewal_checks(repo, request, conn, candidate, inputs))
+        if body["action"] == "requestFreshPlan":
+            service._history(old.request_id, "FRESH_PLAN_REQUESTED", details)
+            return
+        # The second discovery has a new timestamp. Both must independently
+        # match the full original scope and the identical empty state proof.
+        require(all(details[key] == review["details"][key] for key in details if key != "inventorySha256"),
+                "BOOTSTRAP_CONTEXT_CHANGED")
+        BootstrapLedger(db, old, actor).renew_shared_plan(row["version"], review["history_id"], details,
+                                                        self.release, reason)
+        service._history(old.request_id, "FRESH_PLAN_APPROVED", {**details, "reviewId": body["reviewId"]})
 
     def certified(self, db, binding):
         cert = record(db, "bootstrap_execution_certificates", binding.request_id)
@@ -530,7 +674,8 @@ class GovernedBootstrap:
             require(expires > self.clock() + timedelta(minutes=10), "BOOTSTRAP_CERTIFICATE_EXPIRED")
             if phase == "PLAN" and row["plan_generation"] > 1:
                 previous = db.execute("SELECT a.* FROM " + SCHEMA + "bootstrap_execution_authorizations a "
-                    "JOIN " + SCHEMA + "bootstrap_expired_plan_recoveries r "
+                    "JOIN (SELECT request_id,plan_generation FROM " + SCHEMA + "bootstrap_expired_plan_recoveries "
+                    "UNION ALL SELECT request_id,plan_generation FROM " + SCHEMA + "bootstrap_plan_renewals) r "
                     "ON r.request_id=a.request_id AND r.plan_generation=a.plan_generation "
                     "WHERE a.request_id=%s AND a.phase='PLAN' AND a.plan_generation=%s",
                     [b.request_id, row["plan_generation"] - 1]).fetchone()
@@ -654,7 +799,8 @@ class GovernedBootstrap:
                     and not record(db, "bootstrap_execution_certificates", b.request_id)
                     and not record(db, "bootstrap_execution_approvals", b.request_id)
                     and not db.execute("SELECT 1 FROM " + SCHEMA +
-                    "bootstrap_execution_grants WHERE request_id=%s", [b.request_id]).fetchone()
+                    "bootstrap_execution_grants WHERE request_id=%s AND approval_cycle=%s",
+                    [b.request_id, row.get("approval_cycle", 0)]).fetchone()
                     and not record(db, "bootstrap_execution_authorizations", b.request_id, phase="APPLY")
                     and not record(db, "bootstrap_execution_results", b.request_id, attempt_id=d.attempt_id),
                     "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
@@ -715,12 +861,15 @@ class GovernedBootstrap:
                   "confirm": {"version", "templateSha256", "confirmed"}, "start": {"version"},
                   "refresh": {"version"}, "decide": {"version", "approved", "certificateSha256", "reason"},
                   "verify": {"version"},
+                  "requestFreshPlan": {"version", "certificateSha256", "reviewId"},
+                  "reviewFreshPlan": {"version", "certificateSha256", "reviewId", "approved", "reason"},
                   "requestOwnershipReview": {"version", "evidenceReference"},
                   "recordOwnershipReview": {"version", "reviewId", "outcome"},
                   "confirmOwnershipRetirement": {"version", "reviewId", "evidenceSha256"}}
         require(isinstance(action, str) and action in fields and set(body) == fields[action] | {"action"}
                 and type(body["version"]) is int and body["version"] > 0, "INVALID_BOOTSTRAP_ACTION")
-        self.principal.require("PLATFORM_ARCHITECT" if action in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement"} else "CLOUD_ENGINEER")
+        architect = action in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement", "reviewFreshPlan"}
+        self.principal.require("PLATFORM_ARCHITECT" if architect else "CLOUD_ENGINEER")
         require(self.release is not None, "BOOTSTRAP_EXECUTOR_UNAVAILABLE")
         pending = None
         with self.tx() as db:
@@ -729,7 +878,7 @@ class GovernedBootstrap:
             if dedicated:
                 require(action in {"initializeDedicated", "authorization", "confirm", "start", "refresh"},
                         "DEDICATED_PLAN_ONLY")
-            if action not in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement"}:
+            if not architect:
                 require(request["requestedBy"] == self.principal.user_id or self.principal.platform_scope,
                         "BOOTSTRAP_REQUESTER_REQUIRED")
             if action in {"requestOwnershipReview", "recordOwnershipReview", "confirmOwnershipRetirement"}:
@@ -740,7 +889,14 @@ class GovernedBootstrap:
             else:
                 row = run_row(db, request)
                 require(row and row["version"] == body["version"], "CONCURRENT_UPDATE")
+                if action in {"requestFreshPlan", "reviewFreshPlan"}:
+                    self.renew(db, repo, service, request, conn, row, body)
+                    return self.view(db, request, conn)
                 b, inputs, document = self.context(db, request, conn, row)
+                if row.get("approval_cycle") and action in {"authorization", "start"} and row["status"] in {
+                    "AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN"
+                }:
+                    self.renewal_checks(repo, request, conn, b, inputs)
                 ledger = BootstrapLedger(db, b, self.principal.user_id)
                 if action == "authorization":
                     return self.authorize(db, request, conn, row, b, inputs, document)

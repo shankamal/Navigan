@@ -6360,6 +6360,70 @@
             "additionalProperties": false,
             "required": [
               "action",
+              "version",
+              "certificateSha256",
+              "reviewId"
+            ],
+            "properties": {
+              "action": {
+                "const": "requestFreshPlan"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "certificateSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "reviewId": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "version",
+              "certificateSha256",
+              "reviewId",
+              "approved",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "const": "reviewFreshPlan"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "certificateSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "reviewId": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              "approved": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
               "version"
             ],
             "properties": {
@@ -6705,6 +6769,30 @@
           "requestVersion": {
             "type": "integer",
             "minimum": 1
+          },
+          "freshPlanReview": {
+            "type": "object",
+            "required": [
+              "status",
+              "reviewId",
+              "canRequest"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "AVAILABLE",
+                  "FRESH_PLAN_REQUESTED",
+                  "FRESH_PLAN_DECLINED"
+                ]
+              },
+              "reviewId": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              "canRequest": {
+                "type": "boolean"
+              }
+            }
           },
           "planGeneration": {
             "type": "integer",

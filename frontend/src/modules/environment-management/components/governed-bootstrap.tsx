@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { apiClient, parseResponse } from "@/shared/api/client";
 import { Button, ErrorNotice } from "@/shared/components/ui";
@@ -15,6 +15,17 @@ const executionSchema = z.object({
   requestVersion: z.number().int().optional(),
   planGeneration: z.number().int().positive().optional(),
   blocker: z.string().nullable().optional(),
+  freshPlanReview: z
+    .object({
+      status: z.enum([
+        "AVAILABLE",
+        "FRESH_PLAN_REQUESTED",
+        "FRESH_PLAN_DECLINED",
+      ]),
+      reviewId: z.string().regex(/^\d+$/),
+      canRequest: z.boolean(),
+    })
+    .optional(),
   ownership: z
     .object({
       previousOwnership: z.boolean(),
@@ -91,6 +102,7 @@ export function GovernedBootstrap({
   onVerified?: () => void;
 }) {
   const base = `/environments/bootstrap-remediations/${requestId}/execution`;
+  const cache = useQueryClient();
   const query = useQuery({
     queryKey: ["governed-bootstrap", requestId],
     queryFn: async () =>
@@ -112,7 +124,7 @@ export function GovernedBootstrap({
         ? parseResponse(authorizationSchema, raw)
         : parseResponse(executionSchema, raw);
     },
-    onSuccess: (result) => {
+    onSuccess: (result, action) => {
       if ("template" in result) {
         if (
           result.accountId !== accountId ||
@@ -124,6 +136,12 @@ export function GovernedBootstrap({
         setConfirmed(false);
       } else {
         setAuthorization(undefined);
+        if (action.action === "reviewFreshPlan") {
+          setReason("");
+          void cache.invalidateQueries({
+            queryKey: ["bootstrap-remediations"],
+          });
+        }
         setConfirmed(false);
         void query.refetch();
         if (result.status === "COMPLETED") onVerified?.();
@@ -206,6 +224,7 @@ export function GovernedBootstrap({
     launch &&
     !authorization?.stackUpdateRequired &&
     new URL(launch).hostname === `${region}.console.aws.amazon.com`;
+  const renewal = state.freshPlanReview;
   const independent = reviewer !== requester && reviewer !== cert?.planActor;
   return (
     <section
@@ -441,6 +460,103 @@ export function GovernedBootstrap({
             authorization and prepare the plan.
           </p>
         )
+      ) : !dedicatedEnvironment &&
+        state.status === "AWAITING_APPLY_AUTHORIZATION" &&
+        cert &&
+        (expired || renewal) ? (
+        <div className="notice" role="status">
+          <div>
+            <strong>This shared plan has expired</strong>
+            <p>
+              The previous plan can no longer run. Its approval stays in the
+              request history.
+            </p>
+            {!renewal ? (
+              <p>
+                Refresh the status. If renewal is unavailable, ask a Platform
+                Architect to check for active access or an earlier execution.
+              </p>
+            ) : renewal.status === "FRESH_PLAN_REQUESTED" ? (
+              mode === "architect" && independent ? (
+                <>
+                  <p>
+                    Review a new plan request for AWS account {accountId} in{" "}
+                    {region}. Approval allows planning only. The customer must
+                    authorize access again.
+                  </p>
+                  <label className="field">
+                    <span>Review reason</span>
+                    <textarea
+                      maxLength={2000}
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                    />
+                  </label>
+                  <div className="form-actions">
+                    {[false, true].map((approved) => (
+                      <Button
+                        key={String(approved)}
+                        type="button"
+                        variant={approved ? "primary" : "danger"}
+                        disabled={busy || !reason.trim()}
+                        onClick={() =>
+                          run("reviewFreshPlan", {
+                            reviewId: renewal.reviewId,
+                            certificateSha256: cert.sha256,
+                            approved,
+                            reason: reason.trim(),
+                          })
+                        }
+                      >
+                        {approved ? "Approve planning only" : "Decline request"}
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p>
+                  Waiting for an independent Platform Architect to review the
+                  new planning request.
+                </p>
+              )
+            ) : mode === "engineer" && renewal.canRequest ? (
+              <>
+                {renewal.status === "FRESH_PLAN_DECLINED" && (
+                  <p>
+                    The request was declined. Check with your Platform Architect
+                    before trying again.
+                  </p>
+                )}
+                <p>
+                  Navigan will check AWS again and send a planning request for
+                  review. No resources will change.
+                </p>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    run("requestFreshPlan", {
+                      reviewId: renewal.reviewId,
+                      certificateSha256: cert.sha256,
+                    })
+                  }
+                >
+                  Request fresh plan
+                </Button>
+              </>
+            ) : (
+              <p>The original Cloud Engineer can request a fresh plan.</p>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => query.refetch()}
+            >
+              Refresh plan status
+            </Button>
+          </div>
+        </div>
       ) : [
           "AWAITING_PLAN_AUTHORIZATION",
           "AWAITING_APPLY_AUTHORIZATION",

@@ -353,7 +353,12 @@ paths["/api/v1/environments/bootstrap-remediations"] = {"post": {
            for code in ["400", "401", "403", "404", "409", "413", "500", "503"]},
     },
 }}
+renewal_fields = {"certificateSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                  "reviewId": {"type": "string", "pattern": "^[0-9]+$"}}
 execution_actions = {
+    "requestFreshPlan": renewal_fields,
+    "reviewFreshPlan": {**renewal_fields, "approved": {"type": "boolean"},
+                        "reason": {"type": "string", "minLength": 1, "maxLength": 2000}},
     "initializeDedicated": {},
     "initialize": {"kmsKeyArn": {"type": "string"}},
     "authorization": {},
@@ -407,6 +412,9 @@ components["GovernedBootstrapExecution"] = {
         "version": {"type": "integer", "minimum": 1},
         "dedicatedEnvironment": {"type": "string"},
         "requestVersion": {"type": "integer", "minimum": 1},
+        "freshPlanReview": {"type": "object", "required": ["status", "reviewId", "canRequest"],
+            "properties": {"status": {"enum": ["AVAILABLE", "FRESH_PLAN_REQUESTED", "FRESH_PLAN_DECLINED"]},
+                           "reviewId": {"type": "string", "pattern": "^[0-9]+$"}, "canRequest": {"type": "boolean"}}},
         "planGeneration": {"type": "integer", "minimum": 1},
         "blocker": {"type": ["string", "null"]},
         "ownership": {"$ref": "#/components/schemas/GovernedBootstrapOwnership"},

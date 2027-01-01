@@ -149,7 +149,8 @@ class BootstrapRemediationService:
                 # Both independent planning requests and certified execution
                 # decisions belong in the architect's existing work queue.
                 conditions.append("(r.status=%s OR (g.status='PLAN_READY' AND r.dedicated_environment IS NULL) "
-                                  "OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED'))")
+                                  "OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED') "
+                                  "OR (g.status='AWAITING_APPLY_AUTHORIZATION' AND f.status='FRESH_PLAN_REQUESTED'))")
             else:
                 conditions.append("r.status=%s")
             params.append(query["status"])
@@ -172,13 +173,18 @@ class BootstrapRemediationService:
                "AND c2.customer_id=r.customer_id AND c2.status='VERIFIED' "
                "WHERE h.request_id=r.request_id AND h.status IN ('OWNERSHIP_REVIEW_REQUESTED','OWNERSHIP_REVIEW_RECORDED') "
                "AND h.details->>'requestVersion'=r.version::text AND h.details->>'connectionId'=c2.connection_id "
-               "ORDER BY h.history_id DESC LIMIT 1) o ON TRUE " if ledger else "")
+               "ORDER BY h.history_id DESC LIMIT 1) o ON TRUE "
+               "LEFT JOIN LATERAL (SELECT h.status FROM environment_management.bootstrap_remediation_history h "
+               "WHERE h.request_id=r.request_id AND h.details->>'runVersion'=g.version::text "
+               "AND h.status IN ('FRESH_PLAN_REQUESTED','FRESH_PLAN_DECLINED') "
+               "ORDER BY h.history_id DESC LIMIT 1) f ON TRUE " if ledger else "")
             + "WHERE " + " AND ".join(conditions)
         )
         count = self.db.execute("SELECT count(*) AS n" + base, params).fetchone()["n"]
         rows = self.db.execute(
             "SELECT r.*,c.name AS customer_name"
-            + (",CASE WHEN g.status IS NOT NULL THEN g.status WHEN o.status='OWNERSHIP_REVIEW_REQUESTED' THEN 'OWNERSHIP_REVIEW_PENDING' END AS execution_status" if ledger else "")
+            + (",CASE WHEN g.status='AWAITING_APPLY_AUTHORIZATION' AND f.status='FRESH_PLAN_REQUESTED' "
+               "THEN f.status WHEN g.status IS NOT NULL THEN g.status WHEN o.status='OWNERSHIP_REVIEW_REQUESTED' THEN 'OWNERSHIP_REVIEW_PENDING' END AS execution_status" if ledger else "")
             + base
             + " ORDER BY r.requested_at DESC,r.request_id LIMIT %s OFFSET %s",
             [*params, query["pageSize"], query["page"] * query["pageSize"]],
