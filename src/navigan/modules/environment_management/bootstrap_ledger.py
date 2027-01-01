@@ -106,7 +106,7 @@ class BootstrapLedger:
                    expected_version=expected_version)
         _insert(self.db, "bootstrap_execution_attempts", {
             "request_id": self.binding.request_id, "phase": dispatch.phase, "attempt_id": dispatch.attempt_id,
-            "initiated_by": self.actor, "dispatch_sha256": dispatch.identity,
+            "initiated_by": self.actor, "plan_generation": row["plan_generation"], "dispatch_sha256": dispatch.identity,
             "input_sha256": dispatch.input_sha256, "input_version": dispatch.input_version,
             "project_arn": dispatch.project_arn, "worker_role_arn": dispatch.worker_role_arn,
             "image_uri": dispatch.image_uri, "buildspec_sha256": dispatch.buildspec_sha256,
@@ -119,7 +119,9 @@ class BootstrapLedger:
         attempt = self.db.execute(
             "SELECT a.*,b.build_arn FROM environment_management.bootstrap_execution_attempts a "
             "LEFT JOIN environment_management.bootstrap_execution_builds b USING(attempt_id) "
-            "WHERE a.request_id=%s AND a.phase=%s AND a.attempt_id=%s",
+            "WHERE a.request_id=%s AND a.phase=%s AND a.attempt_id=%s "
+            "AND a.plan_generation=(SELECT plan_generation FROM environment_management.bootstrap_execution_runs "
+            "WHERE request_id=a.request_id)",
             [self.binding.request_id, dispatch.phase, dispatch.attempt_id],
         ).fetchone()
         require(attempt is not None and attempt["dispatch_sha256"] == dispatch.identity,
@@ -189,6 +191,46 @@ class BootstrapLedger:
         })
         return self._advance(row, "PLAN_CERTIFIED", expected_version,
                              {"certificateSha256": cert.identity, "resultSha256": result_sha256})
+
+    def recover_expired_plan(self, dispatch, provider, certificate, artifact_version, result_sha256,
+                             expected_version, authorization_expiry, state_evidence_sha256, *, now):
+        """Record a completed expired result without certifying it or granting apply.
+
+        The caller verifies the private result, expired grant, remote state and
+        exact build under the account lock. SQL independently fences all
+        ledger-side prerequisites. Prior attempts and authorizations stay immutable.
+        """
+        row = self._run()
+        require(dispatch.phase == "PLAN" and row["status"] == "PLAN_RUNNING"
+                and row["version"] == expected_version and is_sha(state_evidence_sha256),
+                "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+        expires = datetime.fromisoformat(certificate.expires_at)
+        require(certificate.binding_sha256 == self.binding.identity
+                and expires <= now and authorization_expiry <= now,
+                "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+        # Retain the original immutable result, never a live certificate.
+        self._proof(dispatch, provider, artifact_version, result_sha256)
+        generation = row["plan_generation"]
+        _insert(self.db, "bootstrap_expired_plan_recoveries", {
+            "request_id": self.binding.request_id, "plan_generation": generation,
+            "run_version": expected_version, "attempt_id": dispatch.attempt_id,
+            "certificate_sha256": certificate.identity, "result_sha256": result_sha256,
+            "certificate_expires_at": expires, "authorization_expires_at": authorization_expiry,
+            "state_evidence_sha256": state_evidence_sha256, "actor": self.actor,
+        })
+        version = expected_version + 1
+        updated = self.db.execute(
+            "UPDATE environment_management.bootstrap_execution_runs "
+            "SET status='AWAITING_PLAN_AUTHORIZATION',version=%s,updated_at=now(),plan_generation=%s "
+            "WHERE request_id=%s AND version=%s AND status='PLAN_RUNNING' AND plan_generation=%s "
+            "AND binding_sha256=%s RETURNING version",
+            [version, generation + 1, self.binding.request_id, expected_version, generation, self.binding.identity],
+        ).fetchone()
+        require(updated is not None and updated["version"] == version, "CONCURRENT_UPDATE")
+        self._event("EXPIRED_PLAN_RECOVERED", version, {"attemptId": dispatch.attempt_id,
+            "certificateSha256": certificate.identity, "resultSha256": result_sha256,
+            "stateEvidenceSha256": state_evidence_sha256, "retiredGeneration": generation})
+        return {"status": "AWAITING_PLAN_AUTHORIZATION", "version": version}
 
     def decide_plan(self, *, approved, certificate_sha256, expected_version, reason, requester, now):
         row = self._run()

@@ -17,7 +17,7 @@ class LedgerTests(unittest.TestCase):
         self.db = Mock()
         self.ledger = BootstrapLedger(self.db, self.binding, "ce")
         self.row = asdict(self.binding) | {"status": "READY_TO_PLAN", "version": 2,
-                    "binding_sha256": self.binding.identity, "initiated_by": "ce"}
+                    "binding_sha256": self.binding.identity, "initiated_by": "ce", "plan_generation": 1}
         self.db.execute.return_value.fetchone.side_effect = [self.row, {"version": 3}]
 
     def test_intent_records_immutable_attempt_and_cas(self):

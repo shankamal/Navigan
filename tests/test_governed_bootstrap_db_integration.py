@@ -149,3 +149,96 @@ def test_legacy_retirement_registry_is_admin_write_only_and_review_bound():
         assert proof["reviewer"] == "architect"
         assert governed_required(db, request_id=req["requestId"])
         db.rollback()
+
+
+def test_expired_unaccepted_plan_recovery_preserves_attempt_and_enforces_generation():
+    """Real database constraints: transition only from a proven expired PLAN;
+    fresh attempts use the same run/lineage, old rows remain immutable, and the
+    ordinary fresh plan -> approval -> apply sequence uses the new generation.
+    """
+    from datetime import timedelta
+    from hashlib import sha256
+    from dataclasses import replace
+    from navigan.modules.environment_management.bootstrap_contract import PlanCertificate, digest
+    from navigan.modules.environment_management.bootstrap_dispatch import Dispatch
+    from navigan.modules.environment_management.bootstrap_control import record
+    customer = parent("AWS")["customerId"]
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db:
+        now = db.execute("SELECT now() AS n").fetchone()["n"]
+        req, conn = create_scope(db, customer, account)
+        b = Binding(req["requestId"], 2, customer, account, "ap-south-1", conn["connection_id"],
+                    "BBL-"+uuid.uuid4().hex, "a"*64, "b"*64, "c"*64, "1.16.2")
+        d = Dispatch(b, "PLAN", "BBA-"+uuid.uuid4().hex,
+            "arn:aws:codebuild:ap-south-1:900000000000:project/test-plan",
+            "arn:aws:iam::900000000000:role/test-plan",
+            "900000000000.dkr.ecr.ap-south-1.amazonaws.com/navigan/bootstrap@sha256:" + b.image_sha256,
+            "input-v1", "d"*64, sha256(b"test").hexdigest())
+        proof = {"buildArn": d.project_arn.replace(":project/",":build/")+":"+str(uuid.uuid4()),
+                 "dispatchSha256":d.identity, "complete":True,"status":"SUCCEEDED"}
+        old_expiry = now-timedelta(hours=1)
+        ledger = BootstrapLedger(db,b,"maker")
+        db.execute("SET LOCAL ROLE navigan_api")
+        ledger.create(ownership_evidence_sha256="d"*64)
+        def authorization(generation, phase, expiry):
+            db.execute("INSERT INTO environment_management.bootstrap_execution_authorizations "
+                       "(request_id,phase,plan_generation,grant_secret,issued_at,expires_at,template_sha256) "
+                       "VALUES (%s,%s,%s,'{}',%s,%s,%s)",
+                       [b.request_id,phase,generation,expiry-timedelta(minutes=55),expiry,"e"*64])
+        authorization(1,"PLAN",old_expiry)
+        ledger.confirm_authorization("PLAN",1,"e"*64)
+        ledger.dispatch_intent(d,2)
+        ledger.bind_provider(d,proof,3)
+        with pytest.raises(psycopg.Error), db.transaction():
+            db.execute("UPDATE environment_management.bootstrap_execution_runs SET "
+                       "status='AWAITING_PLAN_AUTHORIZATION',version=5,plan_generation=2,updated_at=now() "
+                       "WHERE request_id=%s",[b.request_id])
+        old_cert = PlanCertificate(b.identity,"a"*64,"b"*64,"old-plan",8,old_expiry.isoformat(),digest({}))
+        with pytest.raises(BootstrapContractError):
+            ledger.recover_expired_plan(d,proof,replace(old_cert,expires_at=(now+timedelta(minutes=1)).isoformat()),
+                                       "old-result","f"*64,4,old_expiry,"a"*64,now=now)
+        assert ledger.recover_expired_plan(d,proof,old_cert,"old-result","f"*64,4,old_expiry,"a"*64,now=now) == {
+            "status":"AWAITING_PLAN_AUTHORIZATION","version":5}
+        run = db.execute("SELECT * FROM environment_management.bootstrap_execution_runs WHERE request_id=%s",
+                         [b.request_id]).fetchone()
+        assert run["plan_generation"] == 2 and run["binding_sha256"] == b.identity and run["lineage_id"] == b.lineage_id
+        assert record(db,"bootstrap_execution_attempts",b.request_id,phase="PLAN") is None
+        assert record(db,"bootstrap_execution_authorizations",b.request_id,phase="PLAN") is None
+        assert record(db,"bootstrap_execution_results",b.request_id,attempt_id=d.attempt_id)["result_sha256"] == "f"*64
+        assert record(db,"bootstrap_execution_certificates",b.request_id) is None
+        with pytest.raises(psycopg.Error), db.transaction():
+            db.execute("DELETE FROM environment_management.bootstrap_expired_plan_recoveries WHERE request_id=%s",[b.request_id])
+        with pytest.raises(psycopg.Error), db.transaction():
+            authorization(1,"APPLY",now+timedelta(minutes=55))
+        # Fresh explicit authorization then new exact attempt; retired dispatch cannot bind new evidence.
+        authorization(2,"PLAN",now+timedelta(minutes=50))
+        ledger.confirm_authorization("PLAN",5,"e"*64)
+        new_d=replace(d,attempt_id="BBA-"+uuid.uuid4().hex,input_version="input-v2")
+        ledger.dispatch_intent(new_d,6)
+        with pytest.raises(BootstrapContractError):
+            ledger.bind_provider(d,proof,7)
+        new_proof=proof|{"buildArn":d.project_arn.replace(":project/",":build/")+":"+str(uuid.uuid4()),
+                         "dispatchSha256":new_d.identity}
+        ledger.bind_provider(new_d,new_proof,7)
+        current = PlanCertificate(b.identity,"a"*64,"b"*64,"new-plan",8,(now+timedelta(minutes=45)).isoformat(),digest({}))
+        from dataclasses import asdict
+        evidence = {"certificate":asdict(current),"certificateSha256":current.identity,"managedPolicyRecords":{},
+                    "grant":{"bindingSha256":b.identity,"roleArn":b.role_arn("PLAN"),
+                             "roleId":"AROA"+"A"*16,"policySha256":"c"*64,
+                             "expiresAt":(now+timedelta(minutes=50)).isoformat()}}
+        assert ledger.accept_plan(new_d,new_proof,evidence,"new-result","e"*64,8,now=now)["status"] == "PLAN_READY"
+        with pytest.raises(BootstrapContractError):
+            ledger.decide_plan(approved=True,certificate_sha256=current.identity,expected_version=9,
+                               reason="reviewed",requester="maker",now=now)
+        assert BootstrapLedger(db,b,"architect").decide_plan(approved=True,certificate_sha256=current.identity,
+            expected_version=9,reason="reviewed",requester="maker",now=now)["status"] == "AWAITING_APPLY_AUTHORIZATION"
+        authorization(2,"APPLY",now+timedelta(minutes=45))
+        ledger.confirm_authorization("APPLY",10,"e"*64)
+        apply_d=replace(new_d,phase="APPLY",attempt_id="BBA-"+uuid.uuid4().hex,
+                        project_arn=new_d.project_arn.replace("-plan","-apply"),
+                        worker_role_arn=new_d.worker_role_arn.replace("-plan","-apply"))
+        assert ledger.dispatch_intent(apply_d,11)["status"] == "APPLY_STARTING"
+        assert record(db,"bootstrap_execution_attempts",b.request_id,phase="APPLY")["plan_generation"] == 2
+        assert db.execute("SELECT count(*) AS n FROM environment_management.bootstrap_execution_attempts "
+                          "WHERE request_id=%s AND phase='PLAN'",[b.request_id]).fetchone()["n"] == 2
+        db.rollback()

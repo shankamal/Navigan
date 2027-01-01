@@ -326,3 +326,63 @@ it("does not let the state custodian confirm their own retirement evidence", asy
     screen.queryByRole("button", { name: "Confirm verified retirement" }),
   ).not.toBeInTheDocument();
 });
+
+it("recovers an expired plan using the existing customer stack, without an apply action", async () => {
+  const recovered = {
+    enabled: true,
+    status: "AWAITING_PLAN_AUTHORIZATION",
+    version: 5,
+    planGeneration: 2,
+  };
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({
+      data: {
+        enabled: true,
+        status: "PLAN_RUNNING",
+        version: 4,
+        planGeneration: 1,
+      },
+    })
+    .mockResolvedValue({ data: recovered });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValueOnce({ data: recovered })
+    .mockResolvedValueOnce({
+      data: {
+        phase: "PLAN",
+        accountId,
+        region,
+        stackName: "NaviganBootstrapPlan-existing",
+        template: "{}",
+        templateSha256: "d".repeat(64),
+        stackUpdateRequired: true,
+        launchUrl:
+          "https://ap-south-1.console.aws.amazon.com/cloudformation/home",
+      },
+    });
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Refresh execution status" }),
+  );
+  expect(await screen.findByText(/Previous plan expired/)).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: "Download authorization template",
+    }),
+  ).toBeVisible();
+  expect(screen.getByText(/UPDATE_COMPLETE/)).toBeVisible();
+  expect(screen.getByText(/NaviganBootstrapPlan-existing/)).toBeVisible();
+  expect(
+    screen.queryByRole("link", { name: "Authorize in AWS console" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Execute approved plan" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Confirm customer authorization" }),
+  ).toBeDisabled();
+  expect(post).toHaveBeenCalledTimes(2);
+});

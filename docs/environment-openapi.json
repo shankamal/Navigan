@@ -6406,6 +6406,10 @@
             "type": "integer",
             "minimum": 1
           },
+          "planGeneration": {
+            "type": "integer",
+            "minimum": 1
+          },
           "blocker": {
             "type": [
               "string",
@@ -6505,6 +6509,9 @@
           "launchUrl": {
             "type": "string",
             "format": "uri"
+          },
+          "stackUpdateRequired": {
+            "type": "boolean"
           }
         },
         "description": "Private, short-lived customer authorization template. Do not log or persist the response in browser storage."

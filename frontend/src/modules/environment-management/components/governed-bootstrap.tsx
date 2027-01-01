@@ -12,6 +12,7 @@ const executionSchema = z.object({
   status: z.string(),
   version: z.number().int().optional(),
   requestVersion: z.number().int().optional(),
+  planGeneration: z.number().int().positive().optional(),
   blocker: z.string().nullable().optional(),
   ownership: z
     .object({
@@ -58,6 +59,7 @@ const authorizationSchema = z.object({
   template: z.string(),
   templateSha256: z.string(),
   launchUrl: z.string().url().optional(),
+  stackUpdateRequired: z.boolean().optional(),
 });
 
 type Authorization = z.infer<typeof authorizationSchema>;
@@ -164,7 +166,9 @@ export function GovernedBootstrap({
   };
   const launch = authorization?.launchUrl;
   const validLaunch =
-    launch && new URL(launch).hostname === `${region}.console.aws.amazon.com`;
+    launch &&
+    !authorization?.stackUpdateRequired &&
+    new URL(launch).hostname === `${region}.console.aws.amazon.com`;
   const independent = reviewer !== requester && reviewer !== cert?.planActor;
   return (
     <section
@@ -397,6 +401,14 @@ export function GovernedBootstrap({
                 : "the certified execution"}{" "}
               in account {accountId}, region {region}.
             </p>
+            {state.status === "AWAITING_PLAN_AUTHORIZATION" &&
+              (state.planGeneration ?? 1) > 1 && (
+                <p role="status">
+                  Previous plan expired. Its result has been retained for audit.
+                  Renew the customer planning authorization to generate a fresh
+                  plan. No infrastructure changes have been applied.
+                </p>
+              )}
             {!authorization ? (
               <Button
                 type="button"
@@ -421,15 +433,30 @@ export function GovernedBootstrap({
                     <Download size={16} /> Download authorization template
                   </Button>
                 )}
-                <details className="onboarding-finding-group">
+                <details
+                  className="onboarding-finding-group"
+                  open={authorization.stackUpdateRequired || undefined}
+                >
                   <summary>
                     Browser upload instructions <ChevronDown size={16} />
                   </summary>
                   <p>
                     Sign in to AWS as the authorized administrator. Open
-                    CloudFormation in {region}, create a stack using the
-                    downloaded template and acknowledge the IAM resources only
-                    after reviewing them. Wait for CREATE_COMPLETE.
+                    CloudFormation in {region}.{" "}
+                    {authorization.stackUpdateRequired ? (
+                      <>
+                        Select the existing stack {authorization.stackName},
+                        choose Update, and replace the current template with the
+                        downloaded template. Review the IAM changes and wait for
+                        UPDATE_COMPLETE. Do not create another stack.
+                      </>
+                    ) : (
+                      <>
+                        Create a stack using the downloaded template and
+                        acknowledge the IAM resources only after reviewing them.
+                        Wait for CREATE_COMPLETE.
+                      </>
+                    )}
                   </p>
                   {validLaunch && (
                     <Button variant="secondary" type="button" onClick={upload}>

@@ -343,12 +343,19 @@ Resources:
           Resource: [!GetAtt BootstrapPlanProject.Arn, !GetAtt BootstrapApplyProject.Arn]
         - Effect: Allow
           Action: codebuild:BatchGetBuilds
-          Resource:
-          - !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/navigan-${DeploymentEnvironment}-governed-bootstrap-plan:*'
-          - !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/navigan-${DeploymentEnvironment}-governed-bootstrap-apply:*'
+          Resource: [!GetAtt BootstrapPlanProject.Arn, !GetAtt BootstrapApplyProject.Arn]
         - Effect: Allow
           Action: [secretsmanager:CreateSecret, secretsmanager:GetSecretValue, secretsmanager:TagResource]
           Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*'
+        - Effect: Allow
+          Action: secretsmanager:PutSecretValue
+          Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/plan-authorization-*'
+        - Effect: Allow
+          Action: s3:ListBucketVersions
+          Resource: !GetAtt BootstrapArtifactBucket.Arn
+          Condition:
+            StringLike:
+              s3:prefix: 'bootstrap/state/*/terraform.tfstate'
         - Effect: Allow
           Action: s3:PutObject
           Resource:
