@@ -29,6 +29,7 @@ import { AccountPlanNotice } from "./account-plan-notice";
 import type {
   AwsDiscovery,
   AwsDiscoveryInput,
+  BootstrapRemediation,
   JsonValue,
   Environment,
   OnboardingReadiness,
@@ -1419,7 +1420,10 @@ export function AwsDiscoveryPanel({
     result.roleArn === input.roleArn &&
     result.regions[0]?.region === input.regions[0];
   const refreshDiscovery = () => {
-    if (guided) setAutomaticSetupConfirmed(false);
+    if (guided) {
+      setAutomaticSetupConfirmed(false);
+      remediationMutation.reset();
+    }
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
 
@@ -1602,6 +1606,7 @@ export function AwsDiscoveryPanel({
   const rememberRequest = (scope: string, id: string) => {
     if (!/^BRQ-[a-f0-9]{32}$/i.test(id)) return;
     setTrackedRequest({ scope, id });
+    if (guided) return;
     try {
       sessionStorage.setItem("navigan.bootstrap.request." + scope, id);
     } catch {
@@ -1619,6 +1624,12 @@ export function AwsDiscoveryPanel({
         saved.region === input.regions[0] &&
         saved.roleArn === input.roleArn &&
         saved.connectionId === connectionId;
+      // Account-level tracking belongs to the legacy wizard. A guided draft
+      // can suggest its own ID, but only Check status starts a lookup.
+      if (guided) {
+        if (matches) setResumeId(saved.requestId);
+        return;
+      }
       const id =
         (matches ? saved.requestId : undefined) ??
         sessionStorage.getItem(storageKey);
@@ -1627,7 +1638,7 @@ export function AwsDiscoveryPanel({
     } catch {
       /* manual recovery remains available */
     }
-  }, [requestScope, storageKey]);
+  }, [guided, requestScope, storageKey]);
   const trackedId =
     trackedRequest?.scope === requestScope ? trackedRequest.id : "";
   const requestQuery = useQuery({
@@ -1638,6 +1649,7 @@ export function AwsDiscoveryPanel({
       trackedId,
     ],
     queryFn: () => environments.getBootstrapRemediation(trackedId),
+    ...(guided ? { staleTime: 0 } : {}),
     enabled: Boolean(
       trackedId && currentEvidence && (stage === 1 || stage === 2),
     ),
@@ -1652,14 +1664,16 @@ export function AwsDiscoveryPanel({
         : false,
     retry: false,
   });
+  const matchesScope = (request: BootstrapRemediation) =>
+    request.customerId === customerId &&
+    request.accountId === input.accountId &&
+    request.region === input.regions[0] &&
+    request.discoveryRoleArn === input.roleArn;
   const tracked =
     requestQuery.data &&
     !requestQuery.error &&
     requestQuery.data.requestId === trackedId &&
-    requestQuery.data.customerId === customerId &&
-    requestQuery.data.accountId === input.accountId &&
-    requestQuery.data.region === input.regions[0] &&
-    requestQuery.data.discoveryRoleArn === input.roleArn
+    matchesScope(requestQuery.data)
       ? requestQuery.data
       : undefined;
   useLayoutEffect(() => {
@@ -1682,8 +1696,8 @@ export function AwsDiscoveryPanel({
   const showChecklist =
     guided && currentEvidence && gaps.length > 0 && !awaitingVerification;
   const remediationMutation = useMutation({
-    mutationFn: (_scope: string) =>
-      environments.requestBootstrapRemediation(
+    mutationFn: async (_scope: string) => {
+      const created = await environments.requestBootstrapRemediation(
         {
           customerId,
           accountId: input.accountId,
@@ -1702,9 +1716,26 @@ export function AwsDiscoveryPanel({
           confirmed: true,
         },
         { key: crypto.randomUUID() },
-      ),
+      );
+      if (
+        guided &&
+        (!matchesScope(created) ||
+          created.status !== "REQUESTED" ||
+          created.version !== 1 ||
+          !/^BRQ-[a-f0-9]{32}$/i.test(created.requestId))
+      ) {
+        throw new Error(
+          "Could not verify a new setup request for this account. Check with the platform team before trying again.",
+        );
+      }
+      return created;
+    },
     onSuccess: (value, scope) => rememberRequest(scope, value.requestId),
     onError: (error, scope) => {
+      if (guided) {
+        setAutomaticSetupConfirmed(false);
+        return;
+      }
       if (
         error instanceof ApiError &&
         error.code === "REMEDIATION_ALREADY_OPEN" &&
@@ -1714,6 +1745,9 @@ export function AwsDiscoveryPanel({
       }
     },
   });
+  const setupConflict =
+    remediationMutation.error instanceof ApiError &&
+    remediationMutation.error.code === "REMEDIATION_ALREADY_OPEN";
   const readiness = useMemo(() => {
     if (!result || !selection) return undefined;
     const baseline = validateAwsBaselineSelection(
@@ -2627,11 +2661,23 @@ export function AwsDiscoveryPanel({
                         <Download size={16} aria-hidden="true" /> Download
                         checklist
                       </Button>
-                      {assisted && !trackedId && (
+                      {setupConflict && !trackedId && (
+                        <div className="env-v2-assist" role="alert">
+                          <strong>
+                            Another setup request is open for this account
+                          </strong>
+                          <p>
+                            No new plan was created. Ask the platform team to
+                            review the open request before requesting a new
+                            plan. You can still check AWS inventory.
+                          </p>
+                        </div>
+                      )}
+                      {assisted && !trackedId && !setupConflict && (
                         <div className="env-v2-assist">
                           <p>
-                            Navigan can also prepare a plan for the three
-                            standard roles and secret registration. This
+                            Navigan can prepare a new Terraform plan for the
+                            three missing roles and secret registration. This
                             requires an approved KMS key and separate customer
                             authorization.
                           </p>
@@ -2873,6 +2919,10 @@ export function AwsDiscoveryPanel({
                         savedRequest.current = undefined;
                         onTrackRequest?.(undefined);
                         setAutomaticSetupConfirmed(false);
+                        if (guided) {
+                          setResumeId("");
+                          return;
+                        }
                         try {
                           sessionStorage.removeItem(storageKey);
                         } catch {
@@ -2909,7 +2959,10 @@ export function AwsDiscoveryPanel({
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={!/^BRQ-[a-f0-9]{32}$/i.test(resumeId.trim())}
+                    disabled={
+                      (guided && remediationMutation.isPending) ||
+                      !/^BRQ-[a-f0-9]{32}$/i.test(resumeId.trim())
+                    }
                     onClick={() =>
                       rememberRequest(requestScope, resumeId.trim())
                     }

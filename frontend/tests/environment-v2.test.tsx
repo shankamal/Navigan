@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { EnvironmentV2 } from "@/modules/environment-management/components/environment-v2";
-import { apiClient } from "@/shared/api/client";
+import { ApiError, apiClient } from "@/shared/api/client";
 import { architect, customer, engineer } from "./fixtures";
 
 import discovery from "./fixtures/onboarding-discovery.json";
@@ -259,6 +259,183 @@ describe("Environment-2.0 details", () => {
       expect(post).toHaveBeenCalledTimes(1);
     },
   );
+  const oldRequest = "BRQ-" + "7".repeat(32);
+  const sessionKey =
+    "navigan.bootstrap.request." +
+    JSON.stringify([
+      engineer.subject,
+      active.customerId,
+      account.accountId,
+      account.defaultRegion,
+      account.roleArn,
+      account.connectionId,
+    ]);
+  function missingRoles() {
+    inventory.iamRoles = [];
+    inventory.provisioningRoles = [];
+    inventory.provisioningSecrets = [];
+  }
+  const setupReads = () =>
+    get.mock.calls.filter(([path]) => path.includes("bootstrap-remediations"));
+
+  it("ignores session requests and uses only fresh discovery for both resource choices", async () => {
+    sessionStorage.setItem(sessionKey, oldRequest);
+    const complete = structuredClone(inventory);
+    missingRoles();
+    mount();
+    await fill();
+    fireEvent.click(check());
+    await screen.findByRole("heading", { name: "AWS inventory" });
+    expect(setupReads()).toEqual([]);
+    expect(screen.getByText("4 items need attention")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use dedicated resources" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Download checklist" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Request setup approval" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    change("Environment name", "Another environment");
+    inventory = complete;
+    fireEvent.click(check());
+    expect(
+      await screen.findByRole("button", { name: "Select resources" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Request setup approval" }),
+    ).toBeNull();
+    expect(setupReads()).toEqual([]);
+    expect(post.mock.calls.map(([path, body]) => [path, body])).toEqual(
+      Array(2).fill([
+        "/environments/discover/aws",
+        {
+          customerId: active.customerId,
+          connectionId: account.connectionId,
+          regions: [account.defaultRegion],
+          inventoryOnly: true,
+        },
+      ]),
+    );
+    expect(sessionStorage.getItem(sessionKey)).toBe(oldRequest);
+  });
+
+  it("discovers the selected account independently when one customer uses two accounts", async () => {
+    const second = {
+      ...account,
+      connectionId: "CAC-" + "b".repeat(32),
+      accountId: "222222222222",
+      roleArn: "arn:aws:iam::222222222222:role/NaviganDiscoveryRole",
+    };
+    accounts = [account, second];
+    sessionStorage.setItem(sessionKey, oldRequest);
+    expect(await discover()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    change("Connected cloud account", second.connectionId);
+    change("Environment name", "Payments test");
+    const next = structuredClone(inventory);
+    next.account.accountId = second.accountId;
+    next.roleArn = second.roleArn;
+    inventory = next;
+    missingRoles();
+    fireEvent.click(check());
+    expect(await screen.findByText("4 items need attention")).toBeVisible();
+    expect(screen.getByText("AWS account " + second.accountId)).toBeVisible();
+    expect(post.mock.calls.map(([path, body]) => [path, body])).toEqual(
+      [account, second].map(({ connectionId }) => [
+        "/environments/discover/aws",
+        {
+          customerId: active.customerId,
+          connectionId,
+          regions: [account.defaultRegion],
+          inventoryOnly: true,
+        },
+      ]),
+    );
+    expect(setupReads()).toEqual([]);
+  });
+
+  it("drops consent when rediscovery finds that no setup is needed", async () => {
+    const complete = structuredClone(inventory);
+    missingRoles();
+    const refresh = await discover("Check again");
+    fireEvent.click(screen.getByRole("checkbox", { name: /Request a plan/ }));
+    expect(
+      screen.getByRole("button", { name: "Request setup approval" }),
+    ).toBeEnabled();
+    inventory = complete;
+    fireEvent.click(refresh);
+    expect(
+      await screen.findByRole("button", { name: "Select resources" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Request setup approval" }),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(setupReads()).toEqual([]);
+  });
+
+  it("refuses an existing approved plan returned instead of a new setup request", async () => {
+    missingRoles();
+    await discover("Check again");
+    post.mockImplementationOnce(async (_path, body) => ({
+      data: {
+        ...(body as object),
+        requestId: oldRequest,
+        status: "APPROVED",
+        version: 2,
+        confirmedBy: engineer.subject,
+        confirmedAt: inventory.fetchedAt,
+        requestedBy: engineer.subject,
+        requestedAt: inventory.fetchedAt,
+        correlationId: "test",
+      },
+    }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Request a plan/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request setup approval" }),
+    );
+    expect(
+      await screen.findByText(/Could not verify a new setup request/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Request setup approval" }),
+    ).toBeDisabled();
+    expect(setupReads()).toEqual([]);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an account conflict separate from the checklist and the new draft", async () => {
+    missingRoles();
+    await discover("Check again");
+    post.mockRejectedValueOnce(
+      new ApiError("Already open", 409, "REMEDIATION_ALREADY_OPEN", undefined, {
+        requestId: oldRequest,
+      }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /Request a plan/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request setup approval" }),
+    );
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(setupReads()).toEqual([]);
+    expect(
+      await screen.findByText(/Another setup request is open/),
+    ).toBeVisible();
+    expect(screen.getByText("4 items need attention")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
+    expect(screen.queryByText("Setup request status")).toBeNull();
+    expect(sessionStorage.getItem(sessionKey)).toBeNull();
+    post.mockResolvedValueOnce({ data: draft });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft & exit" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+    expect(post.mock.calls[2][0]).toBe("/environments");
+    expect(JSON.stringify(post.mock.calls[2][1])).not.toContain(oldRequest);
+  });
+
   it("explains selection and keeps setup request lookup optional and read-only", async () => {
     expect(await discover()).toBeEnabled();
     expect(
@@ -401,6 +578,18 @@ describe("Environment-2.0 details", () => {
       "/environments/bootstrap-remediations/" + requestId,
     );
     expect(post).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.getItem(sessionKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    change("Environment name", "Payments QA");
+    fireEvent.click(check());
+    expect(await screen.findByText("4 items need attention")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Request setup approval" }),
+    ).toBeDisabled();
+    expect(setupReads()).toHaveLength(1);
+    expect(post.mock.calls[2]).toEqual(post.mock.calls[0]);
+    fireEvent.click(screen.getByText("Already have a setup request ID?"));
+    expect(screen.getByLabelText("Setup request ID")).toHaveValue("");
   });
   const draft = {
     environmentId: "ENV-payments",
@@ -419,6 +608,49 @@ describe("Environment-2.0 details", () => {
     workflow: {},
     configuration: { extensions: { creationWorkflow: "environment-v2" } },
   };
+  it("presents a saved draft reference for explicit lookup only after rediscovery", async () => {
+    const scopeFields = {
+      customerId: active.customerId,
+      connectionId: account.connectionId,
+      accountId: account.accountId,
+      roleArn: account.roleArn,
+      region: account.defaultRegion,
+    };
+    get.mockResolvedValueOnce({
+      data: {
+        ...draft,
+        configuration: {
+          extensions: {
+            creationWorkflow: "environment-v2",
+            wizardDraft: {
+              ...scopeFields,
+              strategy: "EXISTING",
+              desiredResources: {},
+            },
+            bootstrapRequest: { ...scopeFields, requestId: oldRequest },
+          },
+        },
+      },
+    });
+    mount(draft.environmentId);
+    await waitFor(() => expect(check()).toBeEnabled());
+    fireEvent.click(check());
+    await screen.findByRole("heading", { name: "AWS inventory" });
+    expect(setupReads()).toEqual([]);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][1]).toMatchObject({ inventoryOnly: true });
+    fireEvent.click(screen.getByText("Already have a setup request ID?"));
+    expect(screen.getByLabelText("Setup request ID")).toHaveValue(oldRequest);
+    expect(screen.getByRole("button", { name: "Check status" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    change("Environment type", "TEST");
+    fireEvent.click(check());
+    await screen.findByRole("heading", { name: "AWS inventory" });
+    fireEvent.click(screen.getByText("Already have a setup request ID?"));
+    expect(screen.getByLabelText("Setup request ID")).toHaveValue("");
+    expect(setupReads()).toEqual([]);
+  });
+
   it.each(["scope", "legacy", "approved", "submitted"])(
     "blocks ineligible %s draft links",
     async (field) => {
