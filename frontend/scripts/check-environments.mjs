@@ -387,8 +387,27 @@ try {
     fullPage: true,
   });
 
+  // Simulate a legacy setup in this browser for the very same account.
+  const legacyKey =
+    "navigan.bootstrap.request." +
+    JSON.stringify([
+      "browser-test",
+      customer.customerId,
+      discovery.account.accountId,
+      inventory.region,
+      discovery.roleArn,
+      "CAC-" + "a".repeat(32),
+    ]);
+  const legacyRequest = "BRQ-" + "b".repeat(32);
+  await page.evaluate(
+    ([key, id]) => sessionStorage.setItem(key, id),
+    [legacyKey, legacyRequest],
+  );
   const writes = [];
+  const setupCalls = [];
   const trackWrites = (request) => {
+    if (request.url().includes("/environments/bootstrap-remediations"))
+      setupCalls.push(request.method());
     if (
       request.url().includes("/api/platform/") &&
       request.method() !== "GET"
@@ -489,7 +508,7 @@ try {
     .selectOption("sg-bd");
   await clickAction("Review environment");
   assert.deepEqual(writes, ["POST /api/platform/environments/discover/aws"]);
-  page.off("request", trackWrites);
+
   await page.screenshot({
     path: "test-results/environment-v2-review.png",
     fullPage: true,
@@ -510,6 +529,17 @@ try {
   await clickAction("Select resources");
   assert.equal(await page.getByLabel(/^Cost center/).inputValue(), "CC-123");
   await clickAction("Review environment");
+  assert.deepEqual(
+    setupCalls,
+    [],
+    "Discovery and draft reopening must ignore previous setup requests",
+  );
+  page.off("request", trackWrites);
+  assert.equal(
+    await page.evaluate((key) => sessionStorage.getItem(key), legacyKey),
+    legacyRequest,
+  );
+  await page.evaluate((key) => sessionStorage.removeItem(key), legacyKey);
   await clickAction("Submit for approval");
   await page
     .getByText("Awaiting independent review", { exact: true })

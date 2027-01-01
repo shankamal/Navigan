@@ -109,7 +109,10 @@ function EnvironmentDetailsForm({
 }) {
   const [initialVersion] = useState(draft?.version);
   const [previous, setPrevious] = useState(draft?.configuration);
-  const [previousName, setPreviousName] = useState(draft?.environmentName);
+  const [previousDetails, setPreviousDetails] = useState({
+    name: draft?.environmentName,
+    type: draft?.environmentType,
+  });
   const [saved] = useState(() => savedWizardDraft(draft?.configuration, scope));
   const [start, setStart] = useState<{
     input: EnvironmentInput;
@@ -266,7 +269,8 @@ function EnvironmentDetailsForm({
       const prior = savedWizardDraft(previous, customerId);
       const restore =
         prior &&
-        (prior.strategy !== "DEDICATED" || name.trim() === previousName) &&
+        name.trim() === previousDetails.name &&
+        type === previousDetails.type &&
         prior.accountId === accountId &&
         prior.roleArn === roleArn &&
         (!prior.connectionId || prior.connectionId === connectionId) &&
@@ -301,7 +305,7 @@ function EnvironmentDetailsForm({
               creationWorkflow: "environment-v2",
               creationConnectionId: connectionId,
               wizardDraft: intent as unknown as JsonValue,
-              ...(restore && extensions?.bootstrapRequest
+              ...(draft && restore && extensions?.bootstrapRequest
                 ? { bootstrapRequest: extensions.bootstrapRequest }
                 : {}),
             },
@@ -334,7 +338,7 @@ function EnvironmentDetailsForm({
           customerName: customer.name,
           checkScope,
           back: (configuration) => {
-            setPreviousName(name.trim());
+            setPreviousDetails({ name: name.trim(), type });
             setPrevious(configuration);
             setStart(undefined);
           },

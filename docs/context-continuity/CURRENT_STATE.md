@@ -1,5 +1,37 @@
 # Navigan current state
 
+## 1 January 2027 — Independent Environment-2.0 discovery implemented locally
+
+Local commit `9648fd8b` on `fix/environment-v2-fresh-discovery` removes automatic setup lookup from the guided workflow. Discovery and missing prerequisites remain visible when a prior request conflicts. The [implementation checkpoint](ENVIRONMENT_V2_CREATION.md#independent-discovery-for-each-environment) includes shared-account, separate-account and multi-cluster validation. The last operator-verified PROD release remains PR128 and PR129 on ECS task 140 at `aa3a6f72`. No new publication, deployment, customer writes or Terraform operations occurred.
+
+## 1 January 2027 — Treadstone approved plan expired
+
+[Execution response and expiry check](ENVIRONMENT_V2_CREATION.md#treadstone-approved-plan-expired) confirm generation 2 expired at 13:50:34 IST while awaiting customer authorization for execution. The deployed recovery path is limited to an earlier stage. The current rollout remains task 140 at aa3a6f72. No customer or production action was taken in this diagnostic.
+
+## 1 January 2027 — Treadstone discovery reached step 2
+
+[Signed-in Cloud Engineer evidence](ENVIRONMENT_V2_CREATION.md#treadstone-signed-in-discovery) confirms the Treadstone connection and inventory loaded in the deployed Environment-2.0 UI. Both options show the same existing setup request. Resource selection and customer authorization appear disabled. The plan expiry is unconfirmed. No additional deployment or change to the account took place during this review.
+
+## 1 January 2027 — Environment-2.0 deployed to PROD
+
+[PR128 and PR129 deployment evidence](ENVIRONMENT_V2_CREATION.md#combined-prod-deployment-verified) confirms [main aa3a6f72](https://github.com/shankamal/Navigan/commit/aa3a6f727ba9a38e74d61aac6dfc95cd453500a5), ECS task revision 140 and one healthy running task. The operator reported `POST_DEPLOY_CHECKS_OK`, `PR129_PROD_DEPLOY_VERIFIED 140` and deployment SHA-256 `e387361bf55aaeea803ec5da51aab524c7c84b84d255aee36b38e02a08ab2ca0`. Task 139 is the rollback revision. Automated checks passed. The original wizard is available. Authenticated role and tenant acceptance remains open. This local record supersedes the pending build and release steps below.
+
+## 1 January 2027 — Combined deployment script ready
+
+[Deployment approval and offline validation](ENVIRONMENT_V2_CREATION.md#approved-combined-prod-deployment) are recorded locally. No AWS execution or completed deployment receipt has been observed here. Task 139 was healthy at preview time. Deployment and live validation evidence are pending.
+
+## 1 January 2027 — PR128 and PR129 staged for PROD
+
+The [WSL preview](ENVIRONMENT_V2_CREATION.md#pr129-prod-preview-receipt) finished on the combined main commit `aa3a6f72`. The frontend image was published once, both change sets were available and unexecuted, and task 139 was healthy at the last operator check. The release remains undeployed. This evidence is local to the continuity branch.
+
+## 1 January 2027 — Environment-2.0 and resource guidance merged
+
+GitHub main at [aa3a6f72](https://github.com/shankamal/Navigan/commit/aa3a6f727ba9a38e74d61aac6dfc95cd453500a5) contains the tested PR129 tree including PR128. The [combined release preview](ENVIRONMENT_V2_CREATION.md#pr129-merge-and-consolidated-prod-preview) passed 17 offline tests and the Lambda rehearsal. Real PROD build, staging, rollout and authenticated acceptance are pending. The most recent operator evidence is still PR127 task 139. This checkpoint stays local.
+
+## 1 January 2027 — Revised Environment-2.0 guidance published
+
+[PR #129](https://github.com/shankamal/Navigan/pull/129) at b85a5300 passed all seven GitHub workflows. The PR candidate tree equals the reviewed local tree. The PR was open, mergeable and unmerged at verification. See [publication and CI](ENVIRONMENT_V2_CREATION.md#pr129-publication-and-ci). No PROD build, staging, deployment or customer changes were performed in this step.
+
 ## 1 January 2027 — Environment-2.0 discovery guidance tested locally
 
 Local branch fix/environment-v2-resource-guidance at implementation commit db016c57 is based on verified PR128 main. The [resource guidance checkpoint](ENVIRONMENT_V2_CREATION.md#resource-guidance-after-pr128) covers both choices and the optional setup request lookup. The local production build, 985 frontend tests and browser acceptance passed. No publication, cloud change or PROD deployment occurred for this revision. The PR127 receipt remains the latest runtime evidence.

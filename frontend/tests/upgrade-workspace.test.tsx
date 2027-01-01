@@ -6,10 +6,20 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { UpgradeWorkspace } from "../src/modules/upgrade-management/upgrade-workspace";
 import { hasClusterUpgradeOpportunity } from "../src/modules/upgrade-management/live-upgrade-centre";
 import { clusters } from "@/modules/cluster-management/service";
+
+// Keep the January maintenance windows in the future and the 2020 ones overdue.
+function beforeJanuaryMaintenance() {
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.parse("2026-12-31T12:00:00Z"));
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+}
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
@@ -421,6 +431,7 @@ describe("Upgrade workspace", () => {
   });
 
   it("saves a scoped draft for operation review before submission", async () => {
+    beforeJanuaryMaintenance();
     mount();
     const create = await screen.findByRole("button", { name: "Create Plan" });
     fireEvent.click(create);
@@ -908,6 +919,7 @@ describe("Upgrade workspace", () => {
   it.each(["cluster.approve", "cluster.upgrade.approve"])(
     "allows an independent reviewer with %s to review the submitted request",
     async (privilege) => {
+      beforeJanuaryMaintenance();
       const previousPrivileges = authIdentity.privileges;
       authIdentity.privileges = ["cluster.upgrade.plan", privilege];
       const evidence = await clusters.upgradeReadiness("CLU-live");
@@ -1005,6 +1017,7 @@ describe("Upgrade workspace", () => {
   ])(
     "shows a read-only approval handoff for %s",
     async (_, privileges, creator) => {
+      beforeJanuaryMaintenance();
       const previousPrivileges = authIdentity.privileges;
       authIdentity.privileges = privileges as string[];
       const original = vi
@@ -1098,6 +1111,7 @@ describe("Upgrade workspace", () => {
   );
 
   it("marks an overdue submission inactive and requires a new schedule before review", async () => {
+    beforeJanuaryMaintenance();
     const evidence = await clusters.upgradeReadiness("CLU-live");
     const overdue = {
       planId: "UPG-overdue",
@@ -1179,6 +1193,7 @@ describe("Upgrade workspace", () => {
   });
 
   it("allows an authorized planner to reschedule another users overdue plan", async () => {
+    beforeJanuaryMaintenance();
     const evidence = await clusters.upgradeReadiness("CLU-live");
     const original = vi.mocked(clusters.upgradePlans).getMockImplementation()!;
     const plan = {
