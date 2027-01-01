@@ -76,14 +76,15 @@ def projected(document):
             after = {k: v for k, v in values.items() if k != "depends_on"}
             unknown = {"id": True}
             if kind == "aws_kms_alias":
-                after.pop("target_key_id")
+                target = after.pop("target_key_id")
                 unknown["target_key_id"] = True
                 refs.append(
                     {
                         "address": addr,
                         "expressions": {
                             "target_key_id": {
-                                "references": ["aws_kms_key.environment.key_id", "aws_kms_key.environment"]
+                                "constant_value": target,
+                                "references": ["aws_kms_key.environment.key_id", "aws_kms_key.environment"],
                             }
                         },
                     }
@@ -252,17 +253,24 @@ def test_no_unrequested_or_cross_environment_resources():
         )
 
 
-@pytest.mark.parametrize("change", ["alias", "key", "rotation", "extra", "replace", "policy"])
+@pytest.mark.parametrize(
+    "change", ["alias", "key", "literal", "mixed", "omitted", "rotation", "extra", "replace", "policy"]
+)
 def test_certification_rejects_substitution(change):
     doc = scoped(("KMS_KEY",)).document
     plan = projected(doc)
     key, alias = plan["resource_changes"]
+    target = plan["configuration"]["root_module"]["resources"][0]["expressions"]["target_key_id"]
     if change == "alias":
         alias["change"]["after"]["target_key_id"] = "existing-key"
     elif change == "key":
-        plan["configuration"]["root_module"]["resources"][0]["expressions"]["target_key_id"] = {
-            "references": ["other"]
-        }
+        target["references"] = ["aws_kms_key.other.key_id", "aws_kms_key.other"]
+    elif change == "literal":
+        target["constant_value"] = "existing-key"
+    elif change == "mixed":
+        target["constant_value"] += "-suffix"
+    elif change == "omitted":
+        target.pop("constant_value")
     elif change == "rotation":
         key["change"]["after"]["enable_key_rotation"] = False
     elif change == "extra":

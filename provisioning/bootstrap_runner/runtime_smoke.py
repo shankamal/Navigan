@@ -170,6 +170,19 @@ def offline_plan():
             scoped_plan = json.loads(run("show", "-json", "saved.tfplan"))
             facts = certify_resource_projection(scoped_plan, dedicated, VERSION)
             assert len(facts) == sum(len(entries) for entries in dedicated["resource"].values())
+            if "KMS_KEY" in kinds:
+                # Hold the reference list fixed and change only the JSON expression.
+                substituted = deepcopy(scoped_plan)
+                alias, = [r for r in substituted["configuration"]["root_module"]["resources"]
+                          if r["address"] == "aws_kms_alias.environment"]
+                alias["expressions"]["target_key_id"]["constant_value"] = "existing-key"
+                try:
+                    certify_resource_projection(substituted, dedicated, VERSION)
+                except BootstrapContractError as error:
+                    assert str(error) == "UNAPPROVED_KMS_TARGET"
+                else:
+                    raise AssertionError("Substituted alias target passed certification")
+                print("ISOLATED_ALIAS_SUBSTITUTION_REFUSED", flush=True)
             print("ISOLATED_DEDICATED_CREATES_CERTIFIED", *kinds, flush=True)
     finally:
         server.shutdown()

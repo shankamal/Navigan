@@ -272,14 +272,16 @@ def certify_resource_projection(plan, document, terraform_version):
         require(isinstance(after, dict) and isinstance(unknown, dict), "MISSING_PLAN_VALUES")
         fixed = {k: v for k, v in config.items() if k != "depends_on"}
         if typ == "aws_kms_alias":
-            # The new key's ID cannot be known at plan time. Validate the exact
-            # expression in the saved plan, never allow an existing target key.
-            refs = [x.get("expressions", {}).get("target_key_id") for x in
-                    plan.get("configuration", {}).get("root_module", {}).get("resources", [])
-                    if x.get("address") == addr]
-            require(len(refs) == 1 and isinstance(refs[0], dict) and set(refs[0]) == {"references"}
-                    and refs[0]["references"] in (["aws_kms_key.environment.key_id"],
-                        ["aws_kms_key.environment.key_id", "aws_kms_key.environment"])
+            # The pinned Terraform JSON loader reports both the literal
+            # interpolation and its traversal. Bind both to the new key.
+            target = "${aws_kms_key.environment.key_id}"
+            expressions = [x.get("expressions", {}).get("target_key_id") for x in
+                           plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                           if x.get("address") == addr]
+            require(fixed.get("target_key_id") == target and expressions == [{
+                        "constant_value": target,
+                        "references": ["aws_kms_key.environment.key_id", "aws_kms_key.environment"],
+                    }]
                     and unknown.get("target_key_id") is True and after.get("target_key_id") is None,
                     "UNAPPROVED_KMS_TARGET")
             fixed.pop("target_key_id")
