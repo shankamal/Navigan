@@ -1,5 +1,39 @@
 # Navigan active task
 
+## 1 January 2027 — Keep new environment requests independent
+
+The user approved fresh discovery for every Environment-2.0 request. A customer can create multiple environments on one or several cloud accounts. Each environment can host multiple clusters. See [local implementation and checks](ENVIRONMENT_V2_CREATION.md#independent-discovery-for-each-environment). Preserve shared resources, independent approval and account ownership controls.
+
+Next, obtain publication approval for one PR from `fix/environment-v2-fresh-discovery`, check the current main revision and run CI. Merge and PROD deployment require separate approvals. Keep Treadstone's expired certificate and request history intact. Replacing an approved expired plan is a separate decision.
+
+## 1 January 2027 — Treadstone recovery decision
+
+The [expiry diagnostic](ENVIRONMENT_V2_CREATION.md#treadstone-approved-plan-expired) is complete. Preserve the existing request, evidence and draft. Next decision is approval to implement a generic recovery path for plans that expire after independent approval and before customer authorization is confirmed. Do not reuse an expired plan or carry forward its approval. No rollout or customer action is authorized by this diagnostic.
+
+## 1 January 2027 — Confirm the existing Treadstone setup request
+
+Use the [read-only execution status check](ENVIRONMENT_V2_CREATION.md#treadstone-signed-in-discovery) for Treadstone-DMO-DEV2 in ap-south-1. Capture only the current execution status and certificate expiry. Keep the existing request and approvals intact. No customer authorization, AWS changes or new deployment are part of this diagnostic.
+
+## 1 January 2027 — Signed-in Environment-2.0 acceptance
+
+The [consolidated release](ENVIRONMENT_V2_CREATION.md#combined-prod-deployment-verified) is verified on PROD task 140. No rebuild, preview or deployment rerun is needed. Next, use an authorized Cloud Engineer session and permitted test customer at [Environment-2.0](https://navigan.click/environment-v2) for read-only discovery and both resource choices. Check missing items, rediscovery and the existing wizard. Use separate authorized test data and a different Platform Architect for the role and lifecycle checks. Keep customer provisioning, bootstrap execution and retirement of the existing workflow separate.
+
+## 1 January 2027 — PROD rollout authorized, awaiting WSL execution
+
+The user explicitly approved deploying the staged PR128 and PR129 release and completing post-deployment validation. Run the [approved deployment](ENVIRONMENT_V2_CREATION.md#approved-combined-prod-deployment) once in the original WSL account. No further approval or rebuild is needed within this scope. Review the reported checks and deployment receipt hash or diagnose the last checkpoint before taking any further action.
+
+## 1 January 2027 — Obtain separate approval to deploy PR128 and PR129
+
+Use the [completed consolidated preview](ENVIRONMENT_V2_CREATION.md#pr129-prod-preview-receipt). Preserve the WSL receipt and staged artifacts. No rebuild or second preview is needed. After approval, revalidate the receipt and live state, execute only the root change set, verify the Environment API on task 139, then roll out the pinned frontend and verify service health. Stop on drift. Authenticated acceptance remains pending.
+
+## 1 January 2027 — PR128 and PR129 consolidated PROD preview
+
+Both PRs have merged. Use the [new combined WSL preview](ENVIRONMENT_V2_CREATION.md#pr129-merge-and-consolidated-prod-preview) from the existing operator account. The previous standalone PR128 archive is superseded. Check the receipt and both unexecuted change sets, then obtain explicit rollout approval before any live change. Deploy the Environment API and verify it before switching the frontend to the single staged digest. Keep the original environment wizard, data and customer resources intact.
+
+## 1 January 2027 — PR129 passed CI, pending merge approval
+
+The approved publication and checks are complete. [PR #129](https://github.com/shankamal/Navigan/pull/129) is open against the PR128 merge. Preserve the verified head. Obtain separate merge approval, recheck both commits and CI, merge and verify main. Prepare one combined PROD build and deployment for PR128 and PR129 from that verified merge. The earlier standalone PR128 preview lacks the UI revision. Check the current PROD baseline against the last PR127 operator evidence before staging. Live rollout requires separate approval.
+
 ## 1 January 2027 — Review the two revised resource choices
 
 The user requested clear, prominent next actions for both Environment-2.0 discovery choices. Review screens 2 and 3 in the [local guidance revision](ENVIRONMENT_V2_CREATION.md#resource-guidance-after-pr128). The existing PR128 PROD preparation package contains the earlier wording. To include these changes in a single rollout, obtain publication approval, verify the new PR and CI, then obtain merge approval and prepare one updated release from the reviewed merge. Deployment requires separate approval.
