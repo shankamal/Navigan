@@ -36,6 +36,7 @@ import {
   Search,
   LayoutGrid,
   Layers3,
+  LayersPlus,
   LogOut,
   Menu,
   Network,
@@ -50,6 +51,7 @@ import {
   Settings,
 } from "lucide-react";
 import { useAuth } from "@/shared/auth/auth-provider";
+import type { PlatformRole } from "@/shared/auth/claims";
 import {
   hasPermission,
   isMigrationPreviewEnabled,
@@ -65,6 +67,7 @@ interface NavigationItem {
   label: string;
   icon: typeof Gauge;
   permission: PlatformPermission;
+  requiredRole?: PlatformRole;
   unavailable?: boolean;
   additionalPermissions?: readonly PlatformPermission[];
 }
@@ -124,6 +127,13 @@ const navigationGroups: ReadonlyArray<{
         label: "Environments",
         icon: Layers3,
         permission: "environment.view",
+      },
+      {
+        href: "/environment-v2",
+        label: "Environment-2.0",
+        icon: LayersPlus,
+        permission: "environment.create",
+        requiredRole: "CLOUD_ENGINEER",
       },
       {
         href: "/clusters",
@@ -209,6 +219,8 @@ function canViewItem(
   identity: ReturnType<typeof useAuth>["identity"],
   item: NavigationItem,
 ) {
+  if (item.requiredRole && !identity?.roles.includes(item.requiredRole))
+    return false;
   return (
     canViewNavigation(identity, item.permission) ||
     item.additionalPermissions?.some((permission) =>
@@ -258,6 +270,7 @@ function workspaceBreadcrumbs(pathname: string): BreadcrumbEntry[] {
     "settings-help": "Settings & Help",
     customers: "Customers",
     environments: "Environments",
+    "environment-v2": "Environment-2.0",
     "cloud-accounts": "Cloud Accounts",
     clusters: "Clusters",
     onboarding: "Cluster Onboarding",

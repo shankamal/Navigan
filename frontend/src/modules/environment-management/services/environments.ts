@@ -84,7 +84,12 @@ export const environments = {
   discoverAws: async (
     input:
       | AwsDiscoveryInput
-      | { customerId: string; connectionId: string; regions: string[] },
+      | {
+          customerId: string;
+          connectionId: string;
+          regions: string[];
+          inventoryOnly?: true;
+        },
   ) =>
     parseResponse(
       awsDiscoverySchema,

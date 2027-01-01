@@ -195,6 +195,35 @@ describe("Application shell permissions", () => {
     expect(screen.queryByText("Sign out")).not.toBeInTheDocument();
   });
 
+  it("selects Environment-2.0 independently of the existing environment workflow", () => {
+    pathname = "/environment-v2";
+    render(<AppShell>Content</AppShell>);
+    const link = screen.getByRole("link", { name: "Environment-2.0" });
+    expect(link).toHaveAttribute("href", pathname);
+    expect(link).toHaveAttribute("aria-current", "page");
+    expect(
+      screen.getByRole("link", { name: "Environments" }),
+    ).not.toHaveAttribute("aria-current");
+    expect(
+      screen.getByRole("navigation", { name: "Breadcrumb" }),
+    ).toHaveTextContent("Environment-2.0");
+  });
+
+  it.each([
+    architect,
+    { ...engineer, privileges: ["environment.view"] },
+    { ...architect, privileges: ["environment.create"] },
+  ])(
+    "hides Environment-2.0 without both engineering role and create access",
+    (profile) => {
+      identity = profile;
+      render(<AppShell>Content</AppShell>);
+      expect(
+        screen.queryByRole("link", { name: "Environment-2.0" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   it("keeps the owning management module selected on a nested engineer route", () => {
     pathname = "/environments/new";
     render(<AppShell>Content</AppShell>);

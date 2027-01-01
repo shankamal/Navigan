@@ -1,4 +1,5 @@
 "use client";
+import { hasPermission } from "@/shared/auth/permissions";
 import "./environment-workspace.css";
 import styles from "./environment-details-studio.module.css";
 import {
@@ -123,12 +124,25 @@ export function EnvironmentDetails({ id }: { id: string }) {
   if (query.error)
     return <ErrorNotice error={query.error} onRetry={() => query.refetch()} />;
   const env = query.data!;
+  const guided =
+    !env.approvedVersion &&
+    (env.configuration.extensions as Record<string, unknown> | undefined)
+      ?.creationWorkflow === "environment-v2";
   const editable =
     ["DRAFT", "REJECTED"].includes(env.status) &&
-    identity?.roles.includes("CLOUD_ENGINEER");
+    identity?.roles.includes("CLOUD_ENGINEER") &&
+    (!guided ||
+      (hasPermission(identity, "environment.edit") &&
+        hasPermission(identity, "environment.create")));
   const actions = allowedActions(env, identity);
+  const ownSubmission =
+    guided &&
+    (identity?.subject === env.createdBy ||
+      identity?.subject === env.workflow.submitted?.by);
   const decisionActions = actions.filter(
-    (item) => !["submit", "resubmit", "revise"].includes(item),
+    (item) =>
+      !["submit", "resubmit", "revise"].includes(item) &&
+      !(ownSubmission && ["review", "approve", "reject"].includes(item)),
   );
   const lifecycleStatus =
     env.status === "UNDER_REVIEW" ? "SUBMITTED" : env.status;
@@ -169,7 +183,11 @@ export function EnvironmentDetails({ id }: { id: string }) {
             {editable && (
               <Link
                 className="button button-primary"
-                href={`/environments/${id}/edit`}
+                href={
+                  guided
+                    ? `/environment-v2?draft=${encodeURIComponent(id)}`
+                    : `/environments/${id}/edit`
+                }
               >
                 <Pencil size={16} aria-hidden="true" />{" "}
                 {env.approvedVersion ? "Continue revision" : "Continue setup"}
@@ -191,6 +209,39 @@ export function EnvironmentDetails({ id }: { id: string }) {
           </>
         }
       />
+      {guided && (
+        <div className="notice">
+          <div>
+            <strong>
+              {
+                {
+                  DRAFT: "Draft saved",
+                  REJECTED: "Changes requested",
+                  SUBMITTED: "Awaiting independent review",
+                  UNDER_REVIEW: "Review in progress",
+                  APPROVED: "Awaiting activation",
+                }[env.status as string]
+              }
+            </strong>
+            <p>
+              {["DRAFT", "REJECTED"].includes(env.status)
+                ? editable
+                  ? "Continue setup to refresh inventory and review your choices."
+                  : "A Cloud Engineer can update and submit this environment."
+                : env.status === "APPROVED"
+                  ? "A Platform Architect can now activate this environment for cluster setup."
+                  : "A different Platform Architect must review the submitted baseline before activation."}
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Refresh status
+          </Button>
+        </div>
+      )}
       <EnvironmentContext env={env} />
       {env.cloudProvider === "AWS" && (
         <AccountPlanNotice
@@ -247,7 +298,7 @@ export function EnvironmentDetails({ id }: { id: string }) {
       <details
         ref={governance}
         className="environment-governance-controls"
-        open={!!action}
+        open={!!action || (guided && decisionActions.length > 0)}
       >
         <summary>Lifecycle and governance actions</summary>{" "}
         <section className="panel environment-command-center">

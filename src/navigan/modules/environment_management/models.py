@@ -149,6 +149,9 @@ class RegisteredAwsDiscoveryRequest(Model):
     customerId: str = Field(pattern=r"^CUS-[A-Za-z0-9-]+$", max_length=50)
     connectionId: str = Field(pattern=r"^CAC-[a-f0-9]{32}$")
     regions: list[str] = Field(min_length=1, max_length=5)
+    inventoryOnly: bool = Field(
+        default=False, description="Read inventory without registering a provisioning External ID."
+    )
 
     @model_validator(mode="after")
     def valid_regions(self):
