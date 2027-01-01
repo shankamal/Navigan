@@ -95,7 +95,7 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
     require(payload["historicalOwnership"] is bool(proof), "OWNERSHIP_RECONCILIATION_REQUIRED")
     client = platform.client("secretsmanager", region_name=platform_region)
     if request.get("dedicatedEnvironment"):
-        require(phase == "PLAN" and not payload["provisioningSecret"] and not payload["existingKmsKeyArn"],
+        require((phase == "PLAN" or request.get("dedicatedApply") is True) and not payload["provisioningSecret"] and not payload["existingKmsKeyArn"],
                 "DEDICATED_PLAN_ONLY")
         external_id = None
     else:
@@ -121,7 +121,8 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
             approved_lineage_exists=False, mandatory_names_present=False, retirement_proof=proof)
     else:
         managed = payload["managedPolicyRecords"]
-        template = apply_template(binding, document, managed, dispatch.worker_role_arn, grant_id, issued, expiry)
+        template = apply_template(binding, document, managed, dispatch.worker_role_arn, grant_id, issued, expiry,
+                                  dedicated=request.get("dedicatedApply") is True)
     require(digest(template) == payload["grantTemplateSha256"], "GRANT_TEMPLATE_CHANGED")
     customer = assume_customer(platform.client("sts", region_name=binding.region), binding, phase, grant_id,
                                session_factory=session_factory, expires_at=expiry, now=clock())

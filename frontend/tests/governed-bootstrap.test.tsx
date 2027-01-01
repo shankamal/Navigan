@@ -26,6 +26,7 @@ function mount(
   mode: "engineer" | "architect" = "engineer",
   reviewer = "pa",
   dedicatedEnvironment?: string,
+  onVerified?: () => void,
 ) {
   return render(
     <QueryClientProvider
@@ -47,6 +48,7 @@ function mount(
         requester="ce"
         reviewer={reviewer}
         dedicatedEnvironment={dedicatedEnvironment}
+        onVerified={onVerified}
         fallback={<p>Legacy instructions</p>}
       />
     </QueryClientProvider>,
@@ -557,4 +559,88 @@ it("keeps the recovery action hidden for self-review and ineligible expired requ
     screen.queryByText("Open customer authorization"),
   ).not.toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
+});
+
+const executable = {
+  enabled: true,
+  dedicatedEnvironment: "Retail",
+  dedicatedApply: true,
+  status: "READY_TO_APPLY",
+  version: 7,
+  certificate: cert,
+};
+
+it("requires a deliberate confirmation of the certified dedicated apply", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: executable });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: { ...executable, status: "APPLY_RUNNING", version: 9 },
+  });
+  mount("engineer", "pa", "Retail");
+  const apply = await screen.findByRole("button", {
+    name: "Apply approved Terraform plan",
+  });
+  expect(apply).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText(/I confirm the account/));
+  fireEvent.click(apply);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringContaining("/execution"), {
+      action: "start",
+      version: 7,
+    }),
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("blocks expired dedicated Apply even when AWS access was confirmed", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      ...executable,
+      certificate: { ...cert, expiresAt: "2021-01-01T00:00:00Z" },
+    },
+  });
+  mount("engineer", "pa", "Retail");
+  expect(await screen.findByText(/This certificate has expired/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Apply approved/ })).toBeNull();
+});
+
+it("automatically verifies a finished dedicated run once and requests fresh discovery", async () => {
+  const verified = vi.fn();
+  const complete = { ...executable, status: "COMPLETED", version: 11 };
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({
+      data: { ...executable, status: "VERIFY_REQUIRED", version: 10 },
+    })
+    .mockResolvedValue({ data: complete });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValue({ data: complete });
+  mount("engineer", "pa", "Retail", verified);
+  await waitFor(() => expect(verified).toHaveBeenCalledTimes(1));
+  expect(post).toHaveBeenCalledWith(expect.stringContaining("/execution"), {
+    action: "verify",
+    version: 10,
+  });
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("offers a manual verification retry after AWS lag without repeating Apply", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: { ...executable, status: "VERIFY_REQUIRED", version: 10 },
+  });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockRejectedValue(new Error("Not yet visible"));
+  mount("engineer", "pa", "Retail");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Verify AWS prerequisites" }),
+    ).toBeEnabled(),
+  );
+  expect(post).toHaveBeenCalledWith(expect.stringContaining("/execution"), {
+    action: "verify",
+    version: 10,
+  });
+  expect(screen.queryByRole("button", { name: /Apply approved/ })).toBeNull();
 });

@@ -196,6 +196,7 @@ for method, suffix, model in operations:
                     "environmentType",
                     "status",
                     "region",
+                    "creationWorkflow",
                     "createdBy",
                     "createdFrom",
                     "createdTo",
@@ -329,7 +330,7 @@ for method, suffix, model, result in [
 # Terraform source can be supplied by the client.
 components["CreateBootstrapRemediation"].update({
     "description": "To request a dedicated plan, include both dedicated fields and only the missing EKS roles "
-                   "and KMS key with their matching generated names and actions. No execution is authorized.",
+                   "and KMS key with their matching generated names and actions. dedicatedApply enables separate certified execution review. No execution is authorized.",
     "dependentRequired": {"dedicatedEnvironment": ["dedicatedConnectionId"],
                           "dedicatedConnectionId": ["dedicatedEnvironment"]},
 })
@@ -346,6 +347,7 @@ paths["/api/v1/environments/bootstrap-remediations"] = {"post": {
                     "type": "object", "required": ["requestId", "version", "status"],
                     "properties": {"requestId": {"type": "string"}, "version": {"type": "integer"},
                                    "status": {"const": "REQUESTED"},
+                                   "dedicatedApply": {"type": "boolean"},
                                    "dedicatedEnvironment": {"type": ["string", "null"]},
                                    "dedicatedConnectionId": {"type": ["string", "null"]}}}}}},
         **{code: {"description": "Request unavailable, invalid or not authorized",
@@ -410,6 +412,7 @@ components["GovernedBootstrapExecution"] = {
                             "READY_TO_APPLY", "APPLY_STARTING", "APPLY_RUNNING", "VERIFY_REQUIRED",
                             "COMPLETED", "REJECTED", "FAILED", "RECONCILIATION_REQUIRED"]},
         "version": {"type": "integer", "minimum": 1},
+        "dedicatedApply": {"type": "boolean"},
         "dedicatedEnvironment": {"type": "string"},
         "requestVersion": {"type": "integer", "minimum": 1},
         "freshPlanReview": {"type": "object", "required": ["status", "reviewId", "canRequest"],

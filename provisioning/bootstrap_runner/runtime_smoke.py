@@ -88,11 +88,11 @@ def write_config(value):
     (ROOT / "main.tf.json").write_text(json.dumps(value, sort_keys=True))
 
 
-def dedicated_document(kinds):
+def dedicated_document(kinds, executable=False):
     region, environment = "ap-south-1", "Payments-DEV3"
     names = dedicated_names(CUSTOMER, ACCOUNT, region, environment)
     return spec({"accountId": ACCOUNT, "region": region, "customerId": CUSTOMER,
-                 "requestId": "BRQ-" + "b" * 32, "dedicatedEnvironment": environment,
+                 "requestId": "BRQ-" + "b" * 32, "dedicatedEnvironment": environment, "dedicatedApply": executable,
                  "dedicatedConnectionId": "CAC-" + "c" * 32,
                  "missingResources": list(kinds), "requestedActions": [DEDICATED_ACTIONS[k] for k in kinds],
                  "desiredResources": {k: names[k] for k in kinds}}, {}, None, None, PROVIDER_VERSION)
@@ -157,8 +157,10 @@ def offline_plan():
         else:
             raise AssertionError("Unexpected action passed certification")
         print("ISOLATED_PROVIDER_SAVED_PLAN_CERTIFIED EIGHT_CREATE_ONLY_RESOURCES", flush=True)
-        for kinds in [tuple(DEDICATED_ACTIONS), *((kind,) for kind in DEDICATED_ACTIONS)]:
-            dedicated = dedicated_document(kinds)
+        from itertools import combinations
+        cases = [(kinds, True) for size in (1, 2, 3) for kinds in combinations(DEDICATED_ACTIONS, size)]
+        for kinds, executable in [(tuple(DEDICATED_ACTIONS), False), *cases]:
+            dedicated = dedicated_document(kinds, executable)
             scoped = deepcopy(dedicated)
             scoped["terraform"].pop("backend")
             scoped["provider"] = fixture["provider"]

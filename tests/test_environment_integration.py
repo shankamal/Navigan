@@ -119,11 +119,25 @@ def test_guided_environment_draft_resubmission_and_activation():
     status, draft, _ = call("POST", body={
         "customerId": customer, "environmentName": "Environment setup", "environmentType": "TEST",
         "cloudProvider": "AWS", "kubernetesDistribution": "EKS", "configurationSchemaVersion": "1.0",
-        "configuration": {"extensions": {**marker, "wizardDraft": intent}},
+        "configuration": {"extensions": {**marker, "wizardDraft": intent, "bootstrapRequest":{
+            **{k:v for k,v in intent.items() if k != "strategy"}, "requestId":"BRQ-" + uuid.uuid4().hex,
+        }}},
     })
     assert status == 201 and draft["status"] == "DRAFT"
     path = "/" + draft["environmentId"]
     assert call("GET", path)[1]["configuration"]["extensions"]["wizardDraft"] == intent
+    legacy = call("POST", body={
+        "customerId":customer, "environmentName":"Legacy setup", "environmentType":"TEST",
+        "cloudProvider":"AWS", "kubernetesDistribution":"EKS", "configurationSchemaVersion":"1.0",
+        "configuration":{},
+    })
+    assert legacy[0] == 201
+    filters = {"customerId":customer, "status":"DRAFT", "creationWorkflow":"environment-v2",
+               "sort":"updatedAt,desc", "pageSize":"1"}
+    listing = call("GET",query=filters)
+    assert listing[0] == 200 and [v["environmentId"] for v in listing[1]["items"]] == [draft["environmentId"]]
+    assert not call("GET",query={**filters,"page":"1"})[1]["items"]
+    assert not call("GET",query=filters,platform=False,actor="outsider")[1]["items"]
     assert call("POST", path + "/submit", {"version": draft["version"]})[0] == 422
     complete = {**baseline, "extensions": {**baseline.get("extensions", {}), **marker}}
     status, row, _ = call("PUT", path, {"version": draft["version"], "configuration": complete})

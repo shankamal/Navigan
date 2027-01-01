@@ -31,7 +31,7 @@ MAX_RESULT_BYTES = 2 * 1024 * 1024
 NOW = lambda: datetime.now(timezone.utc).replace(microsecond=0)
 
 
-def check_dedicated_inventory(request, inventory):
+def check_dedicated_inventory(request, inventory, *, verified=False):
     """Require the exact set of absent dedicated names, never replace an ineligible match."""
     names = dedicated_scope(request)
     regions = inventory["regions"]
@@ -52,7 +52,10 @@ def check_dedicated_inventory(request, inventory):
             missing.add(kind)
         else:
             require(len(matches) == 1 and matches[0].get("eligibility") == "READY", "DEDICATED_NAME_CONFLICT")
-    require(missing and missing == set(request["missingResources"]), "DEDICATED_INVENTORY_CHANGED")
+    if verified:
+        require(not missing, "BOOTSTRAP_VERIFICATION_INCOMPLETE")
+    else:
+        require(missing and missing == set(request["missingResources"]), "DEDICATED_INVENTORY_CHANGED")
 
 
 def governed_run(db, *, request_id=None, account_id=None, customer_id=None):
@@ -97,7 +100,7 @@ def verify_role_inventory(iam, binding, document, evidence):
     via existing discovery permissions. Full inline-policy evidence is
     independently checked by the dedicated APPLY worker, not discovery.
     """
-    roles = document["resource"]["aws_iam_role"]
+    roles = document["resource"].get("aws_iam_role", {})
     require(len(evidence) == len(roles), "CREATED_ROLE_MISMATCH")
     facts = {r["roleArn"]: r for r in evidence}
     require(len(facts) == len(roles), "CREATED_ROLE_MISMATCH")
@@ -391,6 +394,7 @@ class GovernedBootstrap:
             if request.get("dedicatedEnvironment"):
                 return {"enabled": True, "status": "NOT_STARTED", "requestVersion": request["version"],
                         "dedicatedEnvironment": request["dedicatedEnvironment"],
+                        "dedicatedApply": bool(request.get("dedicatedApply")),
                         "blocker": None if connection and connection["connection_id"] == request["dedicatedConnectionId"]
                         else "VERIFIED_CONNECTION_REQUIRED"}
             facts = ownership_facts(db, request, connection) if connection else None
@@ -415,6 +419,7 @@ class GovernedBootstrap:
                   "requestVersion": request["version"], "planGeneration": row["plan_generation"]}
         if request.get("dedicatedEnvironment"):
             result["dedicatedEnvironment"] = request["dedicatedEnvironment"]
+            result["dedicatedApply"] = bool(request.get("dedicatedApply"))
         cert = record(db, "bootstrap_execution_certificates", binding.request_id)
         if cert:
             result["certificate"] = {"sha256": cert["certificate_sha256"], "planSha256": cert["plan_sha256"],
@@ -427,7 +432,9 @@ class GovernedBootstrap:
                     "reviewId": str(review["history_id"]) if review else "0",
                     "canRequest": self.principal.user_id == request["requestedBy"],
                 }
-            if row["status"] == "PLAN_READY" and cert["expires_at"] > self.clock():
+            if (row["status"] == "PLAN_READY" or (request.get("dedicatedApply") and row["status"] in {
+                "AWAITING_APPLY_AUTHORIZATION", "READY_TO_APPLY"
+            })) and cert["expires_at"] > self.clock():
                 _, certificate, _, evidence = self.certified(db, binding)
                 facts = evidence["resources"]
                 require(isinstance(facts, list) and len(facts) == certificate.resource_count,
@@ -658,7 +665,8 @@ class GovernedBootstrap:
                 external_id=value, existing_kms_key_arn=inputs["kms_key_arn"], now=issued, expires_at=expiry,
                 historical_ownership=bool(inputs.get("ownership_proof")), approved_lineage_exists=False,
                 mandatory_names_present=False, retirement_proof=inputs.get("ownership_proof"))
-        return apply_template(b, document, managed, self.release[phase]["workerRoleArn"], value, issued, expiry)
+        return apply_template(b, document, managed, self.release[phase]["workerRoleArn"], value, issued, expiry,
+                              dedicated=request.get("dedicatedApply") is True)
 
     def authorize(self, db, request, conn, row, b, inputs, document):
         phase = {"AWAITING_PLAN_AUTHORIZATION": "PLAN", "AWAITING_APPLY_AUTHORIZATION": "APPLY"}.get(row["status"])
@@ -696,6 +704,7 @@ class GovernedBootstrap:
         renewing = phase == "PLAN" and row["plan_generation"] > 1
         response = authorization_response(None if renewing else self.artifacts.s3, binding=b, phase=phase, template=template,
                 expected_digest=grant["template_sha256"], bucket=self.release["bucket"],
+                dedicated_resources=request["missingResources"] if request.get("dedicatedApply") else None,
                 bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"])
         if renewing:
             response["stackUpdateRequired"] = True
@@ -721,7 +730,9 @@ class GovernedBootstrap:
                    "grantSecret": grant["grant_secret"], "grantIssuedAt": grant["issued_at"].isoformat(),
                    "grantExpiresAt": grant["expires_at"].isoformat(), "grantTemplateSha256": grant["template_sha256"]}
         if request.get("dedicatedEnvironment"):
-            require(phase == "PLAN", "DEDICATED_PLAN_ONLY")
+            require(phase == "PLAN" or request.get("dedicatedApply") is True, "DEDICATED_PLAN_ONLY")
+            if request.get("dedicatedApply"):
+                payload["request"]["dedicatedApply"] = True
             payload["request"].update(dedicatedEnvironment=request["dedicatedEnvironment"],
                                       dedicatedConnectionId=request["dedicatedConnectionId"])
         if phase == "PLAN":
@@ -814,6 +825,23 @@ class GovernedBootstrap:
     def verify(self, db, repo, service, request, conn, row, b, inputs, document, ledger):
         from .provisioning_options import register_provisioning_external_id
         require(row["status"] == "VERIFY_REQUIRED", "INVALID_BOOTSTRAP_TRANSITION")
+        approved_apply = record(db, "bootstrap_execution_attempts", b.request_id, phase="APPLY")
+        require(approved_apply is not None, "BOOTSTRAP_APPLY_RESULT_MISSING")
+        dispatch = dispatch_from(b, approved_apply)
+        applied = record(db, "bootstrap_execution_results", b.request_id, attempt_id=dispatch.attempt_id)
+        require(applied is not None, "BOOTSTRAP_APPLY_RESULT_MISSING")
+        evidence, _, _ = self.artifacts.read(dispatch.result_key, applied["artifact_version"], applied["result_sha256"])
+        if request.get("dedicatedApply"):
+            inv = self.inventory(repo, conn, request, role_verifier=lambda iam:
+                                 verify_role_inventory(iam, b, document, evidence["evidence"]["roles"]))
+            check_dedicated_inventory(request, inv, verified=True)
+            alias = request["desiredResources"].get("KMS_KEY")
+            if alias:
+                key = evidence["evidence"]["stateEvidence"].get("keyArn")
+                require(key and any(k.get("aliasName") == alias and k.get("keyArn") == key
+                                    for k in inv["regions"][0]["kmsKeys"]), "CREATED_KEY_MISMATCH")
+            self.complete(db, service, request, inv, b, row, ledger)
+            return
         external = self.artifacts.read_secret(inputs["provisioning_secret"])
         # Prove current actual role trust before registering the provisioner's
         # external ID. Do not create or overwrite a secret on a failed probe.
@@ -826,12 +854,6 @@ class GovernedBootstrap:
         live = session.client("sts").get_caller_identity()
         require(live["Account"] == b.account_id and live["Arn"].startswith(
             f"arn:aws:sts::{b.account_id}:assumed-role/NaviganProvisioningRole/"), "PROVISIONING_ROLE_MISMATCH")
-        approved_apply = record(db, "bootstrap_execution_attempts", b.request_id, phase="APPLY")
-        require(approved_apply is not None, "BOOTSTRAP_APPLY_RESULT_MISSING")
-        dispatch = dispatch_from(b, approved_apply)
-        applied = record(db, "bootstrap_execution_results", b.request_id, attempt_id=dispatch.attempt_id)
-        require(applied is not None, "BOOTSTRAP_APPLY_RESULT_MISSING")
-        evidence, _, _ = self.artifacts.read(dispatch.result_key, applied["artifact_version"], applied["result_sha256"])
         role_arn = f"arn:aws:iam::{b.account_id}:role/NaviganProvisioningRole"
         role_ids = [r["roleId"] for r in evidence["evidence"]["roles"] if r["roleArn"] == role_arn]
         require(len(role_ids) == 1 and live["UserId"].split(":")[0] == role_ids[0],
@@ -845,6 +867,9 @@ class GovernedBootstrap:
         require(set(missing) <= {"EXTERNAL_ID_SECRET"}, "BOOTSTRAP_VERIFICATION_INCOMPLETE")
         registered = register_provisioning_external_id(b.customer_id, b.account_id, external, self.aws)
         inv["provisioningSecrets"] = [r for r in inv["provisioningSecrets"] if r["name"] != registered["name"]] + [registered]
+        self.complete(db, service, request, inv, b, row, ledger)
+
+    def complete(self, db, service, request, inv, b, row, ledger):
         found, missing = service._verification_result(request, inv)
         require(not missing, "BOOTSTRAP_VERIFICATION_INCOMPLETE")
         ledger.verify(True, digest(found), row["version"])
@@ -875,8 +900,10 @@ class GovernedBootstrap:
         with self.tx() as db:
             repo, service, request, conn = self.scope(db, request_id, write=True)
             dedicated = bool(request.get("dedicatedEnvironment"))
+            executable = dedicated and request.get("dedicatedApply") is True
             if dedicated:
-                require(action in {"initializeDedicated", "authorization", "confirm", "start", "refresh"},
+                require(action in {"initializeDedicated", "authorization", "confirm", "start", "refresh"}
+                        or (executable and action in {"decide", "verify"}),
                         "DEDICATED_PLAN_ONLY")
             if not architect:
                 require(request["requestedBy"] == self.principal.user_id or self.principal.platform_scope,
@@ -898,6 +925,15 @@ class GovernedBootstrap:
                 }:
                     self.renewal_checks(repo, request, conn, b, inputs)
                 ledger = BootstrapLedger(db, b, self.principal.user_id)
+                if executable and row["status"] in {"AWAITING_APPLY_AUTHORIZATION", "READY_TO_APPLY"} and action in {
+                    "authorization", "confirm", "start"
+                }:
+                    approval = record(db, "bootstrap_execution_approvals", request_id)
+                    require(approval and approval["approved_by"] != self.principal.user_id,
+                            "INDEPENDENT_EXECUTION_APPROVAL_REQUIRED")
+                    self.certified(db, b)
+                    if action == "authorization":
+                        check_dedicated_inventory(request, self.inventory(repo, conn, request))
                 if action == "authorization":
                     return self.authorize(db, request, conn, row, b, inputs, document)
                 if action == "confirm":
@@ -908,26 +944,35 @@ class GovernedBootstrap:
                     ledger.confirm_authorization(phase, row["version"], grant["template_sha256"])
                 if action == "start":
                     if dedicated:
-                        require(row["status"] == "READY_TO_PLAN", "DEDICATED_PLAN_ONLY")
+                        require(row["status"] == "READY_TO_PLAN" or (executable and row["status"] == "READY_TO_APPLY"),
+                                "DEDICATED_PLAN_ONLY")
                         check_dedicated_inventory(request, self.inventory(repo, conn, request))
                     pending = self.stage(db, request, conn, row, b, inputs, ledger)
                 if action == "refresh":
                     if dedicated:
-                        require(row["status"] == "PLAN_RUNNING", "DEDICATED_PLAN_ONLY")
+                        require(row["status"] == "PLAN_RUNNING" or (executable and row["status"] == "APPLY_RUNNING"),
+                                "DEDICATED_PLAN_ONLY")
                         self.refresh(db, row, ledger, b, dedicated_document=document)
                         state = run_row(db, request)["status"]
-                        if state in {"PLAN_READY", "FAILED"}:
+                        if state == "FAILED" or (state == "PLAN_READY" and not executable):
                             # Close only the planning request. This is never verification of AWS changes.
                             db.execute("UPDATE " + SCHEMA + "bootstrap_remediation_requests "
                                        "SET status=%s, version=version+1 WHERE request_id=%s AND status='APPROVED'",
                                        ["COMPLETED" if state == "PLAN_READY" else "FAILED", request_id])
-                            service._history(request_id, "DEDICATED_" + state, {"planOnly": True})
+                            service._history(request_id, "DEDICATED_" + state, {"planOnly": not executable})
                     else:
                         self.refresh(db, row, ledger, b)
                 if action == "decide":
                     self.certified(db, b)
+                    if executable and body["approved"] is True:
+                        check_dedicated_inventory(request, self.inventory(repo, conn, request))
                     ledger.decide_plan(approved=body["approved"], certificate_sha256=body["certificateSha256"],
                         expected_version=row["version"], reason=body["reason"], requester=request["requestedBy"], now=self.clock())
+                    if executable and body["approved"] is False:
+                        db.execute("UPDATE " + SCHEMA + "bootstrap_remediation_requests "
+                                   "SET status='REJECTED', version=version+1 WHERE request_id=%s AND status='APPROVED'",
+                                   [request_id])
+                        service._history(request_id, "DEDICATED_APPLY_REJECTED", {"reason": body["reason"]})
                 if action == "verify":
                     self.verify(db, repo, service, request, conn, row, b, inputs, document, ledger)
         if pending:

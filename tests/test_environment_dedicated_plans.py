@@ -1,6 +1,8 @@
 """Environment-2.0 planning tests. No AWS sessions, provisioning or Terraform apply."""
 
 from copy import deepcopy
+import json
+from navigan.modules.environment_management.bootstrap_apply_authorization import apply_template
 from dataclasses import replace
 from itertools import combinations
 from unittest.mock import patch
@@ -77,6 +79,9 @@ def projected(document):
             unknown = {"id": True}
             if kind == "aws_kms_key":
                 after["timeouts"] = None
+                if "policy" not in values:
+                    refs.append({"address": addr, "expressions": {}})
+                    unknown["policy"] = True
             if kind == "aws_kms_alias":
                 target = after.pop("target_key_id")
                 unknown["target_key_id"] = True
@@ -323,3 +328,117 @@ def test_worker_refuses_alias_that_appeared_after_approval():
             module_class=f.module_class,
         )
     f.module.create_plan.assert_not_called()
+
+
+def executable(missing):
+    f = scoped(missing)
+    f.request["dedicatedApply"] = True
+    f.document = spec(f.request, {}, None, None, worker.PROVIDER_VERSION)
+    f.binding = replace(f.binding, expected_spec_sha256=digest(f.document))
+    f.plan = projected(f.document)
+    f.module.decode.return_value = f.plan
+    resources = f.document["resource"]
+    f.managed = {
+        p["policy_arn"]: f.managed[p["policy_arn"]]
+        for p in resources.get("aws_iam_role_policy_attachment", {}).values()
+    }
+    f.certificate = replace(
+        f.certificate,
+        binding_sha256=f.binding.identity,
+        plan_json_sha256=digest(f.plan),
+        resource_count=len(f.plan["resource_changes"]),
+        managed_policy_sha256=digest(f.managed),
+    )
+    f.session.client.side_effect = lambda name, **kw: {"iam": f.iam, "kms": f.kms_client}[name]
+    f.kms_client.get_paginator.return_value.paginate.return_value = [{"Aliases": []}]
+    f.artifacts.verify_state.return_value = {"sha256": "a" * 64, "version": "state-version", "keyArn": f.kms}
+    if "KMS_KEY" in missing:
+        f.kms_client.describe_key.return_value["KeyMetadata"]["MultiRegion"] = False
+        tags = resources["aws_kms_key"]["environment"]["tags"]
+        f.kms_client.list_resource_tags.return_value = {
+            "Tags": [{"TagKey": k, "TagValue": v} for k, v in tags.items()]
+        }
+        f.kms_client.get_key_rotation_status.return_value = {
+            "KeyRotationEnabled": True,
+            "RotationPeriodInDays": 365,
+        }
+        f.kms_client.get_key_policy.return_value = {
+            "Policy": json.dumps(
+                {
+                    "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Principal": {"AWS": "arn:aws:iam::" + f.account + ":root"},
+                            "Action": "kms:*",
+                            "Resource": "*",
+                        }
+                    ]
+                }
+            )
+        }
+    return f
+
+
+@pytest.mark.parametrize("missing", SUBSETS)
+def test_apply_binds_only_certified_dedicated_subset(missing):
+    f = executable(missing)
+    template = apply_template(
+        f.binding,
+        f.document,
+        f.managed,
+        "arn:aws:iam::900000000000:role/ApplyWorker",
+        "y" * 64,
+        f.now,
+        f.expiry,
+        dedicated=True,
+    )
+    resources = template["Resources"]
+    assert set(resources) == ({"ApplyRole", "NodeBoundary"} if "EKS_NODE_ROLE" in missing else {"ApplyRole"})
+    grant = resources["ApplyRole"]["Properties"]["Policies"][0]["PolicyDocument"]
+    for denied in [
+        "iam:PassRole",
+        "iam:PutRolePolicy",
+        "kms:PutKeyPolicy",
+        "kms:Decrypt",
+        "kms:UpdateAlias",
+        "kms:ScheduleKeyDeletion",
+        "secretsmanager:",
+        "NaviganProvisioningRole",
+        "iam:DeleteRole",
+    ]:
+        assert denied not in str(grant)
+    assert ("kms:CreateKey" in str(grant)) == ("KMS_KEY" in missing)
+    if "KMS_KEY" in missing:
+        tags = f.document["resource"]["aws_kms_key"]["environment"]["tags"]
+        expected = {"aws:ResourceTag/" + k: v for k, v in tags.items()}
+        rotate = next(g for g in grant["Statement"] if "kms:EnableKeyRotation" in g.get("Action", []))
+        tag = next(g for g in grant["Statement"] if g.get("Action") == "kms:TagResource")
+        assert rotate["Condition"]["StringEquals"] == expected
+        assert tag["Condition"]["Null"] == {k: "true" for k in expected}
+    assert f.binding.request_id in str(grant)
+    result = f.apply(external_id=None, kms_key_arn=None)
+    assert result["outcome"] == "VERIFY_REQUIRED"
+    f.module.execute.assert_called_once_with(f.raw)
+    f.module.create_plan.assert_not_called()
+
+
+def test_dedicated_key_binding_drift_before_and_after_execution():
+    f = executable(("KMS_KEY",))
+    alias = f.request["desiredResources"]["KMS_KEY"]
+    f.kms_client.get_paginator.return_value.paginate.side_effect = [
+        [{"Aliases": []}],
+        [{"Aliases": [{"AliasName": alias}]}],
+    ]
+    with pytest.raises(BootstrapContractError, match="DEDICATED_ALIAS_ALREADY_EXISTS"):
+        f.apply(external_id=None, kms_key_arn=None)
+    f.module.execute.assert_not_called()
+    f = executable(("KMS_KEY",))
+    f.kms_client.get_key_rotation_status.return_value = {"KeyRotationEnabled": False}
+    with pytest.raises(BootstrapContractError, match="CREATED_KEY_MISMATCH"):
+        f.apply(external_id=None, kms_key_arn=None)
+    f.module.execute.assert_called_once_with(f.raw)
+    f.plan["configuration"]["root_module"]["resources"][0]["expressions"]["policy"] = {
+        "constant_value": "bad"
+    }
+    with pytest.raises(BootstrapContractError, match="UNAPPROVED_KEY_POLICY"):
+        certify_resource_projection(f.plan, f.document, f.binding.terraform_version)

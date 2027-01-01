@@ -13,9 +13,14 @@ import {
 import { ProviderBadges } from "@/modules/customer-management/components/customer-badges";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
-import { Button, ErrorNotice, PageHeading } from "@/shared/components/ui";
+import {
+  Button,
+  ErrorNotice,
+  PageHeading,
+  formatDateTime,
+} from "@/shared/components/ui";
 import { useWorkspaceScope } from "@/shared/components/workspace-scope-context";
-import { useMetadata, useEnvironment } from "../hooks/queries";
+import { useMetadata, useEnvironment, useEnvironments } from "../hooks/queries";
 import {
   awsRegions,
   cloudConnections,
@@ -44,19 +49,35 @@ const steps = [
   "Review and submit",
 ];
 
-export function EnvironmentV2({ draftId }: { draftId?: string }) {
+export function EnvironmentV2({
+  draftId,
+  showDrafts,
+  savedId,
+}: {
+  draftId?: string;
+  showDrafts?: boolean;
+  savedId?: string;
+}) {
   const { identity } = useAuth();
   const { customerId } = useWorkspaceScope();
   if (
     !identity?.roles.includes("CLOUD_ENGINEER") ||
     !hasPermission(identity, "environment.create") ||
-    (draftId && !hasPermission(identity, "environment.edit"))
+    ((draftId || showDrafts) && !hasPermission(identity, "environment.edit"))
   )
     return (
       <p role="alert">
         Environment-2.0 requires Cloud Engineer access with permission to create
         or edit environments.
       </p>
+    );
+  if (showDrafts)
+    return (
+      <GuidedDrafts
+        key={customerId}
+        scope={customerId === "all" ? "" : customerId}
+        savedId={savedId}
+      />
     );
   return (
     <ScopedSetup
@@ -69,6 +90,124 @@ export function EnvironmentV2({ draftId }: { draftId?: string }) {
       scope={customerId === "all" ? "" : customerId}
       draftId={draftId}
     />
+  );
+}
+
+function GuidedDrafts({ scope, savedId }: { scope: string; savedId?: string }) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const query = useEnvironments({
+    page,
+    pageSize: 10,
+    sort: "updatedAt,desc",
+    status: "DRAFT",
+    creationWorkflow: "environment-v2",
+    kubernetesDistribution: "EKS",
+    customerId: scope || undefined,
+    cloudProvider: "AWS",
+    search: search.trim() || undefined,
+  });
+  const rows =
+    query.data?.items.filter(
+      (row) =>
+        row.status === "DRAFT" &&
+        !row.approvedVersion &&
+        row.cloudProvider === "AWS" &&
+        row.kubernetesDistribution === "EKS" &&
+        (!scope || row.customerId === scope),
+    ) ?? [];
+  return (
+    <div className="environment-workspace env-v2">
+      <PageHeading
+        title="Environment-2.0 drafts"
+        description="Continue a saved setup. Navigan checks AWS again before you select resources."
+        action={
+          <Link className="button button-primary" href="/environment-v2">
+            New environment
+          </Link>
+        }
+      />
+      <section
+        className="panel panel-padding env-v2-drafts"
+        aria-label="Saved drafts"
+      >
+        {rows.some((row) => row.environmentId === savedId) && (
+          <strong role="status">Draft saved</strong>
+        )}
+        <label className="field">
+          <span>Find a draft</span>
+          <input
+            type="search"
+            maxLength={150}
+            placeholder="Environment or customer name"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(0);
+            }}
+          />
+        </label>
+        {query.isPending ? (
+          <p role="status">Loading drafts…</p>
+        ) : query.error ? (
+          <ErrorNotice
+            error={query.error}
+            onRetry={() => void query.refetch()}
+          />
+        ) : rows.length ? (
+          rows.map((row) => (
+            <article key={row.environmentId}>
+              <div>
+                <strong>{row.environmentName}</strong>
+                <p className="muted">
+                  {row.customerName} · {row.environmentType} · AWS / EKS · Saved{" "}
+                  {formatDateTime(row.updatedAt || row.createdAt)}
+                </p>
+              </div>
+              <Link
+                className="button button-secondary"
+                href={
+                  "/environment-v2?draft=" +
+                  encodeURIComponent(row.environmentId)
+                }
+              >
+                Continue setup
+              </Link>
+            </article>
+          ))
+        ) : (
+          <p role="status">
+            No matching drafts. If you only have a setup request, enter the same
+            environment details, discover resources and use “Already have a
+            setup request ID?” to check its status.
+          </p>
+        )}
+        {(page > 0 || (query.data?.pagination.totalPages ?? 0) > 1) && (
+          <div className="form-actions">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!page || query.isFetching}
+              onClick={() => setPage(page - 1)}
+            >
+              Previous
+            </Button>
+            <span>Page {page + 1}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={
+                query.isFetching ||
+                page + 1 >= (query.data?.pagination.totalPages ?? 0)
+              }
+              onClick={() => setPage(page + 1)}
+            >
+              Next
+            </Button>
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
 
@@ -109,6 +248,7 @@ function EnvironmentDetailsForm({
   draft?: Environment;
 }) {
   const [initialVersion] = useState(draft?.version);
+  const [savedDraft, setSavedDraft] = useState<Environment>();
   const [previous, setPrevious] = useState(draft?.configuration);
   const [previousDetails, setPreviousDetails] = useState({
     name: draft?.environmentName,
@@ -313,7 +453,9 @@ function EnvironmentDetailsForm({
               creationWorkflow: "environment-v2",
               creationConnectionId: connectionId,
               wizardDraft: intent as unknown as JsonValue,
-              ...(draft && restore && extensions?.bootstrapRequest
+              ...((draft || savedDraft) &&
+              restore &&
+              extensions?.bootstrapRequest
                 ? { bootstrapRequest: extensions.bootstrapRequest }
                 : {}),
             },
@@ -327,7 +469,11 @@ function EnvironmentDetailsForm({
     }
   }
 
-  if (draft && initialVersion !== draft.version)
+  if (
+    draft &&
+    initialVersion !== draft.version &&
+    savedDraft?.version !== draft.version
+  )
     return (
       <p role="alert">
         This draft has changed.{" "}
@@ -340,10 +486,11 @@ function EnvironmentDetailsForm({
   if (start && ready && customer)
     return (
       <EnvironmentForm
-        environment={draft}
+        environment={savedDraft ?? draft}
         guided={{
           ...start,
           customerName: customer.name,
+          onSaved: setSavedDraft,
           checkScope,
           back: (configuration) => {
             setPreviousDetails({ name: name.trim(), type });
@@ -360,7 +507,7 @@ function EnvironmentDetailsForm({
         action={
           <Link
             className="button button-secondary"
-            href="/environments?status=DRAFT"
+            href="/environment-v2?drafts=1"
           >
             View drafts
           </Link>
@@ -391,7 +538,7 @@ function EnvironmentDetailsForm({
                     required
                     value={customer ? customerId : ""}
                     disabled={
-                      Boolean(scope) ||
+                      Boolean(scope || savedDraft) ||
                       source.isPending ||
                       Boolean(source.error)
                     }
@@ -411,7 +558,7 @@ function EnvironmentDetailsForm({
                 </label>
                 {scope && (
                   <p className="env-v2-wide muted">
-                    {draft
+                    {draft || savedDraft
                       ? "The customer on a saved draft cannot change."
                       : "This customer follows your workspace selection."}
                   </p>
@@ -616,8 +763,11 @@ function EnvironmentDetailsForm({
           {failure != null && <ErrorNotice error={failure} />}
           <footer>
             <p role="status" className="muted">
-              Discovery reads the selected account and region. It makes no
-              changes.
+              <strong>1 of 4 · Environment details</strong>
+              <br />
+              {checking
+                ? "Checking the selected account and region…"
+                : "Next · Discover available resources in this account and region. This check makes no changes."}
             </p>
             <Button
               type="submit"

@@ -52,9 +52,21 @@ class BootstrapRemediationService:
             # Only a new, explicit request after server rediscovery can supersede
             # this engineer's stale, undispatched preview. Never touch a worker
             # intent, another environment, or account-level approval.
+            # An expired dedicated certificate can only be replaced by a new
+            # explicit request before any apply intent. Preserve all audit rows.
+            stale = self.db.execute(
+                "UPDATE environment_management.bootstrap_remediation_requests r SET status='FAILED',version=r.version+1 "
+                "FROM environment_management.bootstrap_execution_runs g "
+                "JOIN environment_management.bootstrap_execution_certificates c USING(request_id,approval_cycle) "
+                "WHERE r.request_id=%s AND r.request_id=g.request_id AND r.dedicated_apply AND r.status='APPROVED' "
+                "AND g.status IN ('PLAN_READY','AWAITING_APPLY_AUTHORIZATION','READY_TO_APPLY') "
+                "AND c.expires_at<=now() AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_attempts a "
+                "WHERE a.request_id=r.request_id AND a.phase='APPLY') RETURNING r.request_id",
+                [existing["request_id"]],
+            ).fetchone()
             changed = set(existing["missing_resources"]) != set(body["missingResources"])
             closed = self.db.execute(
-                "UPDATE environment_management.bootstrap_remediation_requests r SET status='FAILED',version=version+1 "
+                "UPDATE environment_management.bootstrap_remediation_requests r SET status='FAILED',version=r.version+1 "
                 "WHERE r.request_id=%s AND r.status IN ('REQUESTED','APPROVED') "
                 "AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_attempts a "
                 "WHERE a.request_id=r.request_id) AND (%s OR EXISTS ("
@@ -62,9 +74,9 @@ class BootstrapRemediationService:
                 "WHERE g.request_id=r.request_id AND g.phase='PLAN' AND g.expires_at<=now())) RETURNING request_id",
                 [existing["request_id"], changed],
             ).fetchone()
-            if closed:
-                self._history(closed["request_id"], "DEDICATED_PLAN_SUPERSEDED",
-                              {"reason": "INVENTORY_CHANGED" if changed else "GRANT_EXPIRED"})
+            if stale or closed:
+                self._history((stale or closed)["request_id"], "DEDICATED_PLAN_SUPERSEDED",
+                              {"reason": "CERTIFICATE_EXPIRED" if stale else "INVENTORY_CHANGED" if changed else "GRANT_EXPIRED"})
                 existing = None
         if existing:
             raise ApiError(
@@ -83,7 +95,7 @@ class BootstrapRemediationService:
             "missing_resources": body["missingResources"],
             "requested_actions": body["requestedActions"],
             "desired_resources": body.get("desiredResources", {}),
-            **({"dedicated_environment": dedicated,
+            **({"dedicated_environment": dedicated, "dedicated_apply": body.get("dedicatedApply", False),
                 "dedicated_connection_id": body["dedicatedConnectionId"]} if dedicated else {}),
             "verification_details": {},
             "verified_by": None,
@@ -148,7 +160,7 @@ class BootstrapRemediationService:
             if ledger and query["status"] == "REQUESTED":
                 # Both independent planning requests and certified execution
                 # decisions belong in the architect's existing work queue.
-                conditions.append("(r.status=%s OR (g.status='PLAN_READY' AND r.dedicated_environment IS NULL) "
+                conditions.append("(r.status=%s OR (g.status='PLAN_READY' AND (r.dedicated_environment IS NULL OR r.dedicated_apply) AND r.status='APPROVED') "
                                   "OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED') "
                                   "OR (g.status='AWAITING_APPLY_AUTHORIZATION' AND f.status='FRESH_PLAN_REQUESTED'))")
             else:

@@ -289,6 +289,7 @@ export function EnvironmentForm({
     inventory: AwsDiscovery;
     dedicatedNames: WizardDraft["desiredResources"];
     checkScope: () => Promise<boolean>;
+    onSaved: (draft: Environment) => void;
     back: (configuration: EnvironmentInput["configuration"]) => void;
   };
 }) {
@@ -382,6 +383,7 @@ export function EnvironmentForm({
       ? approved.data
       : undefined
     : environment;
+  const [guideTarget, setGuideTarget] = useState<HTMLDivElement | null>(null);
   const [actionTarget, setActionTarget] = useState<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const [customerPage, setCustomerPage] = useState(0);
@@ -414,8 +416,10 @@ export function EnvironmentForm({
   const mutation = useMutation({
     mutationFn: async ({
       submitAfterSave = false,
+      reference,
     }: {
       submitAfterSave?: boolean;
+      reference?: BootstrapRequestReference;
     }) => {
       if (
         guided &&
@@ -425,6 +429,11 @@ export function EnvironmentForm({
           "The customer, account or environment type has changed. Return to details and discover resources again.",
         );
       const configuration = { ...input.configuration };
+      if (reference)
+        configuration.extensions = {
+          ...record(configuration.extensions),
+          bootstrapRequest: { ...reference },
+        };
       if (submitAfterSave) {
         const extensions = { ...record(configuration.extensions) };
         delete extensions.wizardDraft;
@@ -438,7 +447,11 @@ export function EnvironmentForm({
           configuration,
         ) as EnvironmentInput["configuration"],
       };
-      const body = JSON.stringify(clean);
+      const body = JSON.stringify([
+        environment?.environmentId,
+        environment?.version,
+        clean,
+      ]);
       if (attempt.current?.body !== body)
         attempt.current = { body, key: crypto.randomUUID() };
       const options = {
@@ -453,6 +466,12 @@ export function EnvironmentForm({
         guided &&
         (draft.customerId !== input.customerId ||
           draft.cloudProvider !== input.cloudProvider ||
+          draft.environmentName !== input.environmentName ||
+          record(draft.configuration.extensions).creationWorkflow !==
+            "environment-v2" ||
+          (reference &&
+            record(record(draft.configuration.extensions).bootstrapRequest)
+              .requestId !== reference.requestId) ||
           (environment && draft.environmentId !== environment.environmentId) ||
           !["DRAFT", "REJECTED"].includes(draft.status))
       )
@@ -477,9 +496,19 @@ export function EnvironmentForm({
         { key: crypto.randomUUID(), version: draft.version },
       );
     },
-    onSuccess: async (value) => {
+    onSuccess: async (value, options) => {
       await cache.invalidateQueries({ queryKey: ["environments"] });
       await cache.invalidateQueries({ queryKey: ["environment-count"] });
+      if (guided && !options.submitAfterSave) {
+        cache.setQueryData(["environment", value.environmentId], value);
+        if (options.reference) guided.onSaved(value);
+        else
+          router.push(
+            "/environment-v2?drafts=1&saved=" +
+              encodeURIComponent(value.environmentId),
+          );
+        return;
+      }
       await cache.invalidateQueries({
         queryKey: ["environment", value.environmentId],
       });
@@ -951,6 +980,15 @@ export function EnvironmentForm({
               environmentName={input.environmentName}
               onDraftIntent={updateDraftIntent}
               onTrackRequest={updateBootstrapReference}
+              onCreated={
+                guided
+                  ? (reference) => {
+                      updateBootstrapReference(reference);
+                      mutation.mutate({ reference });
+                    }
+                  : undefined
+              }
+              guideTarget={guideTarget}
               allowLegacy={Boolean(environment) && !guided}
               onApply={(configuration) => {
                 setHasDiscovery(true);
@@ -1138,27 +1176,68 @@ export function EnvironmentForm({
               </p>
             </section>
           )}
-          <div className="environment-actions environment-save-bar">
-            <div>
-              <strong>
-                {reviewing
-                  ? "Ready to submit"
-                  : currentStep === 0
-                    ? "Complete required details"
-                    : currentStep === 1
-                      ? guided
-                        ? "Resource discovery"
-                        : "Review account readiness"
-                      : "Select and verify infrastructure"}
-              </strong>
-              <p className="muted">
-                {reviewing
-                  ? "Platform Architect approval required. No provisioning starts on submission."
-                  : guided && currentStep === 1
-                    ? "You can save a draft and return later."
+          <div
+            className="environment-actions environment-save-bar"
+            data-guided={guided ? "true" : undefined}
+          >
+            {guided && currentStep === 1 ? (
+              <div className="env-v2-footer">
+                <div
+                  ref={setGuideTarget}
+                  aria-live="polite"
+                  aria-atomic="true"
+                />
+                {mutation.variables?.reference &&
+                  (mutation.isError ? (
+                    <span role="alert">
+                      Request sent. Draft save failed. Keep the request ID and
+                      retry Save draft &amp; exit.
+                    </span>
+                  ) : mutation.isSuccess ? (
+                    <span className="muted">Draft saved with this request</span>
+                  ) : null)}
+              </div>
+            ) : guided ? (
+              <div className="env-v2-footer" aria-live="polite">
+                <div className="env-v2-guide">
+                  <div>
+                    <span>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      {reviewing ? "Resources selected" : "AWS checked"}
+                    </span>
+                    <span aria-hidden="true">›</span>
+                    <strong>
+                      {reviewing
+                        ? "4 of 4 · Review and submit"
+                        : "3 of 4 · Select resources"}
+                    </strong>
+                  </div>
+                  <p>
+                    <b>Next</b> ·{" "}
+                    {reviewing
+                      ? "Confirm your choices and submit for Platform Architect approval. Submission creates no resources."
+                      : "Choose your network, roles and key, then review the environment."}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <strong>
+                  {reviewing
+                    ? "Ready to submit"
+                    : currentStep === 0
+                      ? "Complete required details"
+                      : currentStep === 1
+                        ? "Review account readiness"
+                        : "Select and verify infrastructure"}
+                </strong>
+                <p className="muted">
+                  {reviewing
+                    ? "Platform Architect approval required. No provisioning starts on submission."
                     : "Save and resume later without submitting."}
-              </p>
-            </div>
+                </p>
+              </div>
+            )}
             <div className="environment-save-buttons">
               {currentStep > 0 && (
                 <Button
@@ -1167,7 +1246,15 @@ export function EnvironmentForm({
                   disabled={mutation.isPending}
                   onClick={() => moveTo(currentStep - 1)}
                 >
-                  <ArrowLeft size={17} /> Back
+                  <ArrowLeft size={17} />{" "}
+                  {guided
+                    ? [
+                        "",
+                        "Environment details",
+                        "Discover resources",
+                        "Select resources",
+                      ][currentStep]
+                    : "Back"}
                 </Button>
               )}
               <Button

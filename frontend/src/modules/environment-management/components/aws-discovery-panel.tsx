@@ -5,7 +5,7 @@ import { GovernedBootstrap } from "./governed-bootstrap";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "@/shared/api/client";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
@@ -1151,6 +1151,8 @@ export function AwsDiscoveryPanel({
   costCenter,
   disabled,
   actionTarget,
+  guideTarget,
+  onCreated,
   actorId,
   initialBootstrapReference,
   initialConfiguration,
@@ -1174,6 +1176,8 @@ export function AwsDiscoveryPanel({
   costCenter: string;
   disabled: boolean;
   actionTarget?: HTMLDivElement | null;
+  guideTarget?: HTMLDivElement | null;
+  onCreated?: (reference: BootstrapRequestReference) => void;
   actorId: string;
   initialBootstrapReference?: Record<string, JsonValue>;
   initialConfiguration?: Record<string, JsonValue>;
@@ -1199,6 +1203,7 @@ export function AwsDiscoveryPanel({
     savedWizardDraft(initialConfiguration, customerId),
   );
   const guided = Boolean(initialInventory);
+  const queryCache = useQueryClient();
   const [initialChoice] = useState(
     () => initialInventory && guidedSelection(initialInventory, initialDraft),
   );
@@ -1651,6 +1656,17 @@ export function AwsDiscoveryPanel({
     scope: string;
     id: string;
   }>();
+  const [progress, setProgress] = useState<{ id: string; status: string }>();
+  const requestPanel = useRef<HTMLElement>(null);
+  const setupPanel = useRef<HTMLDivElement>(null);
+  function showAction(target: HTMLElement | null) {
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({
+      block: target === setupPanel.current ? "end" : "center",
+    });
+  }
   const [resumeId, setResumeId] = useState("");
   const rememberRequest = (scope: string, id: string) => {
     if (!/^BRQ-[a-f0-9]{32}$/i.test(id)) return;
@@ -1767,6 +1783,7 @@ export function AwsDiscoveryPanel({
           ...(dedicated
             ? {
                 dedicatedEnvironment: environmentName,
+                dedicatedApply: true,
                 dedicatedConnectionId: connectionId,
               }
             : {}),
@@ -1790,6 +1807,7 @@ export function AwsDiscoveryPanel({
         (!matchesScope(created) ||
           (dedicated &&
             (created.dedicatedEnvironment !== environmentName ||
+              !created.dedicatedApply ||
               created.missingResources.length !== planResources.length ||
               Object.keys(created.desiredResources).length !==
                 planResources.length ||
@@ -1813,6 +1831,15 @@ export function AwsDiscoveryPanel({
     onSuccess: (value, scope) => {
       setAutomaticSetupConfirmed(false);
       rememberRequest(scope, value.requestId);
+      if (guided && scope === requestScope && selectedConnection)
+        onCreated?.({
+          requestId: value.requestId,
+          customerId: value.customerId,
+          accountId: value.accountId,
+          region: value.region,
+          roleArn: value.discoveryRoleArn,
+          connectionId: selectedConnection.connectionId,
+        });
     },
     onError: (error, scope) => {
       if (guided) {
@@ -2058,8 +2085,53 @@ export function AwsDiscoveryPanel({
     (guided ||
       resourceStrategy !== "DEDICATED" ||
       namedResourceTypes.length === managedResourceDefinitions.length);
+  const executionStatus =
+    progress?.id === trackedId ? progress.status : "LOADING";
+  const guide = discoveryGuide({
+    checking: mutation.isPending,
+    current: !!currentEvidence,
+    pending: !!awaitingVerification,
+    request: tracked?.status,
+    execution: executionStatus,
+    busy: requestQuery.isFetching,
+    missing: gaps.length,
+    plan: !!(
+      (dedicated ? dedicatedPlan : assisted) &&
+      !trackedId &&
+      !setupConflict
+    ),
+    preview: !!tracked?.dedicatedEnvironment && !tracked.dedicatedApply,
+    autoVerify: !!tracked?.dedicatedApply,
+    verified: tracked?.status === "COMPLETED" && !!tracked.dedicatedApply,
+    sharedOnly:
+      dedicated &&
+      !dedicatedGaps.length &&
+      !inventoryIssues.length &&
+      !missingResources.includes("KUBERNETES_VERSIONS"),
+    conflict: setupConflict,
+    saved: !!resumeId && !trackedId,
+    submitting: remediationMutation.isPending,
+  });
   return (
     <div className={`environment-discovery-layout onboarding-stage-${stage}`}>
+      {guided &&
+        guideTarget &&
+        stage === 1 &&
+        createPortal(
+          <div className="env-v2-guide">
+            <div>
+              <span>
+                <CheckCircle2 size={14} aria-hidden="true" /> {guide[0]}
+              </span>
+              <span aria-hidden="true">›</span>
+              <strong>2 of 4 · {guide[1]}</strong>
+            </div>
+            <p>
+              <b>Next</b> · {guide[2]}
+            </p>
+          </div>,
+          guideTarget,
+        )}
       {actionTarget &&
         stage === 0 &&
         createPortal(
@@ -2078,7 +2150,29 @@ export function AwsDiscoveryPanel({
         actionTarget &&
         stage === 1 &&
         createPortal(
-          showChecklist ? (
+          currentEvidence &&
+            (awaitingVerification || (resumeId && !trackedId)) ? (
+            <Button
+              type="button"
+              onClick={() => {
+                const target =
+                  requestPanel.current?.querySelector<HTMLElement>(
+                    'section[aria-label="Governed bootstrap execution"]',
+                  ) ?? requestPanel.current;
+                showAction(target);
+              }}
+            >
+              {awaitingVerification ? "View next action" : "Review request ID"}{" "}
+              <ArrowRight size={16} />
+            </Button>
+          ) : showChecklist ? (
+            <Button
+              type="button"
+              onClick={() => showAction(setupPanel.current)}
+            >
+              Review setup <ArrowRight size={16} />
+            </Button>
+          ) : !currentEvidence ? (
             <Button
               type="button"
               variant="secondary"
@@ -2672,23 +2766,11 @@ export function AwsDiscoveryPanel({
                     <ShieldCheck size={22} aria-hidden="true" />
                   </label>
                 </div>
-                {awaitingVerification ? (
+                {awaitingVerification ? null : showChecklist ? (
                   <div
                     className="env-v2-message env-v2-attention"
-                    role="status"
+                    ref={setupPanel}
                   >
-                    <AlertTriangle size={23} aria-hidden="true" />
-                    <div>
-                      <strong>Check your setup request below</strong>
-                      <p>
-                        {tracked?.dedicatedEnvironment && requestOpen
-                          ? "You can stop tracking this request to check AWS again. This does not cancel the request or start a plan."
-                          : "Review its status before selecting resources. If the request has closed, you can clear it and check AWS again."}
-                      </p>
-                    </div>
-                  </div>
-                ) : showChecklist ? (
-                  <div className="env-v2-message env-v2-attention">
                     <AlertTriangle size={23} aria-hidden="true" />
                     <div>
                       <strong role="status">
@@ -2698,51 +2780,105 @@ export function AwsDiscoveryPanel({
                       </strong>
                       <p>
                         {dedicated
-                          ? "Ask the cloud administrator to check these items. Shared access is handled separately."
+                          ? "Review what this environment needs. Shared access is handled separately."
                           : "Send the checklist to the customer’s cloud administrator."}{" "}
-                        Once they confirm the setup, select <b>Check again</b>.
+                        If setup was completed outside Navigan, select{" "}
+                        <b>Check again</b>.
                       </p>
-                      <ul>
-                        {gaps.map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
+                      {dedicated && dedicatedGaps.length > 0 && (
+                        <section className="env-v2-gap-group">
+                          <strong>For {environmentName}</strong>
+                          <p>
+                            {dedicatedGaps
+                              .map((kind) =>
+                                kind === "KMS_KEY"
+                                  ? "KMS key and alias"
+                                  : kind === "EKS_NODE_ROLE"
+                                    ? "EKS node role"
+                                    : "EKS cluster role",
+                              )
+                              .join(" · ")}
+                          </p>
+                        </section>
+                      )}
+                      {dedicated && gaps.length > dedicatedGaps.length && (
+                        <section className="env-v2-gap-group">
+                          <strong>Shared account setup</strong>
+                          <ul>
+                            {gaps
+                              .filter(
+                                (_, i) =>
+                                  !planTypes.some(
+                                    (kind) =>
+                                      kind ===
+                                      missingResources[
+                                        i - inventoryIssues.length
+                                      ],
+                                  ),
+                              )
+                              .map((item) => (
+                                <li key={item}>{item.split(" · ")[0]}</li>
+                              ))}
+                          </ul>
+                        </section>
+                      )}
+                      <details className="env-v2-matches">
+                        <summary>View checklist and AWS resource names</summary>
+                        <ul>
+                          {gaps.map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                      </details>
                       {missingResources.includes("EXTERNAL_ID_SECRET") && (
                         <p>
                           Ask the Navigan team to register the provisioning
                           secret. Never send credentials or External IDs.
                         </p>
                       )}
-                      <Button
-                        type="button"
-                        onClick={() => {
-                          const text = [
-                            "Environment · " + environmentName,
-                            "Customer · " + customerId,
-                            "Account · " + input.accountId,
-                            "Region · " + region.region,
-                            "Please verify existing resources and create only missing prerequisites under your change controls.",
-                            ...gaps.map((item) => "- " + item),
-                            ...(missingResources.includes("EXTERNAL_ID_SECRET")
-                              ? [
-                                  "The Navigan team handles provisioning secret registration.",
-                                ]
-                              : []),
-                            "Do not send credentials or External IDs. Confirm when the inventory can be refreshed.",
-                          ].join("\n");
-                          const url = URL.createObjectURL(
-                            new Blob([text], { type: "text/plain" }),
-                          );
-                          const link = document.createElement("a");
-                          link.href = url;
-                          link.download = "navigan-resource-request.txt";
-                          link.click();
-                          URL.revokeObjectURL(url);
-                        }}
-                      >
-                        <Download size={16} aria-hidden="true" /> Download
-                        checklist
-                      </Button>
+                      <div className="env-v2-setup-tools">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            const text = [
+                              "Environment · " + environmentName,
+                              "Customer · " + customerId,
+                              "Account · " + input.accountId,
+                              "Region · " + region.region,
+                              "Please verify existing resources and create only missing prerequisites under your change controls.",
+                              ...gaps.map((item) => "- " + item),
+                              ...(missingResources.includes(
+                                "EXTERNAL_ID_SECRET",
+                              )
+                                ? [
+                                    "The Navigan team handles provisioning secret registration.",
+                                  ]
+                                : []),
+                              "Do not send credentials or External IDs. Confirm when the inventory can be refreshed.",
+                            ].join("\n");
+                            const url = URL.createObjectURL(
+                              new Blob([text], { type: "text/plain" }),
+                            );
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = "navigan-resource-request.txt";
+                            link.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                        >
+                          <Download size={16} aria-hidden="true" /> Download
+                          checklist
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={!canDiscover}
+                          onClick={refreshDiscovery}
+                        >
+                          <RefreshCw size={16} aria-hidden="true" /> Check again
+                        </Button>
+                      </div>
                       {setupConflict && !trackedId && (
                         <div className="env-v2-assist" role="alert">
                           <strong>
@@ -2778,24 +2914,14 @@ export function AwsDiscoveryPanel({
                             {dedicated ? (
                               <>
                                 <strong>
-                                  Plan only what’s missing for {environmentName}
+                                  Request a plan for {environmentName}
                                 </strong>
                                 <p>
-                                  {dedicatedGaps
-                                    .map(
-                                      (kind) =>
-                                        ({
-                                          EKS_CLUSTER_ROLE: "EKS cluster role",
-                                          EKS_NODE_ROLE: "EKS node role",
-                                          KMS_KEY: "KMS key and alias",
-                                        })[kind],
-                                    )
-                                    .join(" · ")}
-                                </p>
-                                <p>
-                                  A Platform Architect reviews your request.
-                                  After customer authorization, choose Generate
-                                  Terraform plan. Shared access stays unchanged.
+                                  A Platform Architect reviews the request for
+                                  dedicated resources. After the customer
+                                  authorizes planning, generate the plan.
+                                  Applying it requires a second review, separate
+                                  AWS access and your confirmation.
                                 </p>
                               </>
                             ) : (
@@ -2820,7 +2946,7 @@ export function AwsDiscoveryPanel({
                                 }
                               />{" "}
                               {dedicated
-                                ? "Request a new plan for review only. No resources will be created."
+                                ? "Request a new plan for review. This step creates no resources."
                                 : "Request a plan for independent review. This does not authorize execution."}
                             </label>
                             <Button
@@ -2886,8 +3012,8 @@ export function AwsDiscoveryPanel({
                   </details>
                 )}
                 {resourceStrategy === "EXISTING" && (
-                  <div>
-                    <h3>AWS inventory</h3>
+                  <details className="env-v2-matches" open={!trackedId}>
+                    <summary>AWS inventory</summary>
                     <dl className="env-v2-counts">
                       {Object.entries({
                         VPCs: region.vpcs.length,
@@ -2910,11 +3036,13 @@ export function AwsDiscoveryPanel({
                         </div>
                       ))}
                     </dl>
-                  </div>
+                  </details>
                 )}
               </section>
             )}
             <section
+              ref={requestPanel}
+              tabIndex={-1}
               className={
                 guided && !trackedId
                   ? "env-v2-resume"
@@ -2938,23 +3066,31 @@ export function AwsDiscoveryPanel({
                   ) : tracked ? (
                     <p role="status">
                       <strong>
-                        {tracked.dedicatedEnvironment &&
+                        {tracked.dedicatedApply &&
                         tracked.status === "COMPLETED"
-                          ? "Dedicated plan ready for review"
-                          : {
-                              REQUESTED: "Awaiting Platform Architect approval",
-                              APPROVED: "Approved for planning only",
-                              REJECTED: "Rejected",
-                              PLAN_RUNNING: "Planning",
-                              PLAN_READY:
-                                "Plan ready; apply not authorized here",
-                              APPLY_RUNNING: "Execution in progress",
-                              COMPLETED:
-                                "Completed; refresh inventory to verify selections",
-                              FAILED: "Verification failed",
-                            }[tracked.status]}
+                          ? "Dedicated resources verified in AWS"
+                          : tracked.dedicatedApply &&
+                              tracked.status === "APPROVED"
+                            ? "Dedicated resource setup"
+                            : tracked.dedicatedEnvironment &&
+                                tracked.status === "COMPLETED"
+                              ? "Dedicated plan ready for review"
+                              : {
+                                  REQUESTED:
+                                    "Awaiting Platform Architect approval",
+                                  APPROVED: "Approved for planning only",
+                                  REJECTED: "Rejected",
+                                  PLAN_RUNNING: "Planning",
+                                  PLAN_READY:
+                                    "Plan ready; apply not authorized here",
+                                  APPLY_RUNNING: "Execution in progress",
+                                  COMPLETED:
+                                    "Completed; refresh inventory to verify selections",
+                                  FAILED: "Verification failed",
+                                }[tracked.status]}
                       </strong>
                       {tracked.status === "APPROVED" &&
+                        !tracked.dedicatedApply &&
                         " · No automatic Terraform apply has been initiated."}
                     </p>
                   ) : (
@@ -2979,8 +3115,10 @@ export function AwsDiscoveryPanel({
                       accountId={tracked.accountId}
                       region={tracked.region}
                       kmsKeys={readyKmsKeys}
+                      onProgress={setProgress}
                       onVerified={() => {
                         void requestQuery.refetch();
+                        if (guided) refreshDiscovery();
                       }}
                       fallback={
                         <>
@@ -3042,11 +3180,24 @@ export function AwsDiscoveryPanel({
                     type="button"
                     variant="secondary"
                     disabled={requestQuery.isFetching}
-                    onClick={() => requestQuery.refetch()}
+                    onClick={() => {
+                      void requestQuery.refetch();
+                      void queryCache.invalidateQueries({
+                        queryKey: ["governed-bootstrap", trackedId],
+                      });
+                    }}
                   >
                     Refresh request status
                   </Button>
-                  {(!requestOpen || tracked?.dedicatedEnvironment) &&
+                  {(!requestOpen ||
+                    (tracked?.dedicatedEnvironment &&
+                      ![
+                        "APPLY_STARTING",
+                        "APPLY_RUNNING",
+                        "VERIFY_REQUIRED",
+                        "VERIFY_RETRY",
+                        "RECONCILIATION_REQUIRED",
+                      ].includes(executionStatus))) &&
                     !requestQuery.isFetching && (
                       <Button
                         type="button"
@@ -3076,7 +3227,7 @@ export function AwsDiscoveryPanel({
                     )}
                 </>
               ) : (
-                <details>
+                <details open={(guided && !!resumeId) || undefined}>
                   <summary>
                     {guided
                       ? "Already have a setup request ID?"
@@ -3382,16 +3533,52 @@ export function AwsDiscoveryPanel({
                 )}
               </div>
             )}
-            {currentTrust && (
-              <details className="onboarding-finding-group">
-                <summary>Platform installation access</summary>
-                <p>
-                  Automatic installation: {currentTrust.automatic} · Restart and
-                  status: {currentTrust.manual}. Listed trust is not effective
-                  access proof.
-                </p>
-              </details>
-            )}
+            {currentTrust &&
+              (guided ? (
+                <details className="onboarding-finding-group env-v2-access">
+                  <summary>
+                    <span>
+                      Later · Cluster installation and restart permissions
+                    </span>
+                    <ChevronDown size={16} />
+                  </summary>
+                  <p>
+                    These checks are for managing a cluster later. You can
+                    finish discovery without confirming them.
+                  </p>
+                  <dl>
+                    {[
+                      ["Automatic installation", currentTrust.automatic],
+                      ["Restart and status checks", currentTrust.manual],
+                    ].map(([label, status]) => (
+                      <div key={label}>
+                        <dt>{label}</dt>
+                        <dd>
+                          {status === "LISTED"
+                            ? "Role listed · access still needs testing"
+                            : status === "NOT_LISTED"
+                              ? "Role missing from the trust policy"
+                              : "Access not checked"}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p>
+                    Before using either feature, ask the AWS administrator to
+                    test the role’s permissions. A trust policy alone cannot
+                    confirm access.
+                  </p>
+                </details>
+              ) : (
+                <details className="onboarding-finding-group">
+                  <summary>Platform installation access</summary>
+                  <p>
+                    Automatic installation: {currentTrust.automatic} · Restart
+                    and status: {currentTrust.manual}. Listed trust is not
+                    effective access proof.
+                  </p>
+                </details>
+              ))}
           </>
         ) : (
           <p>
@@ -3956,4 +4143,223 @@ export function AwsDiscoveryPanel({
       </section>
     </div>
   );
+}
+
+// Every discovery state names the last completed step, the current state and the next owner.
+function discoveryGuide(s: {
+  checking: boolean;
+  current: boolean;
+  pending: boolean;
+  request?: string;
+  execution: string;
+  busy: boolean;
+  missing: number;
+  plan: boolean;
+  preview: boolean;
+  verified: boolean;
+  autoVerify: boolean;
+  sharedOnly: boolean;
+  conflict: boolean;
+  saved: boolean;
+  submitting: boolean;
+}): [string, string, string] {
+  if (s.checking)
+    return [
+      "Details entered",
+      "Checking AWS",
+      "Wait for the latest inventory.",
+    ];
+  if (!s.current)
+    return [
+      "Details entered",
+      "Inventory unavailable",
+      "Check the connection and refresh AWS inventory.",
+    ];
+  if (s.submitting)
+    return ["AWS checked", "Sending request", "Wait for your request ID."];
+  if (s.pending) {
+    if (s.busy || !s.request)
+      return [
+        "AWS checked",
+        s.busy ? "Checking request" : "Request unavailable",
+        s.busy
+          ? "Wait for the request status."
+          : "Check the request ID and retry the status check.",
+      ];
+    if (s.request === "REQUESTED")
+      return [
+        "Request sent",
+        "Awaiting review",
+        "A Platform Architect reviews planning. Save and exit or refresh the request.",
+      ];
+    if (s.request === "FAILED" || s.request === "REJECTED")
+      return [
+        "Request reviewed",
+        "Setup stopped",
+        "Review the outcome, clear tracking and check AWS again.",
+      ];
+    const steps: Record<string, [string, string, string]> = {
+      NOT_STARTED: [
+        "Planning approved",
+        "Check missing resources",
+        "Prepare planning access for the AWS administrator.",
+      ],
+      AWAITING_PLAN_AUTHORIZATION: [
+        "Scope checked",
+        "Planning access needed",
+        "Ask the AWS administrator to authorize read-only planning.",
+      ],
+      READY_TO_PLAN: [
+        "Planning access confirmed",
+        "Ready to plan",
+        "Generate the Terraform plan. This creates no resources.",
+      ],
+      PLAN_STARTING: [
+        "Plan requested",
+        "Starting Terraform",
+        "Wait for the worker. Do not start another plan.",
+      ],
+      PLAN_RUNNING: [
+        "Planning started",
+        "Building the plan",
+        "Wait for certification or refresh execution status.",
+      ],
+      PLAN_READY: [
+        "Plan certified",
+        "Awaiting execution review",
+        "A Platform Architect must review the certified changes.",
+      ],
+      AWAITING_APPLY_AUTHORIZATION: [
+        "Execution approved",
+        "Apply access needed",
+        "Ask the AWS administrator to authorize this specific plan.",
+      ],
+      READY_TO_APPLY: [
+        "Apply access confirmed",
+        "Ready to apply",
+        "Review the account and changes, then confirm Apply.",
+      ],
+      APPLY_STARTING: [
+        "Apply requested",
+        "Starting Terraform",
+        "Wait for the worker. Do not submit again.",
+      ],
+      APPLY_RUNNING: [
+        "Apply started",
+        "Creating resources",
+        s.autoVerify
+          ? "Wait for Terraform to finish. Navigan will check AWS automatically."
+          : "Refresh execution status when Terraform finishes.",
+      ],
+      VERIFY_REQUIRED: [
+        "Apply finished",
+        s.autoVerify ? "Checking AWS" : "Verification required",
+        s.autoVerify
+          ? "Wait for rediscovery before selecting resources."
+          : "Verify the applied resources in AWS before continuing.",
+      ],
+      VERIFY_RETRY: [
+        "Apply finished",
+        "Verification incomplete",
+        "Retry AWS verification. Do not run Apply again.",
+      ],
+      COMPLETED: [
+        "AWS verified",
+        "Updating inventory",
+        "Review the refreshed resource list.",
+      ],
+      RECONCILIATION_REQUIRED: [
+        "Request recorded",
+        "Outcome uncertain",
+        "Ask the platform team to reconcile the run. Do not retry Apply.",
+      ],
+      FAILED: [
+        "Request recorded",
+        "Planning failed",
+        "Review the failure with the platform team.",
+      ],
+      REJECTED: [
+        "Plan reviewed",
+        "Execution declined",
+        "Review the reason and recheck the missing resources.",
+      ],
+      EXPIRED: [
+        "Plan certified",
+        "Plan expired",
+        "Refresh AWS inventory and request a new plan.",
+      ],
+      AVAILABLE: [
+        "Planning approved",
+        "Shared plan expired",
+        "The original engineer can request a fresh plan.",
+      ],
+      FRESH_PLAN_REQUESTED: [
+        "New plan requested",
+        "Awaiting review",
+        "A Platform Architect reviews the renewal.",
+      ],
+      FRESH_PLAN_DECLINED: [
+        "Renewal reviewed",
+        "Renewal declined",
+        "Ask the Platform Architect about the decision.",
+      ],
+      BLOCKED: [
+        "Request found",
+        "Setup blocked",
+        "Review the required access or ownership checks.",
+      ],
+      UNAVAILABLE: [
+        "AWS checked",
+        "Status unavailable",
+        "Retry the request status check.",
+      ],
+    };
+    return (
+      steps[s.execution] ?? [
+        "AWS checked",
+        "Checking setup",
+        "Review the latest request status.",
+      ]
+    );
+  }
+  if (s.saved)
+    return [
+      "AWS checked",
+      "Request ID available",
+      "Check the request status before starting another request.",
+    ];
+  if (s.missing) {
+    if (s.conflict)
+      return [
+        "AWS checked",
+        "Request already open",
+        "Check the existing request ID before continuing.",
+      ];
+    if (s.preview)
+      return [
+        "Plan prepared",
+        "Review only",
+        "Ask the administrator to complete the checklist, then check AWS again.",
+      ];
+    if (s.sharedOnly)
+      return [
+        s.verified ? "Dedicated resources verified" : "AWS checked",
+        "Shared access needed",
+        "Ask the administrator to complete shared setup, then check AWS again.",
+      ];
+    return [
+      "AWS checked",
+      s.missing === 1
+        ? "1 item needs attention"
+        : s.missing + " items to resolve",
+      s.plan
+        ? "Review the missing items, then request a plan or share the checklist."
+        : "Share the checklist with the administrator. Check AWS again after setup.",
+    ];
+  }
+  return [
+    s.verified ? "Resources verified" : "AWS checked",
+    "Ready to select",
+    "Choose the network, roles and encryption key, then review.",
+  ];
 }

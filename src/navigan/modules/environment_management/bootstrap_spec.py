@@ -102,6 +102,9 @@ def dedicated_resources(request):
     names, account = request["desiredResources"], request["accountId"]
     tags = {"ManagedBy": "Navigan", "NaviganCustomerId": request["customerId"],
             "NaviganEnvironment": next(iter(names.values())).rsplit("-", 1)[1]}
+    # Bind executable specs to this request, including KMS-only plans.
+    if request.get("dedicatedApply"):
+        tags["NaviganBootstrapRequest"] = request["requestId"]
     resources = {}
     for kind, label, service, policies in (
         ("EKS_CLUSTER_ROLE", "cluster", "eks", (CLUSTER_POLICY,)),
@@ -133,6 +136,10 @@ def dedicated_resources(request):
                                    "Principal": {"AWS": f"arn:aws:iam::{account}:root"},
                                    "Action": "kms:*", "Resource": "*"}])),
         }}
+        if request.get("dedicatedApply"):
+            # Use the KMS API default account policy. The apply grant cannot
+            # rewrite key policies or bypass the lockout check.
+            del resources["aws_kms_key"]["environment"]["policy"]
         resources["aws_kms_alias"] = {"environment": {
             "name": names["KMS_KEY"], "region": request["region"],
             "target_key_id": "${aws_kms_key.environment.key_id}",
@@ -271,6 +278,12 @@ def certify_resource_projection(plan, document, terraform_version):
         after, unknown = change.get("after"), change.get("after_unknown")
         require(isinstance(after, dict) and isinstance(unknown, dict), "MISSING_PLAN_VALUES")
         fixed = {k: v for k, v in config.items() if k != "depends_on"}
+        if typ == "aws_kms_key" and "policy" not in config:
+            configured = [x for x in plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                          if x.get("address") == addr]
+            require(len(configured) == 1 and "policy" not in configured[0].get("expressions", {})
+                    and unknown.get("policy") is True and after.get("policy") is None, "UNAPPROVED_KEY_POLICY")
+            computed[typ].add("policy")
         if typ == "aws_kms_alias":
             # The pinned Terraform JSON loader reports both the literal
             # interpolation and its traversal. Bind both to the new key.
