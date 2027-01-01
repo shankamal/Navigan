@@ -1017,6 +1017,106 @@ function parseBootstrapReference(
   };
 }
 
+export function verifyDiscoveryScope(
+  value: AwsDiscovery,
+  customerId: string,
+  accountId: string,
+  roleArn: string,
+  region: string,
+) {
+  const report = value.onboardingReadiness;
+  const trust = value.connectorTrust;
+  if (
+    value.account.accountId !== accountId ||
+    value.roleArn !== roleArn ||
+    value.regions.length !== 1 ||
+    value.regions[0].region !== region ||
+    (trust &&
+      (trust.customerId !== customerId || trust.accountId !== accountId)) ||
+    (report &&
+      (report.customerId !== customerId ||
+        report.accountId !== accountId ||
+        report.roleArn !== roleArn ||
+        report.fetchedAt !== value.fetchedAt ||
+        report.checks.some((check) => check.region && check.region !== region)))
+  ) {
+    throw new Error(
+      "Discovery did not match this customer, account, role or region. Check the connection and try again.",
+    );
+  }
+}
+
+function networkGaps(discovery: AwsDiscovery, vpcId = "") {
+  const region = discovery.regions[0];
+  const vpcs = region.vpcs.filter((v) => !vpcId || v.vpcId === vpcId);
+  if (!vpcs.length)
+    return [
+      "VPC",
+      "Private subnets across two zones",
+      "Security groups",
+      "Private connectivity",
+    ];
+  const gaps = vpcs.map(({ vpcId: id }) => {
+    const issues: string[] = [];
+    const subnets = privateSubnetsForVpc(discovery, id).filter(
+      (s) => !s.mapPublicIpOnLaunch && s.availableIpAddressCount > 0,
+    );
+    if (new Set(subnets.map((s) => s.availabilityZone)).size < 2)
+      issues.push("Private subnets across two zones");
+    if (!region.securityGroups.some((group) => group.vpcId === id))
+      issues.push("Cluster and node security groups");
+    if (
+      !eligibleEgress(region, id).endpoints &&
+      recommendedPrivateSubnets(discovery, id).length < 2
+    )
+      issues.push("NAT routes or private endpoints");
+    return { id, issues };
+  });
+  if (gaps.some((g) => g.issues.length === 0)) return [];
+  return gaps.flatMap((g) => g.issues.map((issue) => g.id + " · " + issue));
+}
+
+// Dedicated EKS roles and encryption aliases are environment-specific. Account
+// provisioning identity and its secret reference have fixed platform names.
+function environmentNames(customerId: string, accountId: string, name: string) {
+  const suffix = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 15)
+    .replace(/^-+|-+$/g, "");
+  const names = dedicatedResourceDefaults(customerId, accountId);
+  if (suffix) {
+    names.EKS_CLUSTER_ROLE += "-" + suffix;
+    names.EKS_NODE_ROLE += "-" + suffix;
+    names.KMS_KEY += "-" + suffix;
+  }
+  return names;
+}
+
+function guidedSelection(discovery: AwsDiscovery, draft?: WizardDraft) {
+  const restored =
+    draft?.selection && reconcilePendingSelection(discovery, draft.selection);
+  const selection =
+    restored?.selection ?? defaultAwsBaselineSelection(discovery);
+  if (draft?.strategy === "DEDICATED") {
+    const names = draft.desiredResources;
+    const role = (type: "CLUSTER" | "NODE", name?: string) =>
+      discovery.iamRoles.find(
+        (r) =>
+          r.eligibility === "READY" &&
+          r.roleType === type &&
+          r.roleName === name,
+      )?.roleArn ?? "";
+    selection.clusterRoleArn = role("CLUSTER", names.EKS_CLUSTER_ROLE);
+    selection.nodeRoleArn = role("NODE", names.EKS_NODE_ROLE);
+    selection.kmsKeyArn =
+      discovery.regions[0].kmsKeys.find(
+        (k) => k.eligibility === "READY" && k.aliasName === names.KMS_KEY,
+      )?.keyArn ?? "";
+  }
+  return { selection, invalid: restored?.invalid ?? [] };
+}
+
 export function AwsDiscoveryPanel({
   customerId,
   environmentType,
@@ -1027,6 +1127,8 @@ export function AwsDiscoveryPanel({
   actorId,
   initialBootstrapReference,
   initialConfiguration,
+  initialInventory,
+  environmentName = "",
   onDraftIntent,
   onTrackRequest,
   canReview = true,
@@ -1047,6 +1149,8 @@ export function AwsDiscoveryPanel({
   actorId: string;
   initialBootstrapReference?: Record<string, JsonValue>;
   initialConfiguration?: Record<string, JsonValue>;
+  initialInventory?: AwsDiscovery;
+  environmentName?: string;
   onDraftIntent?: (draft?: WizardDraft) => void;
   onTrackRequest?: (reference?: BootstrapRequestReference) => void;
   canReview?: boolean;
@@ -1065,8 +1169,16 @@ export function AwsDiscoveryPanel({
   const [initialDraft] = useState(() =>
     savedWizardDraft(initialConfiguration, customerId),
   );
-  const pendingSelection = useRef(initialDraft?.selection);
-  const [invalidSelections, setInvalidSelections] = useState<string[]>([]);
+  const guided = Boolean(initialInventory);
+  const [initialChoice] = useState(
+    () => initialInventory && guidedSelection(initialInventory, initialDraft),
+  );
+  const pendingSelection = useRef(
+    initialChoice?.selection ?? initialDraft?.selection,
+  );
+  const [invalidSelections, setInvalidSelections] = useState<string[]>(
+    initialChoice?.invalid ?? [],
+  );
   const [setupOpen, setSetupOpen] = useState(false);
   const [input, setInput] = useState<AwsDiscoveryInput>({
     customerId,
@@ -1075,10 +1187,14 @@ export function AwsDiscoveryPanel({
     externalId: "",
     regions: [initialDraft?.region ?? savedReference?.region ?? "ap-south-1"],
   });
-  const [result, setResult] = useState<AwsDiscovery>();
+  const [result, setResult] = useState<AwsDiscovery | undefined>(
+    initialInventory,
+  );
   const [connectionRevision, setConnectionRevision] = useState(0);
-  const [evidenceRevision, setEvidenceRevision] = useState(-1);
-  const [selection, setSelection] = useState<AwsBaselineSelection>();
+  const [evidenceRevision, setEvidenceRevision] = useState(guided ? 0 : -1);
+  const [selection, setSelection] = useState<AwsBaselineSelection | undefined>(
+    initialChoice?.selection,
+  );
   const revisionRef = useRef(0);
   const selectionRevision = useRef(0);
   const [reuseOpen, setReuseOpen] = useState(false);
@@ -1208,9 +1324,22 @@ export function AwsDiscoveryPanel({
       const value = await environments.discoverAws(
         manualConnection
           ? requested
-          : { customerId, connectionId, regions: requested.regions },
+          : {
+              customerId,
+              connectionId,
+              regions: requested.regions,
+              ...(guided ? { inventoryOnly: true as const } : {}),
+            },
       );
-      if (
+      if (guided)
+        verifyDiscoveryScope(
+          value,
+          customerId,
+          requested.accountId,
+          requested.roleArn,
+          requested.regions[0],
+        );
+      else if (
         value.account.accountId !== requested.accountId ||
         value.roleArn !== requested.roleArn ||
         value.regions[0]?.region !== requested.regions[0]
@@ -1225,9 +1354,19 @@ export function AwsDiscoveryPanel({
       if (revision !== revisionRef.current) return;
       setResult(value);
       setEvidenceRevision(revision);
-      const retained =
-        pendingSelection.current &&
-        reconcilePendingSelection(value, pendingSelection.current);
+      const retained = guided
+        ? guidedSelection(value, {
+            customerId,
+            accountId: input.accountId,
+            roleArn: input.roleArn,
+            region: input.regions[0],
+            connectionId,
+            selection: pendingSelection.current,
+            strategy: resourceStrategy,
+            desiredResources,
+          })
+        : pendingSelection.current &&
+          reconcilePendingSelection(value, pendingSelection.current);
       const next = retained
         ? retained.selection
         : defaultAwsBaselineSelection(value);
@@ -1263,6 +1402,7 @@ export function AwsDiscoveryPanel({
   const currentEvidence =
     !!result &&
     (manualConnection || !!selectedConnection) &&
+    (!guided || !registered.error) &&
     evidenceRevision === connectionRevision &&
     !mutation.isPending &&
     !mutation.error &&
@@ -1270,6 +1410,7 @@ export function AwsDiscoveryPanel({
     result.roleArn === input.roleArn &&
     result.regions[0]?.region === input.regions[0];
   const refreshDiscovery = () => {
+    if (guided) setAutomaticSetupConfirmed(false);
     revisionRef.current += 1;
     setConnectionRevision(revisionRef.current);
 
@@ -1294,22 +1435,32 @@ export function AwsDiscoveryPanel({
       !readyKmsKeys.length ||
       !(result?.provisioningRoles.length ?? 0) ||
       !(result?.provisioningSecrets.length ?? 0));
-  const discoveredMissingResources = [
-    ...(!readyClusterRoles.length ? ["EKS_CLUSTER_ROLE"] : []),
-    ...(!readyNodeRoles.length ? ["EKS_NODE_ROLE"] : []),
-    ...(!readyKmsKeys.length ? ["KMS_KEY"] : []),
-    ...(!(result?.provisioningRoles.length ?? 0) ? ["PROVISIONING_ROLE"] : []),
-    ...(!(result?.provisioningSecrets.length ?? 0)
-      ? ["EXTERNAL_ID_SECRET"]
-      : []),
-    ...(!(region?.kubernetesVersions?.length ?? 0)
-      ? ["KUBERNETES_VERSIONS"]
-      : []),
-  ];
   const generatedDefaults = dedicatedResourceDefaults(
     customerId,
     input.accountId,
   );
+  const provisioningRoles =
+    result?.provisioningRoles.filter(
+      (role) =>
+        !guided || role.roleName === generatedDefaults.PROVISIONING_ROLE,
+    ) ?? [];
+  const secretReferences =
+    result?.provisioningSecrets.filter(
+      (secret) =>
+        !guided || secret.name === generatedDefaults.EXTERNAL_ID_SECRET,
+    ) ?? [];
+  const discoveredMissingResources = [
+    ...(!readyClusterRoles.length ? ["EKS_CLUSTER_ROLE"] : []),
+    ...(!readyNodeRoles.length ? ["EKS_NODE_ROLE"] : []),
+    ...(!readyKmsKeys.length ? ["KMS_KEY"] : []),
+    ...(!provisioningRoles.length ? ["PROVISIONING_ROLE"] : []),
+    ...(!secretReferences.length ? ["EXTERNAL_ID_SECRET"] : []),
+    ...(!(guided
+      ? region?.kubernetesVersions?.some((v) => v.support !== "UNSUPPORTED")
+      : region?.kubernetesVersions?.length)
+      ? ["KUBERNETES_VERSIONS"]
+      : []),
+  ];
   const bootstrapResourceNames =
     resourceStrategy === "DEDICATED"
       ? desiredResources
@@ -1363,8 +1514,53 @@ export function AwsDiscoveryPanel({
   const actionByResource = Object.fromEntries(
     managedResourceDefinitions.map(({ type, action }) => [type, action]),
   );
-  const requiresSetup =
-    accountSetupRequired || outstandingNamedResourceTypes.length > 0;
+  const requiresSetup = guided
+    ? missingResources.length > 0
+    : accountSetupRequired || outstandingNamedResourceTypes.length > 0;
+  const inventoryIssues = guided && result ? networkGaps(result) : [];
+  if (
+    guided &&
+    result?.onboardingReadiness?.checks.some(
+      (check) => check.code === "ACCOUNT_PLAN" && check.status === "BLOCKED",
+    )
+  ) {
+    inventoryIssues.push("Active AWS account plan");
+  }
+  // bootstrap_contract.validate_fresh_scope permits only a fresh three-role
+  // setup with registration, exact platform names and an existing KMS key.
+  const assisted =
+    guided &&
+    !inventoryIssues.length &&
+    missingResources.length === 4 &&
+    readyKmsKeys.length > 0 &&
+    (
+      [
+        "EKS_CLUSTER_ROLE",
+        "EKS_NODE_ROLE",
+        "PROVISIONING_ROLE",
+        "EXTERNAL_ID_SECRET",
+      ] as const
+    ).every(
+      (key) =>
+        missingResources.includes(key) &&
+        bootstrapResourceNames[key] === generatedDefaults[key] &&
+        !result?.iamRoles.some(
+          (role) => role.roleName === generatedDefaults[key],
+        ),
+    );
+  const gaps = [
+    ...inventoryIssues,
+    ...missingResources.map((resource) => {
+      const entry = managedResourceDefinitions.find(
+        (item) => item.type === resource,
+      );
+      return entry
+        ? entry.label.replace(/^Dedicated /, "") +
+            " · " +
+            bootstrapResourceNames[entry.type]
+        : "Supported Kubernetes versions and EKS discovery permissions";
+    }),
+  ];
   const requestedActions = missingResources.map(
     (resource) =>
       actionByResource[resource] ||
@@ -1442,6 +1638,7 @@ export function AwsDiscoveryPanel({
   const tracked =
     requestQuery.data &&
     !requestQuery.error &&
+    requestQuery.data.requestId === trackedId &&
     requestQuery.data.customerId === customerId &&
     requestQuery.data.accountId === input.accountId &&
     requestQuery.data.region === input.regions[0] &&
@@ -1461,6 +1658,10 @@ export function AwsDiscoveryPanel({
   }, [tracked, currentEvidence, selectedConnection, onTrackRequest]);
   const requestOpen =
     tracked && !["REJECTED", "FAILED", "COMPLETED"].includes(tracked.status);
+  const awaitingVerification =
+    guided &&
+    !!trackedId &&
+    (tracked?.status !== "COMPLETED" || requestQuery.isFetching);
   const remediationMutation = useMutation({
     mutationFn: (_scope: string) =>
       environments.requestBootstrapRemediation(
@@ -1562,6 +1763,7 @@ export function AwsDiscoveryPanel({
       !selection ||
       !readiness?.ready ||
       requiresSetup ||
+      awaitingVerification ||
       !identityComplete ||
       !canReview
     )
@@ -1573,6 +1775,29 @@ export function AwsDiscoveryPanel({
     onStage?.(3);
   };
   const chooseResourceStrategy = (strategy: ResourceStrategy) => {
+    if (guided && result) {
+      const names =
+        strategy === "DEDICATED"
+          ? environmentNames(customerId, input.accountId, environmentName)
+          : {};
+      const { selection: next } = guidedSelection(result, {
+        customerId,
+        accountId: input.accountId,
+        roleArn: input.roleArn,
+        region: input.regions[0],
+        connectionId,
+        strategy,
+        desiredResources: names,
+      });
+      pendingSelection.current = next;
+      setSelection(next);
+      setInvalidSelections([]);
+      setDesiredResources(names);
+      setResourceStrategy(strategy);
+      setAutomaticSetupConfirmed(false);
+      onInvalidate?.();
+      return;
+    }
     setResourceStrategy(strategy);
     pendingSelection.current = undefined;
     setSelection(undefined);
@@ -1689,14 +1914,15 @@ export function AwsDiscoveryPanel({
     !disabled &&
     !mutation.isPending &&
     !remediationMutation.isPending &&
-    identityComplete &&
+    (guided || identityComplete) &&
     Boolean(customerId) &&
     /^[0-9]{12}$/.test(input.accountId) &&
     Boolean(input.roleArn) &&
     (manualConnection
       ? Boolean(input.externalId)
       : Boolean(selectedConnection)) &&
-    (resourceStrategy !== "DEDICATED" ||
+    (guided ||
+      resourceStrategy !== "DEDICATED" ||
       namedResourceTypes.length === managedResourceDefinitions.length);
   return (
     <div className={`environment-discovery-layout onboarding-stage-${stage}`}>
@@ -1714,7 +1940,28 @@ export function AwsDiscoveryPanel({
           </Button>,
           actionTarget,
         )}
-      {actionTarget &&
+      {guided &&
+        actionTarget &&
+        stage === 1 &&
+        createPortal(
+          <Button
+            type="button"
+            disabled={
+              disabled ||
+              !currentEvidence ||
+              requiresSetup ||
+              !!inventoryIssues.length ||
+              awaitingVerification ||
+              remediationMutation.isPending
+            }
+            onClick={() => onStage?.(2)}
+          >
+            Configure resources
+          </Button>,
+          actionTarget,
+        )}
+      {!guided &&
+        actionTarget &&
         stage === 1 &&
         createPortal(
           <Button
@@ -1762,6 +2009,7 @@ export function AwsDiscoveryPanel({
               !currentEvidence ||
               !readiness?.ready ||
               requiresSetup ||
+              awaitingVerification ||
               remediationMutation.isPending ||
               !identityComplete ||
               !canReview
@@ -2184,7 +2432,7 @@ export function AwsDiscoveryPanel({
         hidden={stage !== 1}
       >
         <div className="environment-section-heading">
-          <h2>Account readiness</h2>
+          <h2>{guided ? "Discovered resources" : "Account readiness"}</h2>
           <Button
             type="button"
             variant="secondary"
@@ -2214,6 +2462,159 @@ export function AwsDiscoveryPanel({
                 Fetched {formatDate(result.fetchedAt)}
               </span>
             </div>
+            {guided && (
+              <section
+                className="env-v2-strategy"
+                aria-label="Resource options"
+              >
+                <div className="env-v2-choice">
+                  <label>
+                    <input
+                      type="radio"
+                      name="resource-choice"
+                      checked={resourceStrategy === "EXISTING"}
+                      disabled={remediationMutation.isPending || disabled}
+                      onChange={() => chooseResourceStrategy("EXISTING")}
+                    />{" "}
+                    Use existing resources
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="resource-choice"
+                      checked={resourceStrategy === "DEDICATED"}
+                      disabled={remediationMutation.isPending || disabled}
+                      onChange={() => chooseResourceStrategy("DEDICATED")}
+                    />{" "}
+                    Request dedicated resources
+                  </label>
+                </div>
+                <dl className="env-v2-counts">
+                  {Object.entries({
+                    VPCs: region.vpcs.length,
+                    "Private subnets": region.subnets.filter(
+                      (item) =>
+                        item.type === "PRIVATE" &&
+                        !item.mapPublicIpOnLaunch &&
+                        item.availableIpAddressCount > 0,
+                    ).length,
+                    "Security groups": region.securityGroups.length,
+                    "Cluster roles": readyClusterRoles.length,
+                    "Node roles": readyNodeRoles.length,
+                    "KMS keys": readyKmsKeys.length,
+                    "Provisioning roles": provisioningRoles.length,
+                    "Secret references": secretReferences.length,
+                  }).map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {resourceStrategy === "DEDICATED" && (
+                  <div>
+                    <p>
+                      Dedicated EKS roles and encryption use these names.
+                      Networking and account provisioning access are shared.
+                      Existing names require verification.
+                    </p>
+                    <ul>
+                      {managedResourceDefinitions.map(({ type, label }) => (
+                        <li key={type}>
+                          {label} · {desiredResources[type]} ·{" "}
+                          {desiredResourceReady(type)
+                            ? "Available"
+                            : "Required"}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {gaps.length > 0 ? (
+                  <div className="env-v2-gaps">
+                    <strong>Contact the customer cloud administrator</strong>
+                    <p>
+                      Ask them to create or verify the items below for{" "}
+                      {customerId}, account {input.accountId}, {region.region}.
+                      Refresh AWS inventory after the changes.
+                    </p>
+                    <ul>
+                      {gaps.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        const text = [
+                          "Environment · " + environmentName,
+                          "Customer · " + customerId,
+                          "Account · " + input.accountId,
+                          "Region · " + region.region,
+                          "Please verify existing resources and create only missing prerequisites under your change controls.",
+                          ...gaps.map((item) => "- " + item),
+                          "Do not send credentials or External IDs. Confirm when the inventory can be refreshed.",
+                        ].join("\n");
+                        const url = URL.createObjectURL(
+                          new Blob([text], { type: "text/plain" }),
+                        );
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = "navigan-resource-request.txt";
+                        link.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      Download administrator checklist
+                    </Button>
+                    {assisted && !trackedId && (
+                      <div className="env-v2-assist">
+                        <p>
+                          Alternatively, request platform-assisted setup for the
+                          three standard roles and secret registration. An
+                          existing approved KMS key and separate customer
+                          authorization are required.
+                        </p>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={automaticSetupConfirmed}
+                            disabled={disabled || remediationMutation.isPending}
+                            onChange={(event) =>
+                              setAutomaticSetupConfirmed(event.target.checked)
+                            }
+                          />{" "}
+                          Request a plan for independent review. This does not
+                          authorize execution.
+                        </label>
+                        <Button
+                          type="button"
+                          disabled={
+                            !automaticSetupConfirmed ||
+                            disabled ||
+                            remediationMutation.isPending
+                          }
+                          onClick={() =>
+                            remediationMutation.mutate(requestScope)
+                          }
+                        >
+                          Request bootstrap approval
+                        </Button>
+                        {remediationMutation.error && (
+                          <ErrorNotice error={remediationMutation.error} />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p role="status">
+                    Resource options are available. Confirm the exact network,
+                    roles and encryption key in the next step.
+                  </p>
+                )}
+              </section>
+            )}
             <section
               className="discovery-selection wizard-bootstrap-status"
               aria-label="Bootstrap request status"
@@ -2376,6 +2777,12 @@ export function AwsDiscoveryPanel({
                 </details>
               )}
             </section>
+            {awaitingVerification && (
+              <p role="status">
+                Verify the tracked request before continuing. Clear a closed
+                request to continue with independently verified resources.
+              </p>
+            )}
             {result.onboardingReadiness &&
             result.onboardingReadiness.customerId === customerId &&
             result.onboardingReadiness.accountId === input.accountId &&
@@ -2391,7 +2798,7 @@ export function AwsDiscoveryPanel({
                 dependencies with the account administrator.
               </p>
             )}
-            {missingResources.length > 0 && (
+            {!guided && missingResources.length > 0 && (
               <section
                 className="wizard-required-actions"
                 aria-label="Required actions"
@@ -2419,7 +2826,7 @@ export function AwsDiscoveryPanel({
                 </p>
               </section>
             )}
-            {setupOpen && !trackedId && requiresSetup && (
+            {!guided && setupOpen && !trackedId && requiresSetup && (
               <div className="account-setup-panel" id="resource-remediation">
                 <div className="account-setup-heading">
                   <div>
@@ -2667,7 +3074,7 @@ export function AwsDiscoveryPanel({
         hidden={stage !== 2}
       >
         <div className="environment-section-heading">
-          <h2>Select infrastructure</h2>
+          <h2>{guided ? "Configure resources" : "Select infrastructure"}</h2>
         </div>
         {invalidSelections.length > 0 && (
           <div className="notice notice-error" role="alert">
@@ -2842,6 +3249,15 @@ export function AwsDiscoveryPanel({
                       </div>
                     )}
                   </label>
+                  {guided &&
+                    selection.vpcId &&
+                    networkGaps(result, selection.vpcId).length > 0 && (
+                      <p role="alert">
+                        Choose another VPC or ask the customer cloud
+                        administrator to verify{" "}
+                        {networkGaps(result, selection.vpcId).join(", ")}.
+                      </p>
+                    )}
                   {recommendedPrivateSubnets(result, selection.vpcId).length >=
                     2 && (
                     <Button
@@ -2900,6 +3316,7 @@ export function AwsDiscoveryPanel({
                     <label className="field">
                       EKS cluster role *
                       <select
+                        disabled={guided && resourceStrategy === "DEDICATED"}
                         value={selection.clusterRoleArn}
                         onChange={(event) =>
                           select({ clusterRoleArn: event.target.value })
@@ -2925,6 +3342,7 @@ export function AwsDiscoveryPanel({
                     <label className="field">
                       EKS node role *
                       <select
+                        disabled={guided && resourceStrategy === "DEDICATED"}
                         value={selection.nodeRoleArn}
                         onChange={(event) =>
                           select({ nodeRoleArn: event.target.value })
@@ -2950,6 +3368,7 @@ export function AwsDiscoveryPanel({
                     <label className="field">
                       Node-volume KMS key *
                       <select
+                        disabled={guided && resourceStrategy === "DEDICATED"}
                         value={selection.kmsKeyArn}
                         onChange={(event) =>
                           select({ kmsKeyArn: event.target.value })

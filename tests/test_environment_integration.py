@@ -103,6 +103,49 @@ def test_full_lifecycle_and_approved_version(provider, dist):
     assert call("PUT", "/" + identifier, {"version": row["version"], "description": "blocked"})[0] == 409
 
 
+def test_guided_environment_draft_resubmission_and_activation():
+    customer = parent("AWS")["customerId"]
+    connection = "CAC-" + uuid.uuid4().hex
+    baseline = example("EKS")
+    marker = {"creationWorkflow": "environment-v2", "creationConnectionId": connection}
+    intent = {
+        "customerId": customer,
+        "accountId": baseline["account"]["accountId"],
+        "roleArn": "arn:aws:iam::123456789012:role/NaviganDiscoveryRole",
+        "region": baseline["location"]["region"],
+        "connectionId": connection,
+        "strategy": "EXISTING",
+    }
+    status, draft, _ = call("POST", body={
+        "customerId": customer, "environmentName": "Environment setup", "environmentType": "TEST",
+        "cloudProvider": "AWS", "kubernetesDistribution": "EKS", "configurationSchemaVersion": "1.0",
+        "configuration": {"extensions": {**marker, "wizardDraft": intent}},
+    })
+    assert status == 201 and draft["status"] == "DRAFT"
+    path = "/" + draft["environmentId"]
+    assert call("GET", path)[1]["configuration"]["extensions"]["wizardDraft"] == intent
+    assert call("POST", path + "/submit", {"version": draft["version"]})[0] == 422
+    complete = {**baseline, "extensions": {**baseline.get("extensions", {}), **marker}}
+    status, row, _ = call("PUT", path, {"version": draft["version"], "configuration": complete})
+    assert status == 200 and "wizardDraft" not in row["configuration"]["extensions"]
+    for action in ("submit", "reject", "update", "resubmit", "approve", "activate"):
+        author = action in {"submit", "resubmit", "update"}
+        if action == "approve":
+            assert call("POST", path + "/approve", {"version": row["version"]},
+                        role="PLATFORM_ARCHITECT", actor="maker")[0] == 403
+        if action == "update":
+            status, row, _ = call("PUT", path, {"version": row["version"], "configuration": complete})
+        else:
+            status, row, _ = call(
+                "POST", path + "/" + action, {"version": row["version"], "reason": "Reviewed baseline"},
+                role="CLOUD_ENGINEER" if author else "PLATFORM_ARCHITECT",
+                actor="maker" if author else "reviewer",
+            )
+        assert status == 200, row
+    assert row["status"] == row["approvedStatus"] == "ACTIVE"
+    assert row["approvedVersion"] and row["configuration"] == complete
+
+
 def test_draft_rejection_scope_idempotency_and_conflict():
     row, body = create()
     identifier = row["environmentId"]
@@ -238,6 +281,21 @@ def test_customer_cloud_connection_real_database_scoping_and_reuse(monkeypatch):
     assert call("POST", "/discover/aws", {**discover, "regions": ["ap-south-1"]})[0] == 200
     assert captured[0]["externalId"] == external and captured[0]["roleArn"] == role
     assert captured[1]["regions"] == ["ap-south-1"]
+
+    # The same verified binding is mandatory in the inventory-only flow.
+    readonly = {**discover, "inventoryOnly": True}
+    assert call("POST", "/discover/aws", readonly, role="PLATFORM_ARCHITECT")[0] == 403
+    assert call("POST", "/discover/aws", {**readonly, "customerId": other})[0] == 404
+    assert call("POST", "/discover/aws", {**readonly, "inventoryOnly": "false"})[0] == 400
+    calls = []
+
+    def inventory(request, *, register_external_id):
+        calls.append((request == captured[0], register_external_id))
+        return {"account": {"accountId": account}}
+
+    monkeypatch.setattr(handler, "discover_aws", inventory)
+    assert call("POST", "/discover/aws", readonly)[0] == 200
+    assert calls == [(True, False)]
 
 
 def test_existing_account_adoption_requires_authorization_and_prevents_duplicate_claim(monkeypatch):

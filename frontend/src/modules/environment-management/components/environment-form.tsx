@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { apiClient, ApiError, parseResponse } from "@/shared/api/client";
 import { listSchema as customerListSchema } from "@/modules/customer-management/model/types";
+import { hasPermission } from "@/shared/auth/permissions";
 import { useAuth } from "@/shared/auth/auth-provider";
 import {
   Button,
@@ -275,36 +276,51 @@ export function EnvironmentEditor({ id }: { id?: string }) {
     />
   );
 }
-function EnvironmentForm({ environment }: { environment?: Environment }) {
+// The guided entry has already verified the registered connection and read its inventory.
+// Keep one editor for configuration, draft persistence and versioned submission.
+export function EnvironmentForm({
+  environment,
+  guided,
+}: {
+  environment?: Environment;
+  guided?: {
+    input: EnvironmentInput;
+    customerName: string;
+    inventory: AwsDiscovery;
+    checkScope: () => Promise<boolean>;
+    back: (configuration: EnvironmentInput["configuration"]) => void;
+  };
+}) {
   const { identity } = useAuth();
   const router = useRouter();
   const cache = useQueryClient();
   const metadata = useMetadata();
   const [input, setInput] = useState<EnvironmentInput>(
-    environment
-      ? {
-          customerId: environment.customerId,
-          cloudProvider: environment.cloudProvider,
-          kubernetesDistribution: environment.kubernetesDistribution,
-          environmentName: environment.environmentName,
-          environmentType: environment.environmentType,
-          description: environment.description,
-          configurationSchemaVersion: environment.configurationSchemaVersion,
-          configuration: environment.configuration,
-        }
-      : {
-          customerId: "",
-          cloudProvider: "AWS",
-          kubernetesDistribution: "EKS",
-          environmentName: "",
-          environmentType: "",
-          description: "",
-          configurationSchemaVersion: "1.0",
-          configuration: {},
-        },
+    guided?.input ??
+      (environment
+        ? {
+            customerId: environment.customerId,
+            cloudProvider: environment.cloudProvider,
+            kubernetesDistribution: environment.kubernetesDistribution,
+            environmentName: environment.environmentName,
+            environmentType: environment.environmentType,
+            description: environment.description,
+            configurationSchemaVersion: environment.configurationSchemaVersion,
+            configuration: environment.configuration,
+          }
+        : {
+            customerId: "",
+            cloudProvider: "AWS",
+            kubernetesDistribution: "EKS",
+            environmentName: "",
+            environmentType: "",
+            description: "",
+            configurationSchemaVersion: "1.0",
+            configuration: {},
+          }),
   );
   const [initialBootstrapReference] = useState(() =>
-    record(record(environment?.configuration.extensions).bootstrapRequest),
+    record(record(input.configuration.extensions).bootstrapRequest),
   );
   const updateBootstrapReference = useCallback(
     (reference?: BootstrapRequestReference) => {
@@ -335,12 +351,14 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     });
   }, []);
   const [costCenter, setCostCenter] = useState(
-    environment ? configurationCostCenter(environment.configuration) : "",
+    configurationCostCenter(input.configuration),
   );
   const [search, setSearch] = useState("");
   const [hasDiscovery, setHasDiscovery] = useState(false);
-  const [discovery, setDiscovery] = useState<AwsDiscovery>();
-  const [currentStep, setCurrentStep] = useState(0);
+  const [discovery, setDiscovery] = useState<AwsDiscovery | undefined>(
+    guided?.inventory,
+  );
+  const [currentStep, setCurrentStep] = useState(guided ? 1 : 0);
   const reviewing = currentStep === 3;
   const approved = useQuery({
     queryKey: [
@@ -377,10 +395,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
           })
         ).data,
       ),
-    enabled: !environment,
+    enabled: !environment && !guided,
   });
   const [providers, setProviders] = useState<string[]>(
-    environment ? [environment.cloudProvider] : [],
+    environment || guided ? [input.cloudProvider] : [],
   );
   const isEks =
     input.cloudProvider === "AWS" && input.kubernetesDistribution === "EKS";
@@ -389,6 +407,8 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     input.configurationSchemaVersion,
     isEks,
   );
+  const canSubmit = !guided || hasPermission(identity, "environment.submit");
+  const [savedId, setSavedId] = useState("");
   const attempt = useRef<{ body: string; key: string } | null>(null);
   const mutation = useMutation({
     mutationFn: async ({
@@ -396,6 +416,13 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     }: {
       submitAfterSave?: boolean;
     }) => {
+      if (
+        guided &&
+        ((submitAfterSave && !canSubmit) || !(await guided.checkScope()))
+      )
+        throw new Error(
+          "The customer, account or environment type has changed. Return to details and discover resources again.",
+        );
       const configuration = { ...input.configuration };
       if (submitAfterSave) {
         const extensions = { ...record(configuration.extensions) };
@@ -421,7 +448,24 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
         ? environments.update(environment.environmentId, clean, options)
         : environments.create(clean, options);
       const draft = await saved;
+      if (
+        guided &&
+        (draft.customerId !== input.customerId ||
+          draft.cloudProvider !== input.cloudProvider ||
+          (environment && draft.environmentId !== environment.environmentId) ||
+          !["DRAFT", "REJECTED"].includes(draft.status))
+      )
+        throw new Error(
+          "The saved draft does not match this request. Review the environment directory.",
+        );
       if (!submitAfterSave) return draft;
+      // The first write may have succeeded even when the submission fails.
+      if (guided) {
+        setSavedId(draft.environmentId);
+        if (!environment)
+          cache.setQueryData(["environment", draft.environmentId], draft);
+        void cache.invalidateQueries({ queryKey: ["environments"] });
+      }
       return environments.action(
         draft.environmentId,
         environment?.status === "REJECTED" ? "resubmit" : "submit",
@@ -450,6 +494,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
   );
   const canSave = Boolean(
     !mutation.isPending &&
+    !savedId &&
     schema.data &&
     metadata.data &&
     input.customerId &&
@@ -473,7 +518,8 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
         "encryption",
         "connectivity",
       ])
-        delete configuration[key];
+        if (!guided || !["account", "location"].includes(key))
+          delete configuration[key];
       const extensions = { ...record(configuration.extensions) };
       delete extensions.discovery;
       delete extensions.provisioningContract;
@@ -483,6 +529,10 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
     });
   };
   const moveTo = (step: number) => {
+    if (guided && step === 0) {
+      guided.back(input.configuration);
+      return;
+    }
     setCurrentStep(step);
     requestAnimationFrame(() =>
       document
@@ -508,6 +558,22 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
           new Error("You cannot edit this environment in its current state.")
         }
       />
+    );
+  if (guided && savedId && mutation.isError)
+    return (
+      <div className="environment-workspace">
+        <PageHeading
+          title="Check submission status"
+          description="The draft was saved. Open the environment to check its current status before retrying."
+        />
+        <ErrorNotice error={mutation.error} />
+        <Link
+          className="button button-primary"
+          href={`/environments/${savedId}`}
+        >
+          Open saved environment
+        </Link>
+      </div>
     );
   const change = <K extends keyof EnvironmentInput>(
     key: K,
@@ -541,16 +607,26 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
       </Link>
       <PageHeading
         title={
-          environment
-            ? environment.approvedVersion
-              ? `Edit ${environment.environmentName} revision`
-              : `Continue ${environment.environmentName} setup`
-            : "Create environment"
+          guided
+            ? input.environmentName
+            : environment
+              ? environment.approvedVersion
+                ? `Edit ${environment.environmentName} revision`
+                : `Continue ${environment.environmentName} setup`
+              : "Create environment"
         }
         description={
-          environment
-            ? "Update the reusable cloud infrastructure baseline. Cluster configuration is managed separately through Cluster Setup requests."
-            : "Select the account, confirm the infrastructure baseline, then submit for approval."
+          guided
+            ? [
+                guided.customerName,
+                input.environmentType,
+                "AWS / EKS",
+                guided.inventory.account.accountId,
+                guided.inventory.regions[0].region,
+              ].join(" · ")
+            : environment
+              ? "Update the reusable cloud infrastructure baseline. Cluster configuration is managed separately through Cluster Setup requests."
+              : "Select the account, confirm the infrastructure baseline, then submit for approval."
         }
       />
       {environment?.approvedVersion && (
@@ -585,8 +661,11 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
       >
         {[
           { label: "Details & account", step: 0 },
-          { label: "Account readiness", step: 1 },
-          { label: "Infrastructure", step: 2 },
+          {
+            label: guided ? "Discover resources" : "Account readiness",
+            step: 1,
+          },
+          { label: guided ? "Configure resources" : "Infrastructure", step: 2 },
           { label: "Review & submit", step: 3 },
         ].map(({ label, step }, index) => (
           <li
@@ -607,6 +686,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               <button
                 type="button"
                 className="wizard-step-link"
+                disabled={mutation.isPending}
                 onClick={() => moveTo(step)}
               >
                 {label}
@@ -626,6 +706,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
             e.preventDefault();
             if (
               reviewing &&
+              canSubmit &&
               canSave &&
               identityComplete &&
               hasDiscovery &&
@@ -634,185 +715,210 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               mutation.mutate({ submitAfterSave: true });
           }}
         >
-          <fieldset
-            disabled={mutation.isPending}
-            hidden={currentStep !== 0}
-            className="panel environment-fieldset"
-          >
-            <legend className="sr-only">Environment identity</legend>
-            <div className="section-heading environment-form-heading">
-              <span className="section-number">
-                <Building2 size={19} aria-hidden="true" />
-              </span>
-              <div>
-                <h2>Environment details</h2>
+          {!guided && (
+            <fieldset
+              disabled={mutation.isPending}
+              hidden={currentStep !== 0}
+              className="panel environment-fieldset"
+            >
+              <legend className="sr-only">Environment identity</legend>
+              <div className="section-heading environment-form-heading">
+                <span className="section-number">
+                  <Building2 size={19} aria-hidden="true" />
+                </span>
+                <div>
+                  <h2>Environment details</h2>
+                </div>
               </div>
-            </div>
-            <div className="environment-identity-grid">
-              {!environment &&
-                (search ||
-                  (customers.data?.pagination.totalPages ?? 0) > 1) && (
-                  <label className="field customer-search-field">
-                    Filter customers
-                    <input
-                      value={search}
-                      onChange={(e) => {
-                        setSearch(e.target.value);
-                        setCustomerPage(0);
-                      }}
-                      placeholder="Search customers by name"
-                    />
-                  </label>
-                )}
-              <label className="field customer-selection-field">
-                Customer *
-                <select
-                  required
-                  disabled={!!environment}
-                  value={input.customerId}
-                  onChange={(e) => {
-                    const customer = customers.data?.items.find(
-                      (c) => c.customerId === e.target.value,
-                    );
-                    const allowed =
-                      customer?.cloudProviders.filter(
-                        (p) => p in distributions,
-                      ) || [];
-                    invalidateBaseline(true);
-                    setProviders(allowed);
-                    const provider = (
-                      allowed.includes("AWS") ? "AWS" : allowed[0] || "AWS"
-                    ) as Provider;
-                    setInput((v) => ({
-                      ...v,
-                      customerId: e.target.value,
-                      cloudProvider: provider,
-                      kubernetesDistribution: distributions[provider],
-                      configuration: { tags: { CostCenter: costCenter } },
-                    }));
-                  }}
-                >
-                  <option value="">Select customer</option>
-                  {environment ? (
-                    <option value={environment.customerId}>
-                      {environment.customerName}
-                    </option>
-                  ) : (
-                    customers.data?.items.map((c) => (
-                      <option key={c.customerId} value={c.customerId}>
-                        {c.name} · {c.status}
-                      </option>
-                    ))
+              <div className="environment-identity-grid">
+                {!environment &&
+                  (search ||
+                    (customers.data?.pagination.totalPages ?? 0) > 1) && (
+                    <label className="field customer-search-field">
+                      Filter customers
+                      <input
+                        value={search}
+                        onChange={(e) => {
+                          setSearch(e.target.value);
+                          setCustomerPage(0);
+                        }}
+                        placeholder="Search customers by name"
+                      />
+                    </label>
                   )}
-                </select>
-              </label>
-              {!environment &&
-                customers.data &&
-                customers.data.pagination.totalPages > 1 && (
-                  <div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={!customerPage}
-                      onClick={() => setCustomerPage((p) => p - 1)}
-                    >
-                      Previous customers
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={
-                        customerPage + 1 >= customers.data.pagination.totalPages
-                      }
-                      onClick={() => setCustomerPage((p) => p + 1)}
-                    >
-                      More customers
-                    </Button>
-                  </div>
-                )}
-              <label className="field">
-                Container distribution *
-                <select
-                  disabled={!!environment}
-                  value={`${input.cloudProvider}/${input.kubernetesDistribution}`}
-                  onChange={(e) => {
-                    if (e.target.value !== "AWS/EKS") return;
-                    invalidateBaseline(true);
-                    setInput((v) => ({
-                      ...v,
-                      cloudProvider: "AWS",
-                      kubernetesDistribution: "EKS",
-                      configuration: { tags: { CostCenter: costCenter } },
-                    }));
-                  }}
-                >
-                  {containerPlatformCatalogue.map((category) => (
-                    <optgroup key={category.group} label={category.group}>
-                      {category.options.map((option) => (
-                        <option
-                          key={option.value}
-                          value={option.value}
-                          disabled={
-                            !option.supported ||
-                            (option.value === "AWS/EKS" &&
-                              providers.length > 0 &&
-                              !providers.includes("AWS"))
-                          }
-                        >
-                          {option.label}
-                          {option.supported ? " · Available" : " · Coming soon"}
+                <label className="field customer-selection-field">
+                  Customer *
+                  <select
+                    required
+                    disabled={!!environment}
+                    value={input.customerId}
+                    onChange={(e) => {
+                      const customer = customers.data?.items.find(
+                        (c) => c.customerId === e.target.value,
+                      );
+                      const allowed =
+                        customer?.cloudProviders.filter(
+                          (p) => p in distributions,
+                        ) || [];
+                      invalidateBaseline(true);
+                      setProviders(allowed);
+                      const provider = (
+                        allowed.includes("AWS") ? "AWS" : allowed[0] || "AWS"
+                      ) as Provider;
+                      setInput((v) => ({
+                        ...v,
+                        customerId: e.target.value,
+                        cloudProvider: provider,
+                        kubernetesDistribution: distributions[provider],
+                        configuration: { tags: { CostCenter: costCenter } },
+                      }));
+                    }}
+                  >
+                    <option value="">Select customer</option>
+                    {environment ? (
+                      <option value={environment.customerId}>
+                        {environment.customerName}
+                      </option>
+                    ) : (
+                      customers.data?.items.map((c) => (
+                        <option key={c.customerId} value={c.customerId}>
+                          {c.name} · {c.status}
                         </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Environment name *
-                <input
-                  required
-                  maxLength={150}
-                  value={input.environmentName}
-                  onChange={(e) => change("environmentName", e.target.value)}
-                />
-              </label>
-              <label className="field">
-                Environment type *
-                <select
-                  required
-                  value={input.environmentType}
-                  onChange={(e) => {
-                    if (hasDiscovery) invalidateBaseline();
-                    change("environmentType", e.target.value);
-                  }}
-                >
-                  <option value="">Select type</option>
-                  {metadata.data?.environmentTypes.map((v) => (
-                    <option key={v}>{v}</option>
-                  ))}
-                </select>
-              </label>
+                      ))
+                    )}
+                  </select>
+                </label>
+                {!environment &&
+                  customers.data &&
+                  customers.data.pagination.totalPages > 1 && (
+                    <div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={!customerPage}
+                        onClick={() => setCustomerPage((p) => p - 1)}
+                      >
+                        Previous customers
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={
+                          customerPage + 1 >=
+                          customers.data.pagination.totalPages
+                        }
+                        onClick={() => setCustomerPage((p) => p + 1)}
+                      >
+                        More customers
+                      </Button>
+                    </div>
+                  )}
+                <label className="field">
+                  Container distribution *
+                  <select
+                    disabled={!!environment}
+                    value={`${input.cloudProvider}/${input.kubernetesDistribution}`}
+                    onChange={(e) => {
+                      if (e.target.value !== "AWS/EKS") return;
+                      invalidateBaseline(true);
+                      setInput((v) => ({
+                        ...v,
+                        cloudProvider: "AWS",
+                        kubernetesDistribution: "EKS",
+                        configuration: { tags: { CostCenter: costCenter } },
+                      }));
+                    }}
+                  >
+                    {containerPlatformCatalogue.map((category) => (
+                      <optgroup key={category.group} label={category.group}>
+                        {category.options.map((option) => (
+                          <option
+                            key={option.value}
+                            value={option.value}
+                            disabled={
+                              !option.supported ||
+                              (option.value === "AWS/EKS" &&
+                                providers.length > 0 &&
+                                !providers.includes("AWS"))
+                            }
+                          >
+                            {option.label}
+                            {option.supported
+                              ? " · Available"
+                              : " · Coming soon"}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Environment name *
+                  <input
+                    required
+                    maxLength={150}
+                    value={input.environmentName}
+                    onChange={(e) => change("environmentName", e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  Environment type *
+                  <select
+                    required
+                    value={input.environmentType}
+                    onChange={(e) => {
+                      if (hasDiscovery) invalidateBaseline();
+                      change("environmentType", e.target.value);
+                    }}
+                  >
+                    <option value="">Select type</option>
+                    {metadata.data?.environmentTypes.map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Cost center *
+                  <input
+                    required
+                    maxLength={1024}
+                    value={costCenter}
+                    onChange={(e) => changeCostCenter(e.target.value)}
+                    placeholder="Enter approved billing or project code"
+                  />
+                </label>
+                <label className="field environment-description-field">
+                  Description <span className="muted">(optional)</span>
+                  <textarea
+                    rows={3}
+                    maxLength={4000}
+                    value={input.description}
+                    onChange={(e) => change("description", e.target.value)}
+                  />
+                </label>
+              </div>
+            </fieldset>
+          )}
+          {guided && currentStep === 2 && (
+            <div className="panel panel-padding">
               <label className="field">
                 Cost center *
                 <input
                   required
                   maxLength={1024}
                   value={costCenter}
-                  onChange={(e) => changeCostCenter(e.target.value)}
                   placeholder="Enter approved billing or project code"
-                />
-              </label>
-              <label className="field environment-description-field">
-                Description <span className="muted">(optional)</span>
-                <textarea
-                  rows={3}
-                  maxLength={4000}
-                  value={input.description}
-                  onChange={(e) => change("description", e.target.value)}
+                  onChange={(event) => changeCostCenter(event.target.value)}
                 />
               </label>
             </div>
-          </fieldset>
+          )}
+          {guided && schema.error && (
+            <ErrorNotice
+              error={schema.error}
+              onRetry={() => void schema.refetch()}
+            />
+          )}
           {customers.error && <ErrorNotice error={customers.error} />}{" "}
           {metadata.error && (
             <ErrorNotice
@@ -836,10 +942,14 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
               actionTarget={actionTarget}
               actorId={identity.subject}
               initialBootstrapReference={initialBootstrapReference}
-              initialConfiguration={environment?.configuration}
+              initialConfiguration={
+                guided?.input.configuration ?? environment?.configuration
+              }
+              initialInventory={guided?.inventory}
+              environmentName={input.environmentName}
               onDraftIntent={updateDraftIntent}
               onTrackRequest={updateBootstrapReference}
-              allowLegacy={Boolean(environment)}
+              allowLegacy={Boolean(environment) && !guided}
               onApply={(configuration) => {
                 setHasDiscovery(true);
                 setInput((current) => ({
@@ -919,7 +1029,8 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                   <div>
                     <dt>Customer</dt>
                     <dd>
-                      {environment?.customerName ||
+                      {guided?.customerName ||
+                        environment?.customerName ||
                         customers.data?.items.find(
                           (c) => c.customerId === input.customerId,
                         )?.name ||
@@ -1062,7 +1173,7 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                 <Save size={17} />
                 {mutation.isPending
                   ? "Saving…"
-                  : environment
+                  : environment && !guided
                     ? "Save revision & exit"
                     : "Save draft & exit"}
               </Button>
@@ -1074,11 +1185,21 @@ function EnvironmentForm({ environment }: { environment?: Environment }) {
                 <Button
                   type="submit"
                   disabled={
-                    !canSave || !identityComplete || !hasDiscovery || !discovery
+                    !canSubmit ||
+                    !canSave ||
+                    !identityComplete ||
+                    !hasDiscovery ||
+                    !discovery
                   }
                 >
                   <Send size={17} />
-                  {mutation.isPending ? "Submitting…" : "Submit for approval"}
+                  {mutation.isPending
+                    ? "Submitting…"
+                    : !canSubmit
+                      ? "Submission permission required"
+                      : environment?.status === "REJECTED" && guided
+                        ? "Resubmit for approval"
+                        : "Submit for approval"}
                 </Button>
               )}
             </div>

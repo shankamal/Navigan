@@ -1,0 +1,562 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { EnvironmentV2 } from "@/modules/environment-management/components/environment-v2";
+import { apiClient } from "@/shared/api/client";
+import { architect, customer, engineer } from "./fixtures";
+
+import discovery from "./fixtures/onboarding-discovery.json";
+import type { AwsDiscovery } from "@/modules/environment-management/model/types";
+let inventory: AwsDiscovery;
+const post = vi.mocked(apiClient.post);
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+let identity = engineer;
+let scope = "all";
+vi.mock("@/shared/auth/auth-provider", () => ({
+  useAuth: () => ({ identity }),
+}));
+vi.mock("@/shared/components/workspace-scope-context", () => ({
+  useWorkspaceScope: () => ({ customerId: scope }),
+}));
+vi.mock("@/shared/api/client", async (original) => ({
+  ...(await original<typeof import("@/shared/api/client")>()),
+  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
+}));
+
+const active = { ...customer, status: "ACTIVE" };
+const other = { ...active, customerId: "CUS-two", name: "Second customer" };
+const account = {
+  connectionId: "CAC-" + "a".repeat(32),
+  customerId: active.customerId,
+  cloudProvider: "AWS",
+  accountId: "123456789012",
+  roleArn: "arn:aws:iam::123456789012:role/NaviganDiscoveryRole",
+  defaultRegion: "ap-south-1",
+  status: "VERIFIED",
+  verifiedAt: "2026-12-28T00:00:00Z",
+};
+const connectionPath = "/environments/cloud-connections";
+const get = vi.mocked(apiClient.get);
+let accounts: (typeof account)[];
+let types: string[];
+let unavailable: string;
+let items: (typeof active)[];
+
+function mount(draftId?: string) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 90000 } },
+  });
+  const view = () => (
+    <QueryClientProvider client={client}>
+      <EnvironmentV2 draftId={draftId} />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(view());
+  return () => rerender(view());
+}
+const change = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const check = () => screen.getByRole("button", { name: "Discover resources" });
+async function selectCustomer() {
+  await screen.findByRole("option", { name: active.name });
+  change("Customer", active.customerId);
+}
+async function fill() {
+  await selectCustomer();
+  await screen.findByRole("option", { name: /123456789012/ });
+  change("Connected cloud account", account.connectionId);
+  change("Environment name", "Payments");
+  change("Environment type", "UAT");
+}
+
+describe("Environment-2.0 details", () => {
+  beforeEach(() => {
+    identity = engineer;
+    scope = "all";
+    accounts = [account];
+    types = ["TEST", "UAT"];
+    items = [active, other];
+    unavailable = "";
+    sessionStorage.clear();
+    inventory = structuredClone(discovery) as AwsDiscovery;
+    inventory.provisioningSecrets[0].name =
+      "navigan/provisioning/CUS-test-123/123456789012/external-id";
+    inventory.regions[0].kubernetesVersions = [
+      { version: "1.35", support: "STANDARD_SUPPORT", default: true },
+    ];
+    post.mockImplementation(async (path) => {
+      if (path === "/environments/discover/aws") return { data: inventory };
+      throw new Error("Unexpected write");
+    });
+    get.mockImplementation(async (path) => {
+      if (path === unavailable) throw new Error("Service unavailable");
+      if (path === "/customers")
+        return {
+          data: {
+            items,
+            pagination: {
+              page: 0,
+              pageSize: 100,
+              totalPages: 1,
+              totalElements: items.length,
+            },
+          },
+        };
+      if (path.startsWith("/customers/"))
+        return { data: items.find((c) => path.endsWith(c.customerId)) };
+      if (path === "/environments/metadata")
+        return {
+          data: {
+            environmentTypes: types,
+            distributions: [
+              {
+                cloudProvider: "AWS",
+                kubernetesDistribution: "EKS",
+                schemaVersions: ["1.0"],
+              },
+            ],
+          },
+        };
+      if (path.startsWith("/environments/configuration-schemas/"))
+        return { data: {} };
+      if (path === connectionPath) return { data: { items: accounts } };
+      throw new Error("Unexpected API request");
+    });
+  });
+
+  it.each([
+    architect,
+    { ...engineer, privileges: [] },
+    { ...architect, privileges: ["environment.create"] },
+  ])("blocks direct access before loading form data", (profile) => {
+    identity = profile;
+    mount();
+    expect(screen.getByRole("alert")).toHaveTextContent("Cloud Engineer");
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("uses the existing APIs, checks fresh data, and invalidates confirmation on edits", async () => {
+    mount();
+    expect(check()).toBeDisabled();
+    expect(screen.getByLabelText("Region")).toBeDisabled();
+    expect(screen.getByLabelText("Environment name")).toHaveAttribute(
+      "maxlength",
+      "150",
+    );
+    await fill();
+    expect(screen.getByLabelText("Region")).toHaveValue("ap-south-1");
+    expect(screen.queryByText(/NaviganDiscoveryRole|external ID/i)).toBeNull();
+    change("Environment name", "   ");
+    expect(check()).toBeDisabled();
+    change(/^Environment name/, "Payments UAT");
+    fireEvent.click(check());
+    expect(
+      await screen.findByRole("button", { name: "Configure resources" }),
+    ).toBeEnabled();
+    expect(
+      get.mock.calls.filter(([path]) => path === connectionPath),
+    ).toHaveLength(2);
+    expect(get).toHaveBeenCalledWith(connectionPath, {
+      params: { customerId: active.customerId },
+    });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith("/environments/discover/aws", {
+      customerId: active.customerId,
+      connectionId: account.connectionId,
+      regions: ["ap-south-1"],
+      inventoryOnly: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(apiClient.put).not.toHaveBeenCalled();
+    change("Region", "us-west-2");
+    expect(
+      screen.queryByRole("button", { name: "Configure resources" }),
+    ).toBeNull();
+    expect(check()).toBeEnabled();
+  });
+
+  async function discover() {
+    mount();
+    await fill();
+    fireEvent.click(check());
+    return screen.findByRole("button", { name: "Configure resources" });
+  }
+  it.each(["role", "account", "region"])(
+    "rejects wrong %s inventory",
+    async (field) => {
+      if (field === "region") inventory.regions[0].region = "us-west-2";
+      if (field === "account") inventory.account.accountId = "999999999999";
+      if (field === "role") inventory.roleArn += "-changed";
+      mount();
+      await fill();
+      fireEvent.click(check());
+      await screen.findByText(/Discovery did not match/);
+      expect(
+        screen.queryByRole("button", { name: "Configure resources" }),
+      ).toBeNull();
+      expect(check()).toBeEnabled();
+    },
+  );
+  it.each([
+    "key",
+    "network",
+    "versions",
+    "secret",
+    "provisioning role",
+    "account plan",
+  ])(
+    "blocks on one missing %s and offers an administrator checklist",
+    async (field) => {
+      const region = inventory.regions[0];
+      if (field === "key") region.kmsKeys = [];
+      if (field === "secret")
+        inventory.provisioningSecrets[0].name =
+          "navigan/provisioning/other/123456789012/external-id";
+      if (field === "provisioning role")
+        inventory.provisioningRoles[0].roleName =
+          "OtherNaviganProvisioningRole";
+      if (field === "account plan")
+        inventory.onboardingReadiness = {
+          schemaVersion: "1.0",
+          customerId: active.customerId,
+          accountId: account.accountId,
+          roleArn: account.roleArn,
+          fetchedAt: inventory.fetchedAt,
+          status: "BLOCKED",
+          checks: [
+            {
+              code: "ACCOUNT_PLAN",
+              scope: "ACCOUNT",
+              group: "Account",
+              status: "BLOCKED",
+              message: "Plan inactive",
+              action: "Verify plan",
+            },
+          ],
+        };
+      if (field === "network") region.securityGroups = [];
+      if (field === "versions") delete region.kubernetesVersions;
+      expect(await discover()).toBeDisabled();
+      expect(
+        screen.getByText(/Contact the customer cloud administrator/),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: "Download administrator checklist",
+        }),
+      ).toBeEnabled();
+      expect(
+        screen.queryByRole("button", { name: "Request bootstrap approval" }),
+      ).toBeNull();
+      expect(post).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("requires the exact dedicated assets, refreshes read-only, and permits switching back", async () => {
+    const configure = await discover();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Request dedicated resources" }),
+    );
+    expect(configure).toBeDisabled();
+    expect(
+      screen.getByText(/NaviganEksClusterRole-test-123-payments · Required/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/alias\/navigan-test-123-eks-payments · Required/),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use existing resources" }),
+    );
+    expect(configure).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Request dedicated resources" }),
+    );
+    const refreshed = structuredClone(inventory);
+    refreshed.iamRoles[0].roleName = "NaviganEksClusterRole-test-123-payments";
+    refreshed.iamRoles[1].roleName = "NaviganEksNodeRole-test-123-payments";
+    refreshed.regions[0].kmsKeys[0].aliasName =
+      "alias/navigan-test-123-eks-payments";
+    refreshed.provisioningSecrets[0].name =
+      "navigan/provisioning/CUS-test-123/123456789012/external-id";
+    inventory = refreshed;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh AWS inventory" }),
+    );
+    await waitFor(() => expect(configure).toBeEnabled());
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+  });
+  it("requires explicit consent for the supported bootstrap request and never executes it", async () => {
+    inventory.iamRoles = [];
+    inventory.provisioningRoles = [];
+    inventory.provisioningSecrets = [];
+    expect(await discover()).toBeDisabled();
+    const request = screen.getByRole("button", {
+      name: "Request bootstrap approval",
+    });
+    expect(request).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Request a plan/ }));
+    const requestId = "BRQ-" + "1".repeat(32);
+    const meta = {
+      requestId,
+      status: "REQUESTED",
+      confirmedBy: engineer.subject,
+      confirmedAt: inventory.fetchedAt,
+      requestedBy: engineer.subject,
+      requestedAt: inventory.fetchedAt,
+      version: 1,
+      correlationId: "test",
+    };
+    post.mockImplementationOnce(async (_path, body) => {
+      const data = { ...(body as object), ...meta };
+      get.mockResolvedValueOnce({ data });
+      return { data };
+    });
+    fireEvent.click(request);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1][0]).toBe("/environments/bootstrap-remediations");
+    expect(post.mock.calls[1][1]).toMatchObject({
+      customerId: active.customerId,
+      accountId: account.accountId,
+      confirmed: true,
+      missingResources: [
+        "EKS_CLUSTER_ROLE",
+        "EKS_NODE_ROLE",
+        "PROVISIONING_ROLE",
+        "EXTERNAL_ID_SECRET",
+      ],
+    });
+    expect(
+      await screen.findByText(/Awaiting Platform Architect approval/),
+    ).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith(
+      "/environments/bootstrap-remediations/" + requestId,
+    );
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+  const draft = {
+    environmentId: "ENV-payments",
+    customerId: active.customerId,
+    customerName: active.name,
+    cloudProvider: "AWS",
+    kubernetesDistribution: "EKS",
+    environmentName: "Payments",
+    environmentType: "UAT",
+    description: "",
+    status: "DRAFT",
+    version: 1,
+    configurationSchemaVersion: "1.0",
+    createdAt: account.verifiedAt,
+    createdBy: engineer.subject,
+    workflow: {},
+    configuration: { extensions: { creationWorkflow: "environment-v2" } },
+  };
+  it.each(["scope", "legacy", "approved", "submitted"])(
+    "blocks ineligible %s draft links",
+    async (field) => {
+      if (field === "scope") scope = other.customerId;
+      get.mockResolvedValueOnce({
+        data: {
+          ...draft,
+          ...(field === "legacy" ? { configuration: {} } : {}),
+          ...(field === "approved" ? { approvedVersion: 1 } : {}),
+          ...(field === "submitted" ? { status: "SUBMITTED" } : {}),
+        },
+      });
+      mount(draft.environmentId);
+      expect(await screen.findByRole("alert")).toHaveTextContent("unavailable");
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the current account again before saving", async () => {
+    await discover();
+    const save = screen.getByRole("button", { name: "Save draft & exit" });
+    await waitFor(() => expect(save).toBeEnabled());
+    accounts = [];
+    fireEvent.click(save);
+    await screen.findByText(/No verified AWS account/);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(apiClient.put).not.toHaveBeenCalled();
+  });
+  async function review() {
+    fireEvent.click(await discover());
+    change(/^Cost center/, "CC-123");
+    fireEvent.change(
+      screen.getByRole("option", { name: /vpc-ready/ }).closest("select")!,
+      { target: { value: "vpc-ready" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Select suggested NAT-routed subnets",
+      }),
+    );
+    change("Add Cluster security groups *", "sg-cluster");
+    change("Add Node security groups *", "sg-node");
+    fireEvent.click(screen.getByRole("button", { name: "Review environment" }));
+  }
+  it("keeps submission disabled without the submit privilege", async () => {
+    identity = {
+      ...engineer,
+      privileges: ["environment.create", "environment.view"],
+    };
+    await review();
+    expect(
+      screen.getByRole("button", { name: "Submission permission required" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+  it("links to the saved environment after a submission error without creating another draft", async () => {
+    await review();
+    post
+      .mockResolvedValueOnce({ data: draft })
+      .mockRejectedValueOnce(new Error("Submission interrupted"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit for approval" }),
+    );
+    expect(
+      await screen.findByRole("link", { name: "Open saved environment" }),
+    ).toHaveAttribute("href", "/environments/ENV-payments");
+    expect(post.mock.calls.map(([path]) => path)).toEqual([
+      "/environments/discover/aws",
+      "/environments",
+      "/environments/ENV-payments/submit",
+    ]);
+  });
+  it("filters by customer and connection status, and clears all inputs on customer switch", async () => {
+    accounts = [
+      account,
+      { ...account, customerId: other.customerId, accountId: "888888888888" },
+      ...["PENDING", "OFFBOARD_REQUESTED", "OFFBOARDING", "OFFBOARDED"].map(
+        (status) => ({ ...account, status, accountId: "777777777777" }),
+      ),
+    ];
+    mount();
+    await fill();
+    expect(screen.queryByText(/777777777777|888888888888/)).toBeNull();
+    accounts = [account];
+    change("Customer", other.customerId);
+    const link = await screen.findByRole("link", { name: "Cloud Accounts" });
+    expect(link).toHaveAttribute("href", "/cloud-accounts?customerId=CUS-two");
+    for (const label of [
+      "Connected cloud account",
+      "Region",
+      "Environment name",
+      "Environment type",
+    ])
+      expect(screen.getByLabelText(label)).toHaveValue("");
+    expect(check()).toBeDisabled();
+    expect(screen.queryByText(/123456789012/)).toBeNull();
+  });
+
+  it("honors the global customer and discards the old form when scope changes", async () => {
+    scope = active.customerId;
+    const update = mount();
+    await screen.findByRole("option", { name: /123456789012/ });
+    expect(screen.getByLabelText("Customer")).toBeDisabled();
+    change("Connected cloud account", account.connectionId);
+    change("Environment name", "Customer one");
+    scope = other.customerId;
+    update();
+    await screen.findByText(/No verified AWS account/);
+    expect(screen.getByLabelText("Customer")).toHaveValue(other.customerId);
+    expect(screen.getByLabelText("Environment name")).toHaveValue("");
+    expect(check()).toBeDisabled();
+  });
+
+  it("never lists connections for inactive or unsupported customers", async () => {
+    items = [
+      { ...active, status: "SUSPENDED" },
+      { ...other, cloudProviders: ["AZURE"] },
+    ];
+    mount();
+    await screen.findByRole("option", { name: other.name });
+    expect(screen.queryByRole("option", { name: active.name })).toBeNull();
+    change("Customer", other.customerId);
+    await screen.findByText(/AWS \/ EKS is unavailable/);
+    expect(get.mock.calls.some(([path]) => path === connectionPath)).toBe(
+      false,
+    );
+    expect(check()).toBeDisabled();
+  });
+
+  it("requires an explicit region for an unsupported account default", async () => {
+    accounts = [{ ...account, defaultRegion: "unknown" }];
+    mount();
+    await fill();
+    expect(screen.getByLabelText("Region")).toHaveValue("");
+    expect(check()).toBeDisabled();
+    change("Region", "eu-west-1");
+    expect(check()).toBeEnabled();
+  });
+
+  it("clears the previous check and region override when switching accounts", async () => {
+    const second = {
+      ...account,
+      connectionId: "CAC-" + "b".repeat(32),
+      accountId: "222222222222",
+      roleArn: "arn:aws:iam::222222222222:role/NaviganDiscoveryRole",
+      defaultRegion: "us-west-2",
+    };
+    accounts = [account, second];
+    mount();
+    await fill();
+    change("Region", "eu-west-1");
+    fireEvent.click(check());
+    inventory.regions[0].region = "eu-west-1";
+    await screen.findByRole("button", { name: "Configure resources" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    change("Connected cloud account", second.connectionId);
+    expect(
+      screen.queryByRole("button", { name: "Configure resources" }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Region")).toHaveValue(second.defaultRegion);
+    expect(screen.getByLabelText("Environment name")).toHaveValue("Payments");
+    expect(check()).toBeEnabled();
+  });
+
+  it.each(["role", "status", "type", "customer"])(
+    "fails closed when the %s changes during checks",
+    async (field) => {
+      mount();
+      await fill();
+      if (field === "role")
+        accounts = [{ ...account, roleArn: account.roleArn + "-replacement" }];
+      if (field === "status")
+        accounts = [{ ...account, status: "OFFBOARD_REQUESTED" }];
+      if (field === "type") types = ["TEST"];
+      if (field === "customer") items = [other];
+      fireEvent.click(check());
+      await waitFor(() =>
+        expect(screen.queryByText("Discovering…")).toBeNull(),
+      );
+      expect(
+        screen.queryByRole("button", { name: "Configure resources" }),
+      ).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(check()).toBeDisabled();
+    },
+  );
+
+  it.each([connectionPath, "/customers", "/environments/metadata"])(
+    "fails closed on %s errors and allows retry",
+    async (path) => {
+      mount();
+      await fill();
+      unavailable = path;
+      fireEvent.click(check());
+      await screen.findByText("Service unavailable");
+      expect(
+        screen.queryByRole("button", { name: "Configure resources" }),
+      ).toBeNull();
+      expect(check()).toBeDisabled();
+      unavailable = "";
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(check()).toBeEnabled());
+      expect(
+        screen.queryByRole("button", { name: "Configure resources" }),
+      ).toBeNull();
+    },
+  );
+});

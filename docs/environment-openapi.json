@@ -4051,6 +4051,12 @@
             "minItems": 1,
             "title": "Regions",
             "type": "array"
+          },
+          "inventoryOnly": {
+            "default": false,
+            "description": "Read inventory without registering a provisioning External ID.",
+            "title": "Inventoryonly",
+            "type": "boolean"
           }
         },
         "required": [

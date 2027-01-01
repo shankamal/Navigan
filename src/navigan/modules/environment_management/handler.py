@@ -217,8 +217,10 @@ def execute(event, principal, correlation, tx=transaction):
         principal.require("CLOUD_ENGINEER")
         with tx() as db:
             repo = Repository(db, principal)
+            inventory_only = False
             if "connectionId" in raw:
                 registered = RegisteredAwsDiscoveryRequest.model_validate(raw).model_dump()
+                inventory_only = registered.pop("inventoryOnly")
                 repo.validate_parent(registered["customerId"], "AWS", active=True)
                 account = db.execute(
                     "SELECT account_id FROM environment_management.cloud_connections WHERE customer_id=%s AND connection_id=%s",
@@ -239,7 +241,7 @@ def execute(event, principal, correlation, tx=transaction):
                 # Keep the account lock until this potentially secret-registering
                 # legacy discovery finishes. A governed run defers registration
                 # to its explicit verification transition.
-                if governed:
+                if governed or inventory_only:
                     return response(200, discover_aws(body, register_external_id=False), correlation)
                 return response(200, discover_aws(body), correlation)
     if method == "POST" and parts == ["blueprint-readiness"]:

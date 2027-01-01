@@ -1,5 +1,13 @@
 # Navigan current state
 
+## 1 January 2027 — Environment-2.0 implemented through activation locally
+
+[The consolidated checkpoint](ENVIRONMENT_V2_CREATION.md) covers the parallel AWS/EKS creation flow, inventory-only API option, local builds and validation against PR127. The frontend passed 984 tests and the backend passed 4,031 with 13 container-only cases skipped. Browser requests replayed against the built Lambda and disposable database reached ACTIVE. No publication, merge, deployment or live customer change. Earlier entries are historical.
+
+## 1 January 2027 — Environment-2.0 details implemented and tested locally
+
+GitHub main was verified at `82f83eb09b691958dd261905c531340d0fa8f373` (PR127). The latest operator receipt records healthy PROD task 139 and migration 047. The PR124 entry below is historical. [Environment-2.0 Phase 1](ENVIRONMENT_V2_DETAILS.md) records the intervening merges, release evidence, test caveat and the separate local frontend candidate `7389b9c` on `feat/environment-v2-details`. Publication, merge, deployment and live acceptance of this candidate are pending. Existing workflows and data remain intact.
+
 ## 31 December 2026 — PR124 environment creation and bootstrap approvals (implementation/CI approved)
 
 See [PR124 environment creation and bootstrap approvals checkpoint](PR124_ENVIRONMENT_CREATION_UX.md). PR123 is merged and operator-verified in PROD at frontend task 135 (receipt dde8ee6a264fccb66d3e08d5af57479256fb3d32e95ec89e558157e04ebdc846). Treadstone connected and discovery succeeded by browser upload. Its existing bootstrap request is pending independent Platform Architect review. PR124 consolidates environment creation and approval routing without changing backend contracts or granting AWS access. Local typecheck and 934 frontend tests passed; final focused tests 28 passed. Local browser execution unavailable. Publish reviewed frontend and continuity changes for CI, then obtain separate merge and PROD preview/execution approvals. Fixing PR123 quick-launch fallback remains separate. This checkpoint supersedes PR123 next-action instructions while preserving history.

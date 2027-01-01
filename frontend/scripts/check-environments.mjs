@@ -33,6 +33,9 @@ const rows = Object.entries(dist).map(([provider, distribution], i) => ({
 }));
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 const errors = [];
+let reviewer = false;
+const guidedId = "ENV-v2";
+const guidedActions = [];
 page.on("pageerror", (e) => errors.push(e.message));
 const base = process.env.TEST_BASE_URL || "http://127.0.0.1:3101";
 const customer = {
@@ -47,6 +50,35 @@ const customer = {
 const discovery = JSON.parse(
   await readFile("tests/fixtures/onboarding-discovery.json", "utf8"),
 );
+// Use references that also satisfy the EKS configuration schema.
+const inventory = discovery.regions[0];
+inventory.kubernetesVersions = [
+  { version: "1.35", support: "STANDARD_SUPPORT", default: true },
+];
+for (const resource of [
+  ...inventory.vpcs,
+  ...inventory.subnets,
+  ...inventory.securityGroups,
+  ...inventory.natGateways,
+]) {
+  if (resource.vpcId === "vpc-ready") resource.vpcId = "vpc-abc";
+}
+inventory.securityGroups[0].securityGroupId = "sg-ac";
+inventory.securityGroups[1].securityGroupId = "sg-bd";
+inventory.kmsKeys[0].keyArn = "arn:aws:kms:ap-south-1:123456789012:key/abcd";
+for (const role of [...discovery.iamRoles, ...discovery.provisioningRoles])
+  role.roleArn = "arn:aws:iam::123456789012:role/" + role.roleName;
+discovery.provisioningSecrets[0].name =
+  "navigan/provisioning/CUS-demo/123456789012/external-id";
+discovery.counts = {
+  vpcs: inventory.vpcs.length,
+  subnets: inventory.subnets.length,
+  securityGroups: inventory.securityGroups.length,
+  kmsKeys: 1,
+  roles: discovery.iamRoles.length,
+  provisioningRoles: 1,
+  provisioningSecrets: 1,
+};
 discovery.onboardingReadiness = {
   schemaVersion: "1.0",
   customerId: customer.customerId,
@@ -96,10 +128,13 @@ try {
   );
   await page.addInitScript(
     ({ oidcClientId, oidcAuthority }) => {
+      const reviewing = sessionStorage.getItem("review-fixture") === "true";
       const claims = {
-        sub: "browser-test",
+        sub: reviewing ? "architect-test" : "browser-test",
         username: "browser-test",
-        roles: JSON.stringify(["CLOUD_ENGINEER", "PLATFORM_ARCHITECT"]),
+        roles: JSON.stringify([
+          reviewing ? "PLATFORM_ARCHITECT" : "CLOUD_ENGINEER",
+        ]),
         customer_ids: "[]",
         platform_scope: "true",
         customer_create: "true",
@@ -150,15 +185,25 @@ try {
     let data;
     if (path === "/access/me")
       data = {
-        user: { userId: "browser-test", displayName: "Preview Engineer" },
+        user: {
+          userId: reviewer ? "architect-test" : "browser-test",
+          displayName: reviewer ? "Preview Architect" : "Preview Engineer",
+        },
         authorizationRevision: 1,
-        privileges: [
-          "environment.view",
-          "environment.create",
-          "environment.edit",
-          "environment.submit",
-          "customer.view",
-        ],
+        privileges: reviewer
+          ? [
+              "environment.view",
+              "environment.approve",
+              "environment.activate",
+              "customer.view",
+            ]
+          : [
+              "environment.view",
+              "environment.create",
+              "environment.edit",
+              "environment.submit",
+              "customer.view",
+            ],
         scopes: [{ type: "PLATFORM" }],
         source: "DYNAMIC",
       };
@@ -197,6 +242,9 @@ try {
         customerId: "CUS-demo",
         connectionId: "CAC-" + "a".repeat(32),
         regions: ["ap-south-1"],
+        ...(new URL(page.url()).pathname === "/environment-v2"
+          ? { inventoryOnly: true }
+          : {}),
       });
       data = discovery;
     } else if (path === "/environments/metadata")
@@ -226,10 +274,25 @@ try {
       const row = {
         ...rows[0],
         ...input,
-        environmentId: "ENV-created",
+        environmentId:
+          input.configuration.extensions?.creationWorkflow === "environment-v2"
+            ? guidedId
+            : "ENV-created",
         status: "DRAFT",
         approvedVersion: null,
       };
+      if (row.environmentId === guidedId) {
+        assert.ok(route.request().headers()["idempotency-key"]);
+        assert.equal(
+          input.configuration.extensions.wizardDraft.selection.vpcId,
+          "vpc-abc",
+        );
+        assert.equal(
+          input.configuration.extensions.creationConnectionId,
+          "CAC-" + "a".repeat(32),
+        );
+        guidedActions.push("draft");
+      }
       rows.push(row);
       return route.fulfill({ status: 201, json: row });
     } else if (path === "/environments")
@@ -245,7 +308,48 @@ try {
     else {
       const [, , id, kind] = path.split("/");
       const row = rows.find((r) => r.environmentId === id);
-      data = kind ? pagination([]) : row;
+      if (id === guidedId && route.request().method() !== "GET") {
+        const body = route.request().postDataJSON();
+        assert.equal(body.version, row.version);
+        assert.equal(
+          route.request().headers()["if-match"],
+          String(row.version),
+        );
+        assert.ok(route.request().headers()["idempotency-key"]);
+        guidedActions.push(kind || "update");
+        if (!kind) {
+          assert.equal(route.request().method(), "PUT");
+          assert.equal(row.status, "DRAFT");
+          assert.equal(body.configuration.extensions.wizardDraft, undefined);
+          assert.equal(
+            body.configuration.extensions.creationWorkflow,
+            "environment-v2",
+          );
+          assert.equal(body.configuration.tags.CostCenter, "CC-123");
+          Object.assign(row, body);
+        } else {
+          const [expected, next] = {
+            submit: ["DRAFT", "SUBMITTED"],
+            approve: ["SUBMITTED", "APPROVED"],
+            activate: ["APPROVED", "ACTIVE"],
+          }[kind];
+          assert.equal(row.status, expected);
+          assert.equal(reviewer, kind !== "submit");
+          row.status = next;
+          if (kind === "submit")
+            row.workflow = {
+              submitted: { by: "browser-test", at: row.createdAt },
+            };
+          if (kind === "approve") row.pendingApprovedVersion = row.version + 1;
+          if (kind === "activate") {
+            row.approvedVersion = row.pendingApprovedVersion;
+            row.pendingApprovedVersion = null;
+            row.approvedStatus = "ACTIVE";
+          }
+        }
+        row.version++;
+        data = row;
+      } else data = kind ? pagination([]) : row;
     }
     await route.fulfill({
       status: data ? 200 : 404,
@@ -283,7 +387,158 @@ try {
     fullPage: true,
   });
 
+  const writes = [];
+  const trackWrites = (request) => {
+    if (
+      request.url().includes("/api/platform/") &&
+      request.method() !== "GET"
+    ) {
+      writes.push(request.method() + " " + new URL(request.url()).pathname);
+    }
+  };
+  page.on("request", trackWrites);
+  await page.getByRole("link", { name: "Environment-2.0" }).click();
+  await page
+    .locator("#environment-details")
+    .getByRole("combobox", { name: "Customer", exact: true })
+    .selectOption("CUS-demo");
+  await page
+    .getByLabel("Connected cloud account")
+    .selectOption("CAC-" + "a".repeat(32));
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "Region", exact: true })
+      .inputValue(),
+    "ap-south-1",
+  );
+  await page.getByLabel("Environment name").fill("Payments UAT");
+  await page.getByLabel("Environment type").selectOption("TEST");
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await page.screenshot({
+      path: `test-results/environment-v2-${width}.png`,
+      fullPage: true,
+    });
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+      "Environment-2.0 must fit the viewport",
+    );
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const clickAction = (name) =>
+    page.getByRole("button", { name, exact: true }).click({ timeout: 9000 });
+  assert.deepEqual(writes, [], "Entering details must be read-only");
+  await clickAction("Discover resources");
+  await page
+    .getByRole("heading", { name: "Discovered resources" })
+    .waitFor({ timeout: 9000 });
+  await page
+    .getByRole("radio", { name: "Request dedicated resources" })
+    .check();
+  assert.ok(
+    await page
+      .getByRole("button", { name: "Configure resources" })
+      .isDisabled(),
+  );
+  const download = page.waitForEvent("download", { timeout: 9000 });
+  await clickAction("Download administrator checklist");
+  const checklist = await readFile(await (await download).path(), "utf8");
+  assert.match(checklist, /NaviganEksClusterRole-demo-payments-uat/);
+  assert.ok(!checklist.includes(discovery.roleArn));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await page.screenshot({
+      path: "test-results/environment-v2-options-" + width + ".png",
+      fullPage: true,
+    });
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+      "Resource options must fit mobile",
+    );
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("radio", { name: "Use existing resources" }).check();
+  await clickAction("Configure resources");
+  await page.getByLabel(/^Cost center/).fill("CC-123");
+  await page
+    .locator('section[aria-labelledby="aws-baseline-selection"] select')
+    .filter({ has: page.locator('option[value="vpc-abc"]') })
+    .selectOption("vpc-abc");
+  await clickAction("Select suggested NAT-routed subnets");
+  await page
+    .getByLabel("Add Cluster security groups *", { exact: true })
+    .selectOption("sg-ac");
+  await page
+    .getByLabel("Add Node security groups *", { exact: true })
+    .selectOption("sg-bd");
+  await clickAction("Review environment");
+  assert.deepEqual(writes, ["POST /api/platform/environments/discover/aws"]);
+  page.off("request", trackWrites);
+  await page.screenshot({
+    path: "test-results/environment-v2-review.png",
+    fullPage: true,
+  });
+  await clickAction("Save draft & exit");
+  await page
+    .getByText("Draft saved", { exact: true })
+    .waitFor({ timeout: 9000 });
+  await page.getByRole("link", { name: "Continue setup" }).click();
+  await page
+    .getByRole("heading", { name: "Continue environment setup" })
+    .waitFor({ timeout: 9000 });
+  assert.equal(
+    await page.getByLabel("Environment name").inputValue(),
+    "Payments UAT",
+  );
+  await clickAction("Discover resources");
+  await clickAction("Configure resources");
+  assert.equal(await page.getByLabel(/^Cost center/).inputValue(), "CC-123");
+  await clickAction("Review environment");
+  await clickAction("Submit for approval");
+  await page
+    .getByText("Awaiting independent review", { exact: true })
+    .waitFor({ timeout: 9000 });
+  assert.equal(
+    await page.getByRole("button", { name: "Approve", exact: true }).count(),
+    0,
+  );
+  reviewer = true;
+  await page.evaluate(() => sessionStorage.setItem("review-fixture", "true"));
+  await page.reload();
+  await clickAction("Approve");
+  await clickAction("Confirm approve");
+  await page
+    .getByText("Awaiting activation", { exact: true })
+    .waitFor({ timeout: 9000 });
+  await clickAction("Activate");
+  await clickAction("Confirm activate");
+  await page
+    .getByText("Awaiting activation", { exact: true })
+    .waitFor({ state: "detached", timeout: 9000 });
+  assert.deepEqual(guidedActions, [
+    "draft",
+    "update",
+    "submit",
+    "approve",
+    "activate",
+  ]);
+  assert.equal(
+    rows.find((row) => row.environmentId === guidedId).status,
+    "ACTIVE",
+  );
+  await page.screenshot({
+    path: "test-results/environment-v2-active.png",
+    fullPage: true,
+  });
+  reviewer = false;
+  await page.evaluate(() => sessionStorage.removeItem("review-fixture"));
   await page.goto(base + "/environments");
+  await page.getByRole("link", { name: "Environments", exact: true }).click();
   await page
     .getByRole("link", { name: "Open Production EKS", exact: true })
     .waitFor();
@@ -335,20 +590,20 @@ try {
   // Select the unique VPC control containing the reviewed fixture option.
   const vpcSelect = page
     .locator('section[aria-labelledby="aws-baseline-selection"] select')
-    .filter({ has: page.locator('option[value="vpc-ready"]') });
+    .filter({ has: page.locator('option[value="vpc-abc"]') });
   await vpcSelect.waitFor();
   assert.equal(await vpcSelect.count(), 1);
-  await vpcSelect.selectOption("vpc-ready");
-  assert.equal(await vpcSelect.inputValue(), "vpc-ready");
+  await vpcSelect.selectOption("vpc-abc");
+  assert.equal(await vpcSelect.inputValue(), "vpc-abc");
   await page
     .getByRole("button", { name: "Select suggested NAT-routed subnets" })
     .click();
   await page
     .getByLabel("Add Cluster security groups *", { exact: true })
-    .selectOption("sg-cluster");
+    .selectOption("sg-ac");
   await page
     .getByLabel("Add Node security groups *", { exact: true })
-    .selectOption("sg-node");
+    .selectOption("sg-bd");
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "test-results/environment-infrastructure.png",
@@ -435,7 +690,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Environment list across four providers, AWS draft creation and mobile layout passed.",
+    "Environment-2.0 discovery, dedicated checklist, draft, resume, submission, independent approval and activation, legacy AWS creation and mobile layout passed.",
   );
 } catch (error) {
   await page.screenshot({
