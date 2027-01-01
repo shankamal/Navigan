@@ -1,5 +1,17 @@
 # Navigan current state
 
+## 1 January 2027 — Environment-2.0 discovery guidance tested locally
+
+Local branch fix/environment-v2-resource-guidance at implementation commit db016c57 is based on verified PR128 main. The [resource guidance checkpoint](ENVIRONMENT_V2_CREATION.md#resource-guidance-after-pr128) covers both choices and the optional setup request lookup. The local production build, 985 frontend tests and browser acceptance passed. No publication, cloud change or PROD deployment occurred for this revision. The PR127 receipt remains the latest runtime evidence.
+
+## 1 January 2027 — PR128 merged, post-merge CI green, PROD preview prepared
+
+GitHub main at [2c10d85e](https://github.com/shankamal/Navigan/commit/2c10d85e17c8ab2bfc350086b5785b211fe59f6a) exactly matches the reviewed PR128 tree. All four post-merge jobs passed. The [WSL preview](ENVIRONMENT_V2_CREATION.md#pr128-merge-and-prod-preparation) passed 16 offline tests. The latest operator evidence is PR127 task 139. Live revalidation, release build, staging, deployment approval and authenticated acceptance remain pending. The merge checkpoint is local only.
+
+## 1 January 2027 — Environment-2.0 PR128 published and verified
+
+[PR #128](https://github.com/shankamal/Navigan/pull/128) contains one commit and 19 files against PR127. The published tree matches the reviewed local implementation. All four PR workflows and three push workflows passed, including 4,044 backend and 984 frontend tests. [CI and recovery details](ENVIRONMENT_V2_CREATION.md#pr128-publication-and-ci) supersede the publication step below. The CI receipt is in the PR description. This local follow-up leaves the tested head unchanged. No merge, deployment, production verification or customer mutation took place.
+
 ## 1 January 2027 — Environment-2.0 implemented through activation locally
 
 [The consolidated checkpoint](ENVIRONMENT_V2_CREATION.md) covers the parallel AWS/EKS creation flow, inventory-only API option, local builds and validation against PR127. The frontend passed 984 tests and the backend passed 4,031 with 13 container-only cases skipped. Browser requests replayed against the built Lambda and disposable database reached ACTIVE. No publication, merge, deployment or live customer change. Earlier entries are historical.

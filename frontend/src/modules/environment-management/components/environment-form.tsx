@@ -665,7 +665,7 @@ export function EnvironmentForm({
             label: guided ? "Discover resources" : "Account readiness",
             step: 1,
           },
-          { label: guided ? "Configure resources" : "Infrastructure", step: 2 },
+          { label: guided ? "Select resources" : "Infrastructure", step: 2 },
           { label: "Review & submit", step: 3 },
         ].map(({ label, step }, index) => (
           <li
@@ -1144,13 +1144,17 @@ export function EnvironmentForm({
                   : currentStep === 0
                     ? "Complete required details"
                     : currentStep === 1
-                      ? "Review account readiness"
+                      ? guided
+                        ? "Resource discovery"
+                        : "Review account readiness"
                       : "Select and verify infrastructure"}
               </strong>
               <p className="muted">
                 {reviewing
                   ? "Platform Architect approval required. No provisioning starts on submission."
-                  : "Save and resume later without submitting."}
+                  : guided && currentStep === 1
+                    ? "You can save a draft and return later."
+                    : "Save and resume later without submitting."}
               </p>
             </div>
             <div className="environment-save-buttons">

@@ -433,18 +433,29 @@ try {
   assert.deepEqual(writes, [], "Entering details must be read-only");
   await clickAction("Discover resources");
   await page
-    .getByRole("heading", { name: "Discovered resources" })
+    .getByRole("heading", { name: "Which resources do you want to use?" })
     .waitFor({ timeout: 9000 });
   await page
-    .getByRole("radio", { name: "Request dedicated resources" })
-    .check();
+    .getByText("Next, choose your network and security settings", {
+      exact: true,
+    })
+    .waitFor({ timeout: 9000 });
   assert.ok(
-    await page
-      .getByRole("button", { name: "Configure resources" })
-      .isDisabled(),
+    await page.getByRole("button", { name: "Select resources" }).isEnabled(),
   );
+  await page.getByRole("radio", { name: "Use dedicated resources" }).check();
+  assert.equal(
+    await page.getByRole("button", { name: "Select resources" }).count(),
+    0,
+  );
+  assert.ok(
+    await page.getByRole("button", { name: "Check again" }).isEnabled(),
+  );
+  await page
+    .getByText("3 items need attention", { exact: true })
+    .waitFor({ timeout: 9000 });
   const download = page.waitForEvent("download", { timeout: 9000 });
-  await clickAction("Download administrator checklist");
+  await clickAction("Download checklist");
   const checklist = await readFile(await (await download).path(), "utf8");
   assert.match(checklist, /NaviganEksClusterRole-demo-payments-uat/);
   assert.ok(!checklist.includes(discovery.roleArn));
@@ -463,7 +474,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("radio", { name: "Use existing resources" }).check();
-  await clickAction("Configure resources");
+  await clickAction("Select resources");
   await page.getByLabel(/^Cost center/).fill("CC-123");
   await page
     .locator('section[aria-labelledby="aws-baseline-selection"] select')
@@ -496,7 +507,7 @@ try {
     "Payments UAT",
   );
   await clickAction("Discover resources");
-  await clickAction("Configure resources");
+  await clickAction("Select resources");
   assert.equal(await page.getByLabel(/^Cost center/).inputValue(), "CC-123");
   await clickAction("Review environment");
   await clickAction("Submit for approval");

@@ -151,7 +151,7 @@ describe("Environment-2.0 details", () => {
     change(/^Environment name/, "Payments UAT");
     fireEvent.click(check());
     expect(
-      await screen.findByRole("button", { name: "Configure resources" }),
+      await screen.findByRole("button", { name: "Select resources" }),
     ).toBeEnabled();
     expect(
       get.mock.calls.filter(([path]) => path === connectionPath),
@@ -170,16 +170,16 @@ describe("Environment-2.0 details", () => {
     expect(apiClient.put).not.toHaveBeenCalled();
     change("Region", "us-west-2");
     expect(
-      screen.queryByRole("button", { name: "Configure resources" }),
+      screen.queryByRole("button", { name: "Select resources" }),
     ).toBeNull();
     expect(check()).toBeEnabled();
   });
 
-  async function discover() {
+  async function discover(action = "Select resources") {
     mount();
     await fill();
     fireEvent.click(check());
-    return screen.findByRole("button", { name: "Configure resources" });
+    return screen.findByRole("button", { name: action });
   }
   it.each(["role", "account", "region"])(
     "rejects wrong %s inventory",
@@ -192,7 +192,7 @@ describe("Environment-2.0 details", () => {
       fireEvent.click(check());
       await screen.findByText(/Discovery did not match/);
       expect(
-        screen.queryByRole("button", { name: "Configure resources" }),
+        screen.queryByRole("button", { name: "Select resources" }),
       ).toBeNull();
       expect(check()).toBeEnabled();
     },
@@ -236,39 +236,102 @@ describe("Environment-2.0 details", () => {
         };
       if (field === "network") region.securityGroups = [];
       if (field === "versions") delete region.kubernetesVersions;
-      expect(await discover()).toBeDisabled();
+      expect(await discover("Check again")).toBeEnabled();
       expect(
-        screen.getByText(/Contact the customer cloud administrator/),
+        screen.queryByRole("button", { name: "Select resources" }),
+      ).toBeNull();
+      expect(
+        screen.getByText(/Send the checklist to the customer/),
       ).toBeVisible();
       expect(
         screen.getByRole("button", {
-          name: "Download administrator checklist",
+          name: "Download checklist",
         }),
       ).toBeEnabled();
       expect(
-        screen.queryByRole("button", { name: "Request bootstrap approval" }),
+        screen.queryByRole("button", { name: "Request setup approval" }),
       ).toBeNull();
+      if (field === "secret") {
+        expect(
+          screen.getByText(/Ask the Navigan team to register/),
+        ).toBeVisible();
+      }
       expect(post).toHaveBeenCalledTimes(1);
     },
   );
-  it("requires the exact dedicated assets, refreshes read-only, and permits switching back", async () => {
-    const configure = await discover();
-    fireEvent.click(
-      screen.getByRole("radio", { name: "Request dedicated resources" }),
-    );
-    expect(configure).toBeDisabled();
+  it("explains selection and keeps setup request lookup optional and read-only", async () => {
+    expect(await discover()).toBeEnabled();
     expect(
-      screen.getByText(/NaviganEksClusterRole-test-123-payments · Required/),
+      screen.getByText("Next, choose your network and security settings"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Resume an existing bootstrap request"),
+    ).toBeNull();
+    const summary = screen.getByText("Already have a setup request ID?");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    const status = screen.getByRole("button", { name: "Check status" });
+    expect(status).toBeDisabled();
+    change("Setup request ID", "BRQ-not-valid");
+    expect(status).toBeDisabled();
+    const requestId = "BRQ-" + "9".repeat(32);
+    get.mockResolvedValueOnce({
+      data: {
+        requestId,
+        customerId: active.customerId,
+        accountId: account.accountId,
+        region: account.defaultRegion,
+        discoveryRoleArn: account.roleArn,
+        missingResources: ["EKS_NODE_ROLE"],
+        requestedActions: ["CREATE_EKS_NODE_ROLE"],
+        status: "REQUESTED",
+        confirmedBy: engineer.subject,
+        confirmedAt: inventory.fetchedAt,
+        requestedBy: engineer.subject,
+        requestedAt: inventory.fetchedAt,
+        version: 1,
+        correlationId: "test",
+      },
+    });
+    change("Setup request ID", requestId);
+    fireEvent.click(status);
+    expect(
+      await screen.findByText("Awaiting Platform Architect approval"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Select resources" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByText("Next, choose your network and security settings"),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(
+      "/environments/bootstrap-remediations/" + requestId,
+    );
+  });
+  it("requires the exact dedicated assets, refreshes read-only, and permits switching back", async () => {
+    expect(await discover()).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use dedicated resources" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Select resources" }),
+    ).toBeNull();
+    expect(screen.getByText("3 items need attention")).toBeVisible();
+    expect(
+      screen.getByText(/NaviganEksClusterRole-test-123-payments/),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/alias\/navigan-test-123-eks-payments · Required/),
+      screen.getByText(/alias\/navigan-test-123-eks-payments/),
     ).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("radio", { name: "Use existing resources" }),
     );
-    expect(configure).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Select resources" }),
+    ).toBeEnabled();
     fireEvent.click(
-      screen.getByRole("radio", { name: "Request dedicated resources" }),
+      screen.getByRole("radio", { name: "Use dedicated resources" }),
     );
     const refreshed = structuredClone(inventory);
     refreshed.iamRoles[0].roleName = "NaviganEksClusterRole-test-123-payments";
@@ -278,10 +341,13 @@ describe("Environment-2.0 details", () => {
     refreshed.provisioningSecrets[0].name =
       "navigan/provisioning/CUS-test-123/123456789012/external-id";
     inventory = refreshed;
-    fireEvent.click(
-      screen.getByRole("button", { name: "Refresh AWS inventory" }),
-    );
-    await waitFor(() => expect(configure).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("button", { name: "Select resources" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Download checklist" }),
+    ).toBeNull();
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
   });
@@ -289,9 +355,12 @@ describe("Environment-2.0 details", () => {
     inventory.iamRoles = [];
     inventory.provisioningRoles = [];
     inventory.provisioningSecrets = [];
-    expect(await discover()).toBeDisabled();
+    expect(await discover("Check again")).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Select resources" }),
+    ).toBeNull();
     const request = screen.getByRole("button", {
-      name: "Request bootstrap approval",
+      name: "Request setup approval",
     });
     expect(request).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: /Request a plan/ }));
@@ -504,11 +573,11 @@ describe("Environment-2.0 details", () => {
     change("Region", "eu-west-1");
     fireEvent.click(check());
     inventory.regions[0].region = "eu-west-1";
-    await screen.findByRole("button", { name: "Configure resources" });
+    await screen.findByRole("button", { name: "Select resources" });
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     change("Connected cloud account", second.connectionId);
     expect(
-      screen.queryByRole("button", { name: "Configure resources" }),
+      screen.queryByRole("button", { name: "Select resources" }),
     ).toBeNull();
     expect(screen.getByLabelText("Region")).toHaveValue(second.defaultRegion);
     expect(screen.getByLabelText("Environment name")).toHaveValue("Payments");
@@ -531,7 +600,7 @@ describe("Environment-2.0 details", () => {
         expect(screen.queryByText("Discovering…")).toBeNull(),
       );
       expect(
-        screen.queryByRole("button", { name: "Configure resources" }),
+        screen.queryByRole("button", { name: "Select resources" }),
       ).toBeNull();
       expect(post).not.toHaveBeenCalled();
       expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -548,14 +617,14 @@ describe("Environment-2.0 details", () => {
       fireEvent.click(check());
       await screen.findByText("Service unavailable");
       expect(
-        screen.queryByRole("button", { name: "Configure resources" }),
+        screen.queryByRole("button", { name: "Select resources" }),
       ).toBeNull();
       expect(check()).toBeDisabled();
       unavailable = "";
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(check()).toBeEnabled());
       expect(
-        screen.queryByRole("button", { name: "Configure resources" }),
+        screen.queryByRole("button", { name: "Select resources" }),
       ).toBeNull();
     },
   );
