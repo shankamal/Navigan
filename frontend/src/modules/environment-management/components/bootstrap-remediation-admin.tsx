@@ -183,7 +183,12 @@ export function BootstrapRemediationQueue() {
                       </td>
                       <td>{item.missingResources.length} requested</td>
                       <td>
-                        {item.executionStatus === "OWNERSHIP_REVIEW_PENDING" ? (
+                        {item.executionStatus === "FRESH_PLAN_REQUESTED" ? (
+                          <span className="status-badge status-requested">
+                            Fresh plan review
+                          </span>
+                        ) : item.executionStatus ===
+                          "OWNERSHIP_REVIEW_PENDING" ? (
                           <span className="status-badge status-requested">
                             Ownership review
                           </span>

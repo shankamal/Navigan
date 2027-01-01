@@ -77,6 +77,23 @@ class ControlTests(unittest.TestCase):
             ledger.return_value.uncertain.assert_called_once_with(dispatch, 3)
             ledger.return_value.bind_provider.assert_not_called()
 
+    def test_renewal_checks_exact_roles_even_if_discovery_filtered_their_trust(self):
+        from navigan.modules.environment_management.bootstrap_control import require_absent_roles
+
+        class MissingRole(Exception):
+            pass
+
+        iam = Mock()
+        iam.exceptions.NoSuchEntityException = MissingRole
+        iam.get_role.side_effect = [MissingRole(), {"Role": {"RoleName": "unrelated"}}]
+        with self.assertRaisesRegex(BootstrapContractError, "SHARED_INVENTORY_CHANGED"):
+            require_absent_roles(iam, ["absent", "unrelated"])
+        iam.get_role.side_effect = PermissionError()
+        with self.assertRaises(PermissionError):
+            require_absent_roles(iam, ["unknown"])
+        iam.get_role.side_effect = MissingRole()
+        require_absent_roles(iam, ["missing"])
+
     def test_live_role_verification_rejects_replaced_role_and_extra_policy(self):
         name = "test-role"
         arn = f"arn:aws:iam::{self.binding.account_id}:role/{name}"

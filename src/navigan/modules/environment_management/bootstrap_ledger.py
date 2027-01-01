@@ -7,6 +7,7 @@ calling CodeBuild; never combine start_build with an uncommitted transaction.
 This module does not grant API access to the new tables.
 """
 from datetime import datetime, timezone
+import json
 
 from .bootstrap_contract import (
     Binding, PlanCertificate, digest, is_sha, require, transition,
@@ -156,7 +157,7 @@ class BootstrapLedger:
                                                          "artifact_version": artifact_version})
         return attempt
 
-    def _grant(self, phase, evidence, now):
+    def _grant(self, phase, evidence, now, cycle):
         import re
         require(evidence.get("bindingSha256") == self.binding.identity
                 and evidence.get("roleArn") == self.binding.role_arn(phase)
@@ -169,7 +170,7 @@ class BootstrapLedger:
         _insert(self.db, "bootstrap_execution_grants", {
             "request_id": self.binding.request_id, "phase": phase, "role_arn": evidence["roleArn"],
             "role_id": evidence["roleId"], "policy_sha256": evidence["policySha256"],
-            "verified_at": now, "expires_at": expires,
+            "approval_cycle": cycle, "verified_at": now, "expires_at": expires,
         })
 
     def accept_plan(self, dispatch, provider, evidence, artifact_version, result_sha256, expected_version, *, now):
@@ -182,9 +183,10 @@ class BootstrapLedger:
                 cert.managed_policy_sha256 == digest(evidence["managedPolicyRecords"]),
                 "PLAN_CERTIFICATE_MISMATCH")
         actor = self._proof(dispatch, provider, artifact_version, result_sha256)["initiated_by"]
-        self._grant("PLAN", evidence["grant"], now)
+        self._grant("PLAN", evidence["grant"], now, row.get("approval_cycle", 0))
         _insert(self.db, "bootstrap_execution_certificates", {
             "request_id": self.binding.request_id, "certificate_sha256": cert.identity,
+            "approval_cycle": row.get("approval_cycle", 0),
             "plan_sha256": cert.plan_sha256, "plan_json_sha256": cert.plan_json_sha256,
             "managed_policy_sha256": cert.managed_policy_sha256, "artifact_version": cert.artifact_version,
             "resource_count": cert.resource_count, "plan_actor": actor, "certified_at": now,
@@ -233,10 +235,34 @@ class BootstrapLedger:
             "stateEvidenceSha256": state_evidence_sha256, "retiredGeneration": generation})
         return {"status": "AWAITING_PLAN_AUTHORIZATION", "version": version}
 
+    def renew_shared_plan(self, expected_version, review_id, evidence, release, reason):
+        """Open planning only. The trigger independently checks the expired cycle."""
+        row = self._run()
+        require(row["status"] == "AWAITING_APPLY_AUTHORIZATION" and row["version"] == expected_version,
+                "CONCURRENT_UPDATE")
+        _insert(self.db, "bootstrap_plan_renewals", {
+            "request_id": self.binding.request_id, "plan_generation": row["plan_generation"],
+            "run_version": expected_version, "review_id": review_id, "approved_by": self.actor,
+            "decision_reason": reason, "certificate_sha256": evidence["certificateSha256"],
+            "previous_binding_sha256": self.binding.identity, "binding_sha256": evidence["bindingSha256"],
+            "inventory_sha256": evidence["inventorySha256"], "state_sha256": evidence["stateSha256"],
+            "release": json.dumps(release),
+        })
+        updated = self.db.execute(
+            "UPDATE environment_management.bootstrap_execution_runs "
+            "SET status='AWAITING_PLAN_AUTHORIZATION',version=version+1,updated_at=now(),plan_generation=plan_generation+1 "
+            "WHERE request_id=%s AND version=%s AND binding_sha256=%s RETURNING *",
+            [self.binding.request_id, expected_version, self.binding.identity],
+        ).fetchone()
+        require(updated and updated["binding_sha256"] == binding_from(updated).identity == evidence["bindingSha256"]
+                and updated["approval_cycle"] == updated["plan_generation"], "BOOTSTRAP_CONTEXT_CHANGED")
+        self._event("SHARED_PLAN_RENEWAL_APPROVED", updated["version"], {**evidence, "reviewId": review_id})
+
     def decide_plan(self, *, approved, certificate_sha256, expected_version, reason, requester, now):
         row = self._run()
         record = self.db.execute("SELECT * FROM environment_management.bootstrap_execution_certificates "
-                                 "WHERE request_id=%s", [self.binding.request_id]).fetchone()
+                                 "WHERE request_id=%s AND approval_cycle=%s",
+                                 [self.binding.request_id, row.get("approval_cycle", 0)]).fetchone()
         require(record is not None and record["certificate_sha256"] == certificate_sha256
                 and certificate_from(record, self.binding).identity == certificate_sha256,
                 "CERTIFICATE_DECISION_STALE")
@@ -248,7 +274,7 @@ class BootstrapLedger:
         if approved:
             _insert(self.db, "bootstrap_execution_approvals", {
                 "request_id": self.binding.request_id, "certificate_sha256": certificate_sha256,
-                "approved_by": self.actor, "decision_reason": reason,
+                "approval_cycle": row.get("approval_cycle", 0), "approved_by": self.actor, "decision_reason": reason,
             })
         return self._advance(row, "EXECUTION_APPROVED" if approved else "PLAN_REJECTED", expected_version,
                              {"certificateSha256": certificate_sha256, "reason": reason})
@@ -258,14 +284,15 @@ class BootstrapLedger:
         row = self._run()
         transition(row["status"], "APPLY_SUCCEEDED", version=row["version"], expected_version=expected_version)
         approval = self.db.execute("SELECT * FROM environment_management.bootstrap_execution_approvals "
-                                   "WHERE request_id=%s", [self.binding.request_id]).fetchone()
+                                   "WHERE request_id=%s AND approval_cycle=%s",
+                                   [self.binding.request_id, row.get("approval_cycle", 0)]).fetchone()
         require(approval is not None and approval["certificate_sha256"] == evidence["certificateSha256"]
                 and evidence.get("stateKey") == self.binding.state_key
                 and evidence.get("outcome") == "VERIFY_REQUIRED"
                 and is_sha(evidence.get("stateEvidence", {}).get("sha256")), "APPLY_RESULT_MISMATCH")
         attempt = self._proof(dispatch, provider, artifact_version, result_sha256)
         require(approval["approved_by"] != attempt["initiated_by"], "INDEPENDENT_EXECUTION_APPROVAL_REQUIRED")
-        self._grant("APPLY", evidence["grant"], now)
+        self._grant("APPLY", evidence["grant"], now, row.get("approval_cycle", 0))
         return self._advance(row, "APPLY_SUCCEEDED", expected_version,
                              {"certificateSha256": approval["certificate_sha256"], "resultSha256": result_sha256})
 

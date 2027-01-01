@@ -306,6 +306,10 @@ def execute(event, principal, correlation, tx=transaction):
                 if not re.fullmatch(r"[A-Z0-9_]{1,100}", code):
                     code = "BOOTSTRAP_VALIDATION_FAILED"
                 messages = {
+                    "SHARED_INVENTORY_CHANGED": "Shared resources have changed. Ask the AWS administrator to review them.",
+                    "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED": "This plan cannot be renewed. Refresh its status and ask the Platform Architect to review it.",
+                    "BOOTSTRAP_STATE_ALREADY_EXISTS": "Terraform state already exists. Ask the Platform Architect to review it.",
+                    "BOOTSTRAP_STATE_LOCKED": "Terraform state is locked. Wait for the active operation to finish.",
                     "DEDICATED_INVENTORY_CHANGED": "AWS resources changed. Stop tracking and check AWS again before requesting a new plan.",
                     "DEDICATED_NAME_CONFLICT": "An existing name needs review. Ask the AWS administrator to check it.",
                     "DEDICATED_PLAN_ONLY": "Dedicated requests support planning only.",

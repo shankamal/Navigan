@@ -72,6 +72,11 @@ END $$;
 GRANT SELECT,INSERT ON environment_management.environment_versions, environment_management.environment_status_history, environment_management.environment_reviews, environment_management.environment_audit_log TO navigan_prod_api;
 GRANT SELECT,INSERT,UPDATE ON environment_management.bootstrap_remediation_requests TO navigan_prod_api;
 GRANT SELECT,INSERT ON environment_management.bootstrap_remediation_history TO navigan_prod_api;
+DO $$ BEGIN
+ IF to_regclass('environment_management.bootstrap_plan_renewals') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON environment_management.bootstrap_plan_renewals TO navigan_prod_api;
+ END IF;
+END $$;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA environment_management TO navigan_prod_api;
 GRANT USAGE ON SCHEMA cluster_management TO navigan_prod_api;
 GRANT SELECT,INSERT,UPDATE ON cluster_management.clusters TO navigan_prod_api;
