@@ -168,6 +168,13 @@ def offline_plan():
             run("plan", "-input=false", "-refresh=false", "-lock=false", "-out=saved.tfplan", "-no-color")
             assert LocalSTS.calls > calls
             scoped_plan = json.loads(run("show", "-json", "saved.tfplan"))
+            # Match the shared test's shape-only diagnostics. Never emit values.
+            for resource in scoped_plan["resource_changes"]:
+                if resource["type"] in {"aws_kms_key", "aws_kms_alias"}:
+                    change = resource["change"]
+                    print("KMS_PLAN_SHAPE", resource["type"],
+                          json.dumps({"types": {k: type(v).__name__ for k, v in change["after"].items()},
+                                      "unknown": sorted(change["after_unknown"])}, sort_keys=True), flush=True)
             facts = certify_resource_projection(scoped_plan, dedicated, VERSION)
             assert len(facts) == sum(len(entries) for entries in dedicated["resource"].values())
             if "KMS_KEY" in kinds:

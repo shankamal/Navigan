@@ -309,6 +309,9 @@ def certify_resource_projection(plan, document, terraform_version):
                 continue
             if k == "tags_all":
                 require(value == config.get("tags", {}), "UNAPPROVED_TAGS")
+            elif typ == "aws_kms_key" and k == "timeouts":
+                # SDKv2 includes the unset optional block in the saved plan.
+                require(value is None and k not in unknown, "UNAPPROVED_KMS_TIMEOUTS")
             elif typ == "aws_kms_key" and k in {"custom_key_store_id", "xks_key_id"}:
                 require(value in (None, "") and not unknown.get(k), "UNAPPROVED_KMS_SOURCE")
             elif k in {"inline_policy", "managed_policy_arns", "name_prefix", "description"}:

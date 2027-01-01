@@ -75,6 +75,8 @@ def projected(document):
             addr = f"{kind}.{label}"
             after = {k: v for k, v in values.items() if k != "depends_on"}
             unknown = {"id": True}
+            if kind == "aws_kms_key":
+                after["timeouts"] = None
             if kind == "aws_kms_alias":
                 target = after.pop("target_key_id")
                 unknown["target_key_id"] = True
@@ -251,6 +253,15 @@ def test_no_unrequested_or_cross_environment_resources():
             approved_lineage_exists=False,
             mandatory_names_present=False,
         )
+
+
+@pytest.mark.parametrize("value", [{"create": "1h"}, {}, "override"])
+def test_dedicated_key_rejects_timeout_overrides(value):
+    doc = scoped(("KMS_KEY",)).document
+    plan = projected(doc)
+    plan["resource_changes"][0]["change"]["after"]["timeouts"] = value
+    with pytest.raises(BootstrapContractError, match="UNAPPROVED_KMS_TIMEOUTS"):
+        certify_resource_projection(plan, doc, "1.16.2")
 
 
 @pytest.mark.parametrize(
