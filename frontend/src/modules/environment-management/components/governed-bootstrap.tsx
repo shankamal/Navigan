@@ -9,6 +9,7 @@ import { ChevronDown, Download, ExternalLink } from "lucide-react";
 
 const executionSchema = z.object({
   enabled: z.boolean(),
+  dedicatedEnvironment: z.string().optional(),
   status: z.string(),
   version: z.number().int().optional(),
   requestVersion: z.number().int().optional(),
@@ -72,6 +73,7 @@ export function GovernedBootstrap({
   accountId,
   region,
   kmsKeys = [],
+  dedicatedEnvironment,
   requester,
   reviewer,
   fallback,
@@ -82,6 +84,7 @@ export function GovernedBootstrap({
   accountId: string;
   region: string;
   kmsKeys?: { keyArn?: string; aliasName?: string }[];
+  dedicatedEnvironment?: string | null;
   requester?: string;
   reviewer?: string;
   fallback?: ReactNode;
@@ -111,7 +114,12 @@ export function GovernedBootstrap({
     },
     onSuccess: (result) => {
       if ("template" in result) {
-        if (result.accountId !== accountId || result.region !== region) return;
+        if (
+          result.accountId !== accountId ||
+          result.region !== region ||
+          (dedicatedEnvironment && result.phase !== "PLAN")
+        )
+          return;
         setAuthorization(result);
         setConfirmed(false);
       } else {
@@ -138,7 +146,36 @@ export function GovernedBootstrap({
       </div>
     );
   const state = query.data!;
-  if (!state.enabled) return <>{fallback}</>;
+  if (!state.enabled)
+    return dedicatedEnvironment ? (
+      <p>Dedicated planning is unavailable.</p>
+    ) : (
+      <>{fallback}</>
+    );
+  if (
+    dedicatedEnvironment &&
+    ![
+      "NOT_STARTED",
+      "AWAITING_PLAN_AUTHORIZATION",
+      "READY_TO_PLAN",
+      "PLAN_STARTING",
+      "PLAN_RUNNING",
+      "PLAN_READY",
+      "FAILED",
+      "RECONCILIATION_REQUIRED",
+    ].includes(state.status)
+  )
+    return (
+      <p role="alert">
+        Dedicated requests only support planning. Check the request status.
+      </p>
+    );
+  if ((dedicatedEnvironment ?? undefined) !== state.dedicatedEnvironment)
+    return (
+      <p role="alert">
+        This plan belongs to a different environment. Check the request ID.
+      </p>
+    );
   const version = state.version ?? state.requestVersion ?? 0;
   const run = (action: string, fields: Record<string, unknown> = {}) =>
     mutation.mutate({ action, version, ...fields });
@@ -353,35 +390,51 @@ export function GovernedBootstrap({
         <p role="alert">Verify the connected AWS account before continuing.</p>
       ) : state.status === "NOT_STARTED" ? (
         mode === "engineer" ? (
-          <>
-            <p>
-              {state.ownership?.stateRetirementVerified &&
-                "Previous ownership reviewed and retired. "}
-              Prepare a read-only plan for the approved prerequisites. No AWS
-              resources will be created in this step.
-            </p>
-            <label className="field">
-              <span>Existing approved encryption key</span>
-              <select
-                value={selected}
-                onChange={(event) => setKey(event.target.value)}
+          dedicatedEnvironment ? (
+            <>
+              <p>
+                Check the missing resources again for {dedicatedEnvironment}{" "}
+                before requesting read-only planning access.
+              </p>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => run("initializeDedicated")}
               >
-                <option value="">Select the existing key</option>
-                {keys.map((v) => (
-                  <option key={v.keyArn} value={v.keyArn}>
-                    {v.aliasName || v.keyArn}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Button
-              type="button"
-              disabled={busy || !selected}
-              onClick={() => run("initialize", { kmsKeyArn: selected })}
-            >
-              Prepare bootstrap
-            </Button>
-          </>
+                Prepare planning access
+              </Button>
+            </>
+          ) : (
+            <>
+              <p>
+                {state.ownership?.stateRetirementVerified &&
+                  "Previous ownership reviewed and retired. "}
+                Prepare a read-only plan for the approved prerequisites. No AWS
+                resources will be created in this step.
+              </p>
+              <label className="field">
+                <span>Existing approved encryption key</span>
+                <select
+                  value={selected}
+                  onChange={(event) => setKey(event.target.value)}
+                >
+                  <option value="">Select the existing key</option>
+                  {keys.map((v) => (
+                    <option key={v.keyArn} value={v.keyArn}>
+                      {v.aliasName || v.keyArn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Button
+                type="button"
+                disabled={busy || !selected}
+                onClick={() => run("initialize", { kmsKeyArn: selected })}
+              >
+                Prepare bootstrap
+              </Button>
+            </>
+          )
         ) : (
           <p>
             Planning approved. The Cloud Engineer must obtain customer
@@ -558,7 +611,13 @@ export function GovernedBootstrap({
               </ul>
             )}
           </details>
-          {mode === "architect" && independent && !expired ? (
+          {dedicatedEnvironment ? (
+            <p>
+              {expired
+                ? "This plan has expired. Check AWS again before requesting a new plan."
+                : "Review only. No AWS resources were created. Ask your cloud administrator to verify the checklist."}
+            </p>
+          ) : mode === "architect" && independent && !expired ? (
             <>
               <label className="field">
                 <span>Execution decision reason</span>

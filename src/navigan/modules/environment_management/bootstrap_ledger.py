@@ -50,7 +50,7 @@ class BootstrapLedger:
                 "BOOTSTRAP_RUN_SCOPE_MISMATCH")
         return row
 
-    def create(self, *, ownership_evidence_sha256):
+    def create(self, *, ownership_evidence_sha256, dedicated=False):
         """Only after current authoritative ownership/scope checks. Unique
         account reservation is a second defense; never release it on failure."""
         b = self.binding
@@ -59,6 +59,7 @@ class BootstrapLedger:
             "lineage_id": b.lineage_id, "account_id": b.account_id, "customer_id": b.customer_id,
             "connection_id": b.connection_id, "created_by": self.actor,
             "ownership_evidence_sha256": ownership_evidence_sha256,
+            **({"plan_request_id": b.request_id} if dedicated else {}),
         })
         _insert(self.db, "bootstrap_execution_runs", {
             "request_id": b.request_id, "customer_id": b.customer_id, "account_id": b.account_id,
@@ -267,6 +268,12 @@ class BootstrapLedger:
         self._grant("APPLY", evidence["grant"], now)
         return self._advance(row, "APPLY_SUCCEEDED", expected_version,
                              {"certificateSha256": approval["certificate_sha256"], "resultSha256": result_sha256})
+
+    def expired_preview(self, dispatch, provider, version, checksum, expected_version):
+        require(dispatch.phase == "PLAN", "DEDICATED_PLAN_ONLY")
+        row = self._run()
+        self._proof(dispatch, provider, version, checksum)
+        return self._advance(row, "PLAN_FAILED", expected_version, {"expiredPreview": checksum})
 
     def failed(self, dispatch, provider, expected_version):
         row = self._run()

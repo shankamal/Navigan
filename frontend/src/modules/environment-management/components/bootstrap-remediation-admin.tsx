@@ -173,6 +173,9 @@ export function BootstrapRemediationQueue() {
                           <strong>{item.requestId}</strong>
                         </Link>
                         <div className="metadata">{item.region}</div>
+                        {item.dedicatedEnvironment && (
+                          <div>{item.dedicatedEnvironment} · Plan only</div>
+                        )}
                       </td>
                       <td>
                         {item.customerName || item.customerId}
@@ -283,7 +286,11 @@ export function BootstrapRemediationDetails({
       />
       <div className="remediation-detail-grid">
         <section className="panel panel-padding">
-          <h2>Requested account changes</h2>
+          <h2>
+            {item.dedicatedEnvironment
+              ? "Dedicated plan for " + item.dedicatedEnvironment
+              : "Requested account changes"}
+          </h2>
           <p className="muted">
             Customer: {item.customerName || item.customerId} · AWS account{" "}
             {item.accountId} · {item.region}
@@ -326,39 +333,40 @@ export function BootstrapRemediationDetails({
               <dd className="break-all">{item.correlationId}</dd>
             </div>
           </dl>
-          {[
-            "PLAN_RUNNING",
-            "PLAN_READY",
-            "APPLY_RUNNING",
-            "COMPLETED",
-          ].includes(item.status) && (
-            <div className="form-actions">
-              <a
-                className="button button-secondary"
-                href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
-                download
-              >
-                <Download size={16} aria-hidden="true" />
-                Download bootstrap v1.1.9
-              </a>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={downloadRequestedVariables}
-              >
-                <Download size={16} aria-hidden="true" />
-                Download approved names
-              </Button>
-            </div>
-          )}
+          {!item.dedicatedEnvironment &&
+            [
+              "PLAN_RUNNING",
+              "PLAN_READY",
+              "APPLY_RUNNING",
+              "COMPLETED",
+            ].includes(item.status) && (
+              <div className="form-actions">
+                <a
+                  className="button button-secondary"
+                  href="/downloads/navigan-aws-customer-bootstrap-v1.1.9.zip"
+                  download
+                >
+                  <Download size={16} aria-hidden="true" />
+                  Download bootstrap v1.1.9
+                </a>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={downloadRequestedVariables}
+                >
+                  <Download size={16} aria-hidden="true" />
+                  Download approved names
+                </Button>
+              </div>
+            )}
         </section>
         <aside className="panel panel-padding remediation-decision">
           <p className="eyebrow">DECISION GATE</p>
           <h2>Authorize Terraform planning</h2>
           <p>
-            Approval records permission to prepare a Terraform plan. It does not
-            launch a plan or apply AWS changes. A separate certified-plan gate
-            is required before execution.
+            {item.dedicatedEnvironment
+              ? "Approve planning for only these missing resources. Shared access and execution are excluded."
+              : "Approval records permission to prepare a Terraform plan. It does not launch a plan or apply AWS changes. A separate certified-plan gate is required before execution."}
           </p>
           {ownRequest && (
             <div className="notice notice-error">
@@ -408,8 +416,11 @@ export function BootstrapRemediationDetails({
               )}
             </div>
           )}
-          {item.status === "APPROVED" && (
+          {(item.status === "APPROVED" ||
+            (item.dedicatedEnvironment && item.status === "COMPLETED")) && (
             <GovernedBootstrap
+              key={item.requestId}
+              dedicatedEnvironment={item.dedicatedEnvironment}
               requestId={item.requestId}
               mode="architect"
               accountId={item.accountId}

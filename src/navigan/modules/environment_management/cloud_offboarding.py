@@ -106,7 +106,10 @@ def inventory(service, row, lock=False):
         blockers.extend(f"{labels[b['cluster_id']]}: {b['kind']} requires resolution." for b in busy)
     if db.execute(
         "SELECT 1 FROM environment_management.bootstrap_remediation_requests WHERE customer_id=%s "
-        "AND account_id=%s AND status NOT IN ('COMPLETED','REJECTED') LIMIT 1",
+        "AND account_id=%s AND status NOT IN ('COMPLETED','REJECTED') "
+        # A closed plan-only preview cannot have changed the account. Keep all
+        # outstanding requests and failed account provisioning as blockers.
+        "AND (dedicated_environment IS NULL OR status<>'FAILED') LIMIT 1",
         [customer, account],
     ).fetchone():
         blockers.append("Resolve outstanding account setup/remediation requests.")

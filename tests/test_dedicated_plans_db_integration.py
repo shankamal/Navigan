@@ -1,0 +1,260 @@
+"""Authenticated handler, real PostgreSQL ledger and synthetic AWS adapters."""
+
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+import os
+from unittest.mock import Mock
+import uuid
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+
+from navigan.modules.environment_management import bootstrap_control as control, cloud_offboarding
+from navigan.modules.environment_management.bootstrap_contract import (
+    DEDICATED_ACTIONS,
+    PlanCertificate,
+    dedicated_names,
+    digest,
+)
+from navigan.modules.environment_management.bootstrap_spec import spec, resource_facts
+from test_environment_integration import parent, call
+from test_governed_bootstrap_db_integration import create_scope
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Disposable PostgreSQL required"),
+]
+
+
+def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypatch):
+    owner = "900000000000"
+    account = str(uuid.uuid4().int % 10**12).zfill(12)
+    customer = parent("AWS")["customerId"]
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        original, conn = create_scope(db, customer, account)
+    connection = conn["connection_id"]
+    role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
+    region = "ap-south-1"
+    artifacts = Mock(s3=None)
+    artifacts.new_secret.return_value = ({"arn": "synthetic"}, "x" * 64)
+    artifacts.read_secret.return_value = "x" * 64
+    artifacts.write.return_value = ("v1", "a" * 64)
+    monkeypatch.setattr(control, "PlatformArtifacts", lambda *args: artifacts)
+    release = {
+        "owner": owner,
+        "moduleSha256": "a" * 64,
+        "principals": {},
+        "bucket": "private",
+        "kms": f"arn:aws:kms:{region}:{owner}:key/test",
+    }
+    for phase in ["PLAN", "APPLY"]:
+        release[phase] = {
+            "projectArn": f"arn:aws:codebuild:{region}:{owner}:project/bootstrap-{phase.lower()}",
+            "workerRoleArn": f"arn:aws:iam::{owner}:role/bootstrap-{phase.lower()}",
+            "imageUri": f"{owner}.dkr.ecr.{region}.amazonaws.com/navigan/bootstrap@sha256:" + "a" * 64,
+            "buildspecSha256": "a" * 64,
+        }
+    monkeypatch.setattr(control, "frozen_release", lambda: release)
+    inventory = {
+        "account": {"accountId": account},
+        "roleArn": role,
+        "regions": [{"region": region, "kmsKeys": []}],
+        "iamRoles": [],
+        "fetchedAt": "2027-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(control.GovernedBootstrap, "inventory", Mock(return_value=inventory))
+    dispatches = []
+
+    def start(build, dispatch):
+        dispatches.append(dispatch)
+        return {
+            "buildArn": dispatch.project_arn.replace(":project/", ":build/") + ":" + str(uuid.uuid4()),
+            "dispatchSha256": dispatch.identity,
+        }
+
+    monkeypatch.setattr(control, "start", start)
+
+    def request(name):
+        return {
+            "customerId": customer,
+            "accountId": account,
+            "region": region,
+            "discoveryRoleArn": role,
+            "dedicatedEnvironment": name,
+            "dedicatedConnectionId": connection,
+            "confirmed": True,
+            "desiredResources": dedicated_names(customer, account, region, name),
+            "missingResources": list(DEDICATED_ACTIONS),
+            "requestedActions": list(DEDICATED_ACTIONS.values()),
+        }
+
+    base = "/bootstrap-remediations"
+    body = request("Treadstone-DMO-DEV3")
+    status, first, _ = call("POST", base, body, key="dedicated-" + account)
+    assert status == 201, first
+    assert call("POST", base, body, key="dedicated-" + account)[1]["requestId"] == first["requestId"]
+    assert call("POST", base, body)[0] == 409
+    second = call("POST", base, request("Treadstone-DMO-DEV4"))[1]
+    assert len({original["requestId"], first["requestId"], second["requestId"]}) == 3
+    assert first["desiredResources"] != second["desiredResources"]
+
+    def post(req, action, version, **args):
+        return call(
+            "POST", base + "/" + req["requestId"] + "/execution", dict(action=action, version=version, **args)
+        )
+
+    for req in [first, second]:
+        assert post(req, "initializeDedicated", 1)[0] == 409
+        path = base + "/" + req["requestId"] + "/approve"
+        assert call("POST", path, {"version": 1}, role="PLATFORM_ARCHITECT")[0] == 403
+        assert call("POST", path, {"version": 1}, role="PLATFORM_ARCHITECT", actor="pa")[0] == 200
+        assert post(req, "initialize", 2, kmsKeyArn="anything")[0] == 409
+        result = post(req, "initializeDedicated", 2)
+        assert result[0] == 200, result[1]
+        assert result[1]["status"] == "AWAITING_PLAN_AUTHORIZATION"
+        assert post(req, "start", 1)[0] == 409
+    artifacts.new_secret.assert_not_called()
+    assert not dispatches
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        rows = db.execute(
+            "SELECT DISTINCT lineage_id FROM environment_management.bootstrap_execution_runs "
+            "WHERE account_id=%s",
+            [account],
+        ).fetchall()
+        assert len(rows) == 2
+        with pytest.raises(psycopg.Error), db.transaction():
+            db.execute(
+                "UPDATE environment_management.bootstrap_remediation_requests SET dedicated_environment=NULL "
+                "WHERE request_id=%s",
+                [first["requestId"]],
+            )
+    auth = post(first, "authorization", 1)
+    assert auth[0] == 200, auth[1]
+    assert auth[1]["phase"] == "PLAN"
+    assert (
+        post(first, "confirm", 1, templateSha256=auth[1]["templateSha256"], confirmed=True)[1]["status"]
+        == "READY_TO_PLAN"
+    )
+    assert not dispatches
+    inventory["regions"][0]["kmsKeys"] = [
+        {"aliasName": body["desiredResources"]["KMS_KEY"], "eligibility": "READY"}
+    ]
+    assert post(first, "start", 2)[0] == 409
+    assert not dispatches
+    inventory["regions"][0]["kmsKeys"] = []
+    started = post(first, "start", 2)
+    assert started[0] == 200, started[1]
+    assert started[1]["status"] == "PLAN_RUNNING"
+    assert post(first, "start", 2)[0] == 409
+    assert len(dispatches) == 1
+    d = dispatches[0]
+    assert d.phase == "PLAN"
+    payload = artifacts.write.call_args.args[1]
+    assert not payload["provisioningSecret"] and not payload["existingKmsKeyArn"]
+    assert payload["request"]["dedicatedEnvironment"] == body["dedicatedEnvironment"]
+
+    def observe(build, dispatch, arn):
+        proof = {"buildArn": arn, "dispatchSha256": d.identity, "complete": True, "status": "SUCCEEDED"}
+        facts = resource_facts(spec(payload["request"], {}, None, None, control.PROVIDER_VERSION))
+        expires = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=40)).isoformat()
+        cert = PlanCertificate(
+            d.binding.identity, "b" * 64, "c" * 64, "plan-v1", len(facts), expires, digest({})
+        )
+        evidence = {
+            "certificate": asdict(cert),
+            "certificateSha256": cert.identity,
+            "resources": facts,
+            "managedPolicyRecords": {},
+            "grant": {
+                "bindingSha256": d.binding.identity,
+                "roleArn": d.binding.role_arn("PLAN"),
+                "roleId": "AROA" + "D" * 16,
+                "policySha256": "c" * 64,
+                "expiresAt": payload["grantExpiresAt"],
+            },
+        }
+        result = {
+            **proof,
+            "attemptId": d.attempt_id,
+            "phase": "PLAN",
+            "bindingSha256": d.binding.identity,
+            "schemaVersion": 1,
+            "outcome": "PLAN_READY",
+            "evidence": evidence,
+        }
+        artifacts.read.return_value = (result, "result-v1", "f" * 64)
+        return proof
+
+    monkeypatch.setattr(control, "observe", observe)
+    done = post(first, "refresh", 4)
+    assert done[0] == 200, done[1]
+    assert done[1]["status"] == "PLAN_READY"
+    assert len(done[1]["certificate"]["resources"]) == 8
+    assert (
+        call(
+            "POST",
+            base + "/" + first["requestId"] + "/execution",
+            {
+                "action": "decide",
+                "version": 5,
+                "approved": True,
+                "reason": "test",
+                "certificateSha256": done[1]["certificate"]["sha256"],
+            },
+            role="PLATFORM_ARCHITECT",
+            actor="pa",
+        )[0]
+        == 409
+    )
+    assert post(first, "start", 5)[0] == 409
+    assert call("GET", base + "/" + original["requestId"])[1]["status"] == "APPROVED"
+    assert call("GET", base + "/" + first["requestId"])[1]["status"] == "COMPLETED"
+    new = call("POST", base, body)
+    assert new[0] == 201 and new[1]["requestId"] != first["requestId"]
+    assert len(dispatches) == 1
+
+    # A new customer key makes the second request stale before dispatch.
+    revised = request("Treadstone-DMO-DEV4")
+    key = revised["desiredResources"].pop("KMS_KEY")
+    revised["missingResources"].remove("KMS_KEY")
+    revised["requestedActions"].remove("CREATE_KMS_KEY")
+    inventory["regions"][0]["kmsKeys"] = [{"aliasName": key, "eligibility": "READY"}]
+    assert call("POST", base, revised, actor="other-engineer")[0] == 409
+    assert call("GET", base + "/" + second["requestId"])[1]["status"] == "APPROVED"
+    updated = call("POST", base, revised)
+    assert updated[0] == 201 and updated[1]["status"] == "REQUESTED"
+    assert updated[1]["requestId"] != second["requestId"]
+    assert call("GET", base + "/" + second["requestId"])[1]["status"] == "FAILED"
+    assert post(second, "authorization", 1)[0] == 409
+    assert call("GET", base + "/" + new[1]["requestId"])[1]["status"] == "REQUESTED"
+    assert len(dispatches) == 1
+
+    # Discard these simulated status changes. Only closed dedicated failures
+    # can be ignored when evaluating the account offboarding checklist.
+    with (
+        psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as db,
+        db.transaction(force_rollback=True),
+    ):
+        row = db.execute(
+            "SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s", [connection]
+        ).fetchone()
+        service = Mock(db=db)
+
+        def blocked():
+            return (
+                "Resolve outstanding account setup/remediation requests."
+                in cloud_offboarding.inventory(service, row)[0]["blockers"]
+            )
+
+        assert blocked()
+        db.execute(
+            "UPDATE environment_management.bootstrap_remediation_requests SET status='FAILED' WHERE account_id=%s AND status<>'COMPLETED'",
+            [account],
+        )
+        assert blocked()
+        db.execute(
+            "UPDATE environment_management.bootstrap_remediation_requests SET status='COMPLETED' WHERE request_id=%s",
+            [original["requestId"]],
+        )
+        assert not blocked()

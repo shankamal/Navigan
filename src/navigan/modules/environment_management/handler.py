@@ -236,7 +236,7 @@ def execute(event, principal, correlation, tx=transaction):
                 assert_account_available(db, body["accountId"])
             from .bootstrap_control import governed_run, governed_required
             governed = (governed_run(db, account_id=body["accountId"], customer_id=body["customerId"])
-                        or governed_required(db, account_id=body["accountId"], customer_id=body["customerId"]))
+                        or governed_required(db, account_id=body["accountId"], customer_id=body["customerId"], discovery=True))
             with phase("environment_aws_discovery"):
                 # Keep the account lock until this potentially secret-registering
                 # legacy discovery finishes. A governed run defers registration
@@ -305,7 +305,14 @@ def execute(event, principal, correlation, tx=transaction):
                 code = str(error)
                 if not re.fullmatch(r"[A-Z0-9_]{1,100}", code):
                     code = "BOOTSTRAP_VALIDATION_FAILED"
-                raise ApiError(409, code, "Bootstrap operation cannot proceed. Review the current request status.") from None
+                messages = {
+                    "DEDICATED_INVENTORY_CHANGED": "AWS resources changed. Stop tracking and check AWS again before requesting a new plan.",
+                    "DEDICATED_NAME_CONFLICT": "An existing name needs review. Ask the AWS administrator to check it.",
+                    "DEDICATED_PLAN_ONLY": "Dedicated requests support planning only.",
+                }
+                raise ApiError(409, code, messages.get(
+                    code, "Bootstrap operation cannot proceed. Review the current request status."
+                )) from None
         if (
             (method == "POST" and not request_id and len(parts) == 1)
             or (
@@ -347,7 +354,7 @@ def execute(event, principal, correlation, tx=transaction):
                     current = service.get(request_id)
                     assert_account_available(db, current["accountId"], current["customerId"])
                     from .bootstrap_control import governed_run, governed_required
-                    if governed_run(db, request_id=request_id) or governed_required(db, request_id=request_id):
+                    if current.get("dedicatedEnvironment") or governed_run(db, request_id=request_id) or governed_required(db, request_id=request_id):
                         raise ApiError(409, "GOVERNED_BOOTSTRAP_REQUIRED",
                                        "Verify this request through its governed execution workflow.")
                     discovery = discover_aws(

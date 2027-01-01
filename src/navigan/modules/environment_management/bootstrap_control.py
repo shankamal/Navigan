@@ -15,7 +15,8 @@ import secrets
 import uuid
 
 from .bootstrap_contract import Binding, BootstrapContractError, PlanCertificate, digest, is_sha, require, validate_fresh_scope
-from .bootstrap_spec import spec
+from .bootstrap_contract import dedicated_scope
+from .bootstrap_spec import spec, resource_facts
 from .bootstrap_authorization import plan_authorization_template
 from .bootstrap_apply_authorization import apply_template
 from .bootstrap_browser import authorization_response
@@ -30,6 +31,30 @@ MAX_RESULT_BYTES = 2 * 1024 * 1024
 NOW = lambda: datetime.now(timezone.utc).replace(microsecond=0)
 
 
+def check_dedicated_inventory(request, inventory):
+    """Require the exact set of absent dedicated names, never replace an ineligible match."""
+    names = dedicated_scope(request)
+    regions = inventory["regions"]
+    require(inventory["account"]["accountId"] == request["accountId"]
+            and inventory["roleArn"] == request["discoveryRoleArn"]
+            and len(regions) == 1 and regions[0]["region"] == request["region"], "DISCOVERY_SCOPE_MISMATCH")
+    require(not any(c.get("code") == "ACCOUNT_PLAN" and c.get("status") == "BLOCKED"
+                    for c in (inventory.get("onboardingReadiness") or {}).get("checks", [])), "ACCOUNT_PLAN_BLOCKED")
+    missing = set()
+    for kind, name in names.items():
+        if kind == "KMS_KEY":
+            matches = [k for k in regions[0]["kmsKeys"] if k.get("aliasName") == name]
+        else:
+            matches = [r for r in inventory["iamRoles"] if r["roleName"].lower() == name.lower()]
+            require(all(r["roleName"] == name and r["roleType"] == kind.split("_")[1] for r in matches),
+                    "DEDICATED_NAME_CONFLICT")
+        if not matches:
+            missing.add(kind)
+        else:
+            require(len(matches) == 1 and matches[0].get("eligibility") == "READY", "DEDICATED_NAME_CONFLICT")
+    require(missing and missing == set(request["missingResources"]), "DEDICATED_INVENTORY_CHANGED")
+
+
 def governed_run(db, *, request_id=None, account_id=None, customer_id=None):
     """Compatible with an API rollback/migration staging; absence of ledger
     is distinguished from an existing governed account requiring verification."""
@@ -38,11 +63,12 @@ def governed_run(db, *, request_id=None, account_id=None, customer_id=None):
     if request_id:
         return db.execute("SELECT * FROM " + SCHEMA + "bootstrap_execution_runs WHERE request_id=%s",
                           [request_id]).fetchone()
-    return db.execute("SELECT * FROM " + SCHEMA + "bootstrap_execution_runs WHERE account_id=%s AND customer_id=%s",
-                      [account_id, customer_id]).fetchone()
+    return db.execute("SELECT g.* FROM " + SCHEMA + "bootstrap_execution_runs g JOIN " + SCHEMA +
+                      "bootstrap_remediation_requests r USING(request_id) WHERE g.account_id=%s AND g.customer_id=%s "
+                      "AND r.dedicated_environment IS NULL", [account_id, customer_id]).fetchone()
 
 
-def governed_required(db, *, request_id=None, account_id=None, customer_id=None):
+def governed_required(db, *, request_id=None, account_id=None, customer_id=None, discovery=False):
     """Keep a platform-assisted request inside its governed execution path.
 
     Do not let an approved BRQ without a run (e.g. historical ownership
@@ -58,10 +84,11 @@ def governed_required(db, *, request_id=None, account_id=None, customer_id=None)
         "r.account_id=%s AND r.customer_id=%s", [account_id, customer_id])
     return bool(db.execute(
         "SELECT 1 FROM " + SCHEMA + "bootstrap_remediation_requests r WHERE " + scope
+        + " AND (r.dedicated_environment IS NULL OR %s)"
         + " AND r.status IN ('REQUESTED','APPROVED','PLAN_RUNNING','PLAN_READY','APPLY_RUNNING') "
-        "AND (%s OR EXISTS(SELECT 1 FROM " + SCHEMA + "bootstrap_remediation_history h "
+        "AND (r.dedicated_environment IS NOT NULL OR %s OR EXISTS(SELECT 1 FROM " + SCHEMA + "bootstrap_remediation_history h "
         "WHERE h.request_id=r.request_id AND h.status IN ('OWNERSHIP_REVIEW_REQUESTED','OWNERSHIP_REVIEW_RECORDED'))) LIMIT 1",
-        [*params, bool(os.environ.get("NAVIGAN_BOOTSTRAP_RELEASE"))],
+        [*params, discovery, bool(os.environ.get("NAVIGAN_BOOTSTRAP_RELEASE"))],
     ).fetchone())
 
 
@@ -298,6 +325,11 @@ class GovernedBootstrap:
     def view(self, db, request, connection):
         row = run_row(db, request)
         if not row:
+            if request.get("dedicatedEnvironment"):
+                return {"enabled": True, "status": "NOT_STARTED", "requestVersion": request["version"],
+                        "dedicatedEnvironment": request["dedicatedEnvironment"],
+                        "blocker": None if connection and connection["connection_id"] == request["dedicatedConnectionId"]
+                        else "VERIFIED_CONNECTION_REQUIRED"}
             facts = ownership_facts(db, request, connection) if connection else None
             historical = facts and facts["previousOwnership"]
             result = {"enabled": True, "status": "NOT_STARTED", "requestVersion": request["version"],
@@ -318,6 +350,8 @@ class GovernedBootstrap:
         binding = binding_from(row)
         result = {"enabled": True, "status": row["status"], "version": row["version"],
                   "requestVersion": request["version"], "planGeneration": row["plan_generation"]}
+        if request.get("dedicatedEnvironment"):
+            result["dedicatedEnvironment"] = request["dedicatedEnvironment"]
         cert = record(db, "bootstrap_execution_certificates", binding.request_id)
         if cert:
             result["certificate"] = {"sha256": cert["certificate_sha256"], "planSha256": cert["plan_sha256"],
@@ -328,6 +362,12 @@ class GovernedBootstrap:
                 facts = evidence["resources"]
                 require(isinstance(facts, list) and len(facts) == certificate.resource_count,
                         "BOOTSTRAP_CERTIFICATE_CHANGED")
+                if request.get("dedicatedEnvironment"):
+                    document = spec(request, {}, None, None, PROVIDER_VERSION)
+                    require(digest(document) == binding.expected_spec_sha256 and facts == resource_facts(document),
+                            "BOOTSTRAP_CERTIFICATE_CHANGED")
+                    result["certificate"]["resources"] = facts
+                    return result
                 allowed_names = set(request["desiredResources"].values()) | {"NaviganEksProvisioning"}
                 require(all(set(f) == {"address", "resourceType", "name", "action"}
                             and f["name"] in allowed_names and f["action"] == "create"
@@ -351,9 +391,39 @@ class GovernedBootstrap:
                              "roleArn": request["discoveryRoleArn"], "externalId": external,
                              "regions": [request["region"]]}, self.aws, register_external_id=False, role_verifier=role_verifier)
 
+    def dedicated_document(self, db, request, conn):
+        # Read-only, isolated state. Never adopt a prior setup, grant, role, key or plan.
+        require(not db.execute("SELECT 1 FROM " + SCHEMA + "bootstrap_execution_lineages WHERE account_id=%s "
+                               "AND (connection_id<>%s OR customer_id<>%s) LIMIT 1",
+                               [request["accountId"], conn["connection_id"], request["customerId"]]).fetchone(),
+                "OWNERSHIP_RECONCILIATION_REQUIRED")
+        # Reconnected accounts must already have a reviewed retirement record
+        # on the current connection. A plan never substitutes for that review.
+        if conn.get("reconnect_after") or db.execute(
+            "SELECT 1 FROM " + SCHEMA + "cloud_connections WHERE account_id=%s AND status='OFFBOARDED' LIMIT 1",
+            [request["accountId"]],
+        ).fetchone():
+            require(db.execute(
+                "SELECT 1 FROM " + SCHEMA + "bootstrap_execution_runs g JOIN " + SCHEMA +
+                "bootstrap_execution_inputs i USING(request_id) WHERE g.connection_id=%s AND g.customer_id=%s "
+                "AND g.account_id=%s AND i.ownership_proof IS NOT NULL LIMIT 1",
+                [conn["connection_id"], request["customerId"], request["accountId"]],
+            ).fetchone(), "OWNERSHIP_RECONCILIATION_REQUIRED")
+        validate_fresh_scope(request, conn, historical_ownership=False, approved_lineage_exists=False,
+                             mandatory_names_present=False)
+        return spec(request, {}, None, None, PROVIDER_VERSION)
+
     def initialize(self, db, repo, request, conn, body):
         require(body["version"] == request["version"], "CONCURRENT_UPDATE")
         require(run_row(db, request) is None, "BOOTSTRAP_ALREADY_STARTED")
+        dedicated = bool(request.get("dedicatedEnvironment"))
+        require(dedicated == (body.get("action") == "initializeDedicated"), "PLAN_MODE_MISMATCH")
+        if dedicated:
+            document = self.dedicated_document(db, request, conn)
+            inv = self.inventory(repo, conn, request)
+            check_dedicated_inventory(request, inv)
+            self.reserve(db, request, conn, inv, "BBL-" + uuid.uuid4().hex, document, "", {}, None)
+            return
         facts = ownership_facts(db, request, conn)
         proof = None
         if facts["previousOwnership"]:
@@ -376,10 +446,14 @@ class GovernedBootstrap:
         lineage = "BBL-" + uuid.uuid4().hex
         ref, external = self.artifacts.new_secret(request["accountId"], lineage, "provisioning-external-id")
         document = spec(request, self.release["principals"], external, kms, PROVIDER_VERSION)
+        self.reserve(db, request, conn, inv, lineage, document, kms, ref, proof)
+
+    def reserve(self, db, request, conn, inv, lineage, document, kms, ref, proof):
         binding = Binding(request["requestId"], request["version"], request["customerId"], request["accountId"],
                           request["region"], conn["connection_id"], lineage, self.release["moduleSha256"],
                           self.release["PLAN"]["imageUri"].split("@sha256:")[-1], digest(document), TERRAFORM_VERSION)
         BootstrapLedger(db, binding, self.principal.user_id).create(
+            dedicated=bool(request.get("dedicatedEnvironment")),
             ownership_evidence_sha256=digest({"connection": binding.connection_id,
                                              "inventoryAt": inv["fetchedAt"], "account": binding.account_id,
                                              "history": bool(proof), "retirementProof": proof, "kms": kms}))
@@ -393,6 +467,11 @@ class GovernedBootstrap:
                 and request["status"] == "APPROVED", "BOOTSTRAP_CONTEXT_CHANGED")
         inputs = record(db, "bootstrap_execution_inputs", b.request_id)
         require(inputs is not None and inputs["release"] == self.release, "BOOTSTRAP_RELEASE_CHANGED")
+        if request.get("dedicatedEnvironment"):
+            document = self.dedicated_document(db, request, conn)
+            require(digest(document) == b.expected_spec_sha256 and not inputs["kms_key_arn"]
+                    and not inputs["provisioning_secret"] and not inputs["ownership_proof"], "BOOTSTRAP_SPEC_CHANGED")
+            return b, inputs, document
         facts = ownership_facts(db, request, conn, lineage_id=b.lineage_id)
         proof = None
         if facts["previousOwnership"]:
@@ -496,8 +575,15 @@ class GovernedBootstrap:
                    "existingKmsKeyArn": inputs["kms_key_arn"], "provisioningSecret": inputs["provisioning_secret"],
                    "grantSecret": grant["grant_secret"], "grantIssuedAt": grant["issued_at"].isoformat(),
                    "grantExpiresAt": grant["expires_at"].isoformat(), "grantTemplateSha256": grant["template_sha256"]}
+        if request.get("dedicatedEnvironment"):
+            require(phase == "PLAN", "DEDICATED_PLAN_ONLY")
+            payload["request"].update(dedicatedEnvironment=request["dedicatedEnvironment"],
+                                      dedicatedConnectionId=request["dedicatedConnectionId"])
         if phase == "PLAN":
-            payload["certificateExpiresAt"] = (self.clock() + timedelta(minutes=50)).isoformat()
+            expiry = self.clock() + timedelta(minutes=50)
+            if request.get("dedicatedEnvironment"):
+                expiry = min(expiry, grant["expires_at"])
+            payload["certificateExpiresAt"] = expiry.isoformat()
         else:
             cert, certificate, plan, evidence = self.certified(db, b)
             approval = record(db, "bootstrap_execution_approvals", b.request_id)
@@ -516,7 +602,7 @@ class GovernedBootstrap:
         state = ledger.dispatch_intent(dispatch, row["version"])
         return dispatch, state["version"]
 
-    def refresh(self, db, row, ledger, b):
+    def refresh(self, db, row, ledger, b, dedicated_document=None):
         phase = {"PLAN_RUNNING": "PLAN", "APPLY_RUNNING": "APPLY"}.get(row["status"])
         require(phase is not None, "INVALID_BOOTSTRAP_TRANSITION")
         attempt = record(db, "bootstrap_execution_attempts", b.request_id, phase=phase)
@@ -538,6 +624,13 @@ class GovernedBootstrap:
             expires = datetime.fromisoformat(certificate.expires_at)
             grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase="PLAN")
             require(grant is not None, "BOOTSTRAP_GRANT_MISSING")
+            if dedicated_document is not None:
+                require(digest(dedicated_document) == b.expected_spec_sha256
+                        and evidence["resources"] == resource_facts(dedicated_document)
+                        and certificate.resource_count == len(evidence["resources"]), "DEDICATED_PLAN_SCOPE_MISMATCH")
+                if expires <= now:
+                    ledger.expired_preview(d, proof, version, checksum, row["version"])
+                    return
             if expires <= now and grant["expires_at"] <= now:
                 # A historical validation point verifies the original certificate
                 # structure ONLY; the certificate is never accepted or renewed.
@@ -618,7 +711,7 @@ class GovernedBootstrap:
 
     def post(self, request_id, body):
         action = body.get("action")
-        fields = {"initialize": {"version", "kmsKeyArn"}, "authorization": {"version"},
+        fields = {"initialize": {"version", "kmsKeyArn"}, "initializeDedicated": {"version"}, "authorization": {"version"},
                   "confirm": {"version", "templateSha256", "confirmed"}, "start": {"version"},
                   "refresh": {"version"}, "decide": {"version", "approved", "certificateSha256", "reason"},
                   "verify": {"version"},
@@ -632,13 +725,17 @@ class GovernedBootstrap:
         pending = None
         with self.tx() as db:
             repo, service, request, conn = self.scope(db, request_id, write=True)
+            dedicated = bool(request.get("dedicatedEnvironment"))
+            if dedicated:
+                require(action in {"initializeDedicated", "authorization", "confirm", "start", "refresh"},
+                        "DEDICATED_PLAN_ONLY")
             if action not in {"decide", "recordOwnershipReview", "confirmOwnershipRetirement"}:
                 require(request["requestedBy"] == self.principal.user_id or self.principal.platform_scope,
                         "BOOTSTRAP_REQUESTER_REQUIRED")
             if action in {"requestOwnershipReview", "recordOwnershipReview", "confirmOwnershipRetirement"}:
                 require(run_row(db, request) is None, "BOOTSTRAP_ALREADY_STARTED")
                 submit_review(db, service, request, conn, body, self.principal.user_id)
-            elif action == "initialize":
+            elif action in {"initialize", "initializeDedicated"}:
                 self.initialize(db, repo, request, conn, body)
             else:
                 row = run_row(db, request)
@@ -654,9 +751,23 @@ class GovernedBootstrap:
                             and body["templateSha256"] == grant["template_sha256"], "BOOTSTRAP_GRANT_NOT_CONFIRMED")
                     ledger.confirm_authorization(phase, row["version"], grant["template_sha256"])
                 if action == "start":
+                    if dedicated:
+                        require(row["status"] == "READY_TO_PLAN", "DEDICATED_PLAN_ONLY")
+                        check_dedicated_inventory(request, self.inventory(repo, conn, request))
                     pending = self.stage(db, request, conn, row, b, inputs, ledger)
                 if action == "refresh":
-                    self.refresh(db, row, ledger, b)
+                    if dedicated:
+                        require(row["status"] == "PLAN_RUNNING", "DEDICATED_PLAN_ONLY")
+                        self.refresh(db, row, ledger, b, dedicated_document=document)
+                        state = run_row(db, request)["status"]
+                        if state in {"PLAN_READY", "FAILED"}:
+                            # Close only the planning request. This is never verification of AWS changes.
+                            db.execute("UPDATE " + SCHEMA + "bootstrap_remediation_requests "
+                                       "SET status=%s, version=version+1 WHERE request_id=%s AND status='APPROVED'",
+                                       ["COMPLETED" if state == "PLAN_READY" else "FAILED", request_id])
+                            service._history(request_id, "DEDICATED_" + state, {"planOnly": True})
+                    else:
+                        self.refresh(db, row, ledger, b)
                 if action == "decide":
                     self.certified(db, b)
                     ledger.decide_plan(approved=body["approved"], certificate_sha256=body["certificateSha256"],

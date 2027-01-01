@@ -311,7 +311,14 @@ describe("Environment module", () => {
         expect(isAllowedRoute(method.toUpperCase(), parts)).toBe(true);
         count++;
       }
-    expect(count).toBe(30);
+    // The contract now documents the existing setup request POST as well.
+    expect(count).toBe(31);
+    expect(
+      contract.paths["/api/v1/environments/bootstrap-remediations"].post,
+    ).toBeDefined();
+    expect(
+      isAllowedRoute("DELETE", ["environments", "bootstrap-remediations"]),
+    ).toBe(false);
     expect(
       isAllowedRoute("DELETE", [
         "environments",

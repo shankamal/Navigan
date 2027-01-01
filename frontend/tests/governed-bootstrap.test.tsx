@@ -22,7 +22,11 @@ const cert = {
   ],
 };
 
-function mount(mode: "engineer" | "architect" = "engineer", reviewer = "pa") {
+function mount(
+  mode: "engineer" | "architect" = "engineer",
+  reviewer = "pa",
+  dedicatedEnvironment?: string,
+) {
   return render(
     <QueryClientProvider
       client={
@@ -42,6 +46,7 @@ function mount(mode: "engineer" | "architect" = "engineer", reviewer = "pa") {
         kmsKeys={[{ keyArn: "arn:example:kms", aliasName: "alias/example" }]}
         requester="ce"
         reviewer={reviewer}
+        dedicatedEnvironment={dedicatedEnvironment}
         fallback={<p>Legacy instructions</p>}
       />
     </QueryClientProvider>,
@@ -385,4 +390,70 @@ it("recovers an expired plan using the existing customer stack, without an apply
     screen.getByRole("button", { name: "Confirm customer authorization" }),
   ).toBeDisabled();
   expect(post).toHaveBeenCalledTimes(2);
+});
+
+it("dedicated preparation uses the approved environment and needs no existing key", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "NOT_STARTED",
+      requestVersion: 2,
+      dedicatedEnvironment: "Dev3",
+    },
+  });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "AWAITING_PLAN_AUTHORIZATION",
+      version: 1,
+      dedicatedEnvironment: "Dev3",
+    },
+  });
+  mount("engineer", "pa", "Dev3");
+  const prepare = await screen.findByRole("button", {
+    name: "Prepare planning access",
+  });
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(prepare);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(expect.stringContaining("/execution"), {
+      action: "initializeDedicated",
+      version: 2,
+    }),
+  );
+});
+it("keeps certified dedicated plans review-only", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "PLAN_READY",
+      version: 5,
+      certificate: cert,
+      dedicatedEnvironment: "Dev3",
+    },
+  });
+  mount("architect", "pa", "Dev3");
+  expect(await screen.findByText(/Review only/)).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Approve certified plan" }),
+  ).toBeNull();
+});
+
+it("rejects a mismatched execution phase for a dedicated request", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: {
+      enabled: true,
+      status: "READY_TO_APPLY",
+      version: 7,
+      dedicatedEnvironment: "Dev3",
+    },
+  });
+  mount("engineer", "pa", "Dev3");
+  expect(
+    await screen.findByText(/Dedicated requests only support planning/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Execute approved plan" }),
+  ).toBeNull();
 });

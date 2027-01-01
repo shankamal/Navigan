@@ -20,17 +20,57 @@ class BootstrapRemediationService:
         self.repo.validate_parent(body["customerId"], "AWS", active=True)
         assert_account_available(self.db, body["accountId"], body["customerId"])
         now = datetime.now(timezone.utc)
+        dedicated = body.get("dedicatedEnvironment")
+        if dedicated:
+            from .bootstrap_control import GovernedBootstrap, check_dedicated_inventory
+            from .bootstrap_contract import BootstrapContractError
+            controller = GovernedBootstrap(None, self.principal, self.correlation)
+            if not controller.release:
+                raise ApiError(409, "BOOTSTRAP_EXECUTOR_UNAVAILABLE", "Dedicated planning is unavailable.")
+            conn = self.db.execute(
+                "SELECT * FROM environment_management.cloud_connections WHERE connection_id=%s "
+                "AND customer_id=%s AND account_id=%s AND status='VERIFIED' AND discovery_role_arn=%s",
+                [body["dedicatedConnectionId"], body["customerId"], body["accountId"], body["discoveryRoleArn"]],
+            ).fetchone()
+            if not conn:
+                raise ApiError(409, "VERIFIED_CONNECTION_REQUIRED", "Check the selected AWS connection again.")
+            try:
+                check_dedicated_inventory(body, controller.inventory(self.repo, conn, body))
+            except BootstrapContractError as exc:
+                raise ApiError(409, str(exc), "The dedicated resources changed. Check AWS again.") from None
         existing = self.db.execute(
-            "SELECT request_id FROM environment_management.bootstrap_remediation_requests "
+            "SELECT request_id,requested_by,dedicated_connection_id,missing_resources "
+            "FROM environment_management.bootstrap_remediation_requests "
             "WHERE customer_id=%s AND account_id=%s AND region=%s "
+            "AND dedicated_environment IS NOT DISTINCT FROM %s "
             "AND status IN ('REQUESTED','APPROVED','PLAN_RUNNING','PLAN_READY','APPLY_RUNNING') "
             "FOR UPDATE",
-            [body["customerId"], body["accountId"], body["region"]],
+            [body["customerId"], body["accountId"], body["region"], dedicated],
         ).fetchone()
+        if (dedicated and existing and existing["requested_by"] == self.principal.user_id
+                and existing["dedicated_connection_id"] == body["dedicatedConnectionId"]):
+            # Only a new, explicit request after server rediscovery can supersede
+            # this engineer's stale, undispatched preview. Never touch a worker
+            # intent, another environment, or account-level approval.
+            changed = set(existing["missing_resources"]) != set(body["missingResources"])
+            closed = self.db.execute(
+                "UPDATE environment_management.bootstrap_remediation_requests r SET status='FAILED',version=version+1 "
+                "WHERE r.request_id=%s AND r.status IN ('REQUESTED','APPROVED') "
+                "AND NOT EXISTS (SELECT 1 FROM environment_management.bootstrap_execution_attempts a "
+                "WHERE a.request_id=r.request_id) AND (%s OR EXISTS ("
+                "SELECT 1 FROM environment_management.bootstrap_execution_authorizations g "
+                "WHERE g.request_id=r.request_id AND g.phase='PLAN' AND g.expires_at<=now())) RETURNING request_id",
+                [existing["request_id"], changed],
+            ).fetchone()
+            if closed:
+                self._history(closed["request_id"], "DEDICATED_PLAN_SUPERSEDED",
+                              {"reason": "INVENTORY_CHANGED" if changed else "GRANT_EXPIRED"})
+                existing = None
         if existing:
             raise ApiError(
                 409,
                 "REMEDIATION_ALREADY_OPEN",
+                "A plan request is already open for this environment." if dedicated else
                 "An unresolved bootstrap remediation request already exists for this customer account and region.",
                 {"requestId": existing["request_id"]},
             )
@@ -43,6 +83,8 @@ class BootstrapRemediationService:
             "missing_resources": body["missingResources"],
             "requested_actions": body["requestedActions"],
             "desired_resources": body.get("desiredResources", {}),
+            **({"dedicated_environment": dedicated,
+                "dedicated_connection_id": body["dedicatedConnectionId"]} if dedicated else {}),
             "verification_details": {},
             "verified_by": None,
             "verified_at": None,
@@ -106,7 +148,8 @@ class BootstrapRemediationService:
             if ledger and query["status"] == "REQUESTED":
                 # Both independent planning requests and certified execution
                 # decisions belong in the architect's existing work queue.
-                conditions.append("(r.status=%s OR g.status='PLAN_READY' OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED'))")
+                conditions.append("(r.status=%s OR (g.status='PLAN_READY' AND r.dedicated_environment IS NULL) "
+                                  "OR (r.status='APPROVED' AND o.status='OWNERSHIP_REVIEW_REQUESTED'))")
             else:
                 conditions.append("r.status=%s")
             params.append(query["status"])
@@ -191,7 +234,7 @@ class BootstrapRemediationService:
         # through the execution ledger; legacy names-only verification cannot
         # advance it. Table-existence guard preserves migration compatibility.
         from .bootstrap_control import governed_run, governed_required
-        if governed_run(self.db, request_id=request_id) or governed_required(self.db, request_id=request_id):
+        if row.get("dedicatedEnvironment") or governed_run(self.db, request_id=request_id) or governed_required(self.db, request_id=request_id):
             raise ApiError(409, "GOVERNED_BOOTSTRAP_REQUIRED",
                            "Verify this request through its governed execution workflow.")
         found, missing = self._verification_result(row, discovery)
