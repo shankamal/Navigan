@@ -287,6 +287,7 @@ export function EnvironmentForm({
     input: EnvironmentInput;
     customerName: string;
     inventory: AwsDiscovery;
+    dedicatedNames: WizardDraft["desiredResources"];
     checkScope: () => Promise<boolean>;
     back: (configuration: EnvironmentInput["configuration"]) => void;
   };
@@ -946,6 +947,7 @@ export function EnvironmentForm({
                 guided?.input.configuration ?? environment?.configuration
               }
               initialInventory={guided?.inventory}
+              dedicatedNames={guided?.dedicatedNames}
               environmentName={input.environmentName}
               onDraftIntent={updateDraftIntent}
               onTrackRequest={updateBootstrapReference}

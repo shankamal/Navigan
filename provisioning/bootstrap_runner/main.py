@@ -94,8 +94,13 @@ def run_job(*, platform, session_factory, bucket, kms, owner, env, executable, l
              binding.region, binding.connection_id), "REQUEST_SCOPE_MISMATCH")
     require(payload["historicalOwnership"] is bool(proof), "OWNERSHIP_RECONCILIATION_REQUIRED")
     client = platform.client("secretsmanager", region_name=platform_region)
-    external_id = read_external_id(client, payload["provisioningSecret"], binding, owner, platform_region,
-                                   "provisioning-external-id")
+    if request.get("dedicatedEnvironment"):
+        require(phase == "PLAN" and not payload["provisioningSecret"] and not payload["existingKmsKeyArn"],
+                "DEDICATED_PLAN_ONLY")
+        external_id = None
+    else:
+        external_id = read_external_id(client, payload["provisioningSecret"], binding, owner, platform_region,
+                                       "provisioning-external-id")
     grant_id = read_external_id(client, payload["grantSecret"], binding, owner, platform_region,
                                 phase.lower() + "-authorization")
     require(grant_id != external_id, "GRANT_EXTERNAL_ID_REUSE")

@@ -476,7 +476,19 @@ try {
   const download = page.waitForEvent("download", { timeout: 9000 });
   await clickAction("Download checklist");
   const checklist = await readFile(await (await download).path(), "utf8");
-  assert.match(checklist, /NaviganEksClusterRole-demo-payments-uat/);
+  assert.match(
+    checklist,
+    /NaviganEksClusterRole-demo-payments-uat-[a-f0-9]{16}/,
+  );
+  const plan = page.getByRole("button", { name: "Request dedicated plan" });
+  const consent = page.getByRole("checkbox", {
+    name: /Request a new plan for review only/,
+  });
+  assert.ok(await plan.isDisabled());
+  await consent.check();
+  assert.ok(await plan.isEnabled());
+  await consent.uncheck();
+  assert.ok(await plan.isDisabled());
   assert.ok(!checklist.includes(discovery.roleArn));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });

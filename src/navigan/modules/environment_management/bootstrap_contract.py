@@ -108,6 +108,38 @@ def validate_retirement_proof(request: Mapping, connection: Mapping, proof: Mapp
             "KMS_OWNERSHIP_REQUIRED")
 
 
+DEDICATED_ACTIONS = {
+    "EKS_CLUSTER_ROLE": "CREATE_EKS_CLUSTER_ROLE",
+    "EKS_NODE_ROLE": "CREATE_EKS_NODE_ROLE",
+    "KMS_KEY": "CREATE_KMS_KEY",
+}
+
+
+def dedicated_names(customer, account, region, environment):
+    """Stable for all clusters in one environment. Hash the full, untruncated scope."""
+    require(isinstance(environment, str) and 1 <= len(environment) <= 150 and environment.strip() == environment,
+            "INVALID_DEDICATED_ENVIRONMENT")
+    readable = re.sub("[^a-zA-Z0-9]+", "-", environment).lower().strip("-")[-15:].strip("-") or "env"
+    identity = json.dumps([customer, account, region, environment], ensure_ascii=False, separators=(",", ":"))
+    suffix = sha256(identity.encode()).hexdigest()[:16]
+    owner = customer.removeprefix("CUS-")[:8].lower()
+    return {"EKS_CLUSTER_ROLE": f"NaviganEksClusterRole-{owner}-{readable}-{suffix}",
+            "EKS_NODE_ROLE": f"NaviganEksNodeRole-{owner}-{readable}-{suffix}",
+            "KMS_KEY": f"alias/navigan-{owner}-eks-{readable}-{suffix}"}
+
+
+def dedicated_scope(request):
+    names = dedicated_names(request["customerId"], request["accountId"], request["region"],
+                            request["dedicatedEnvironment"])
+    missing = request.get("missingResources")
+    require(isinstance(missing, list) and 0 < len(missing) == len(set(missing))
+            and set(missing) <= set(names)
+            and request.get("requestedActions") == [DEDICATED_ACTIONS[k] for k in missing]
+            and request.get("desiredResources") == {k: names[k] for k in missing},
+            "DEDICATED_PLAN_SCOPE_MISMATCH")
+    return names
+
+
 def validate_fresh_scope(request: Mapping, connection: Mapping, *, historical_ownership: bool,
                          approved_lineage_exists: bool, mandatory_names_present: bool, retirement_proof=None) -> None:
     """Initial create-only scope; no adoption, collision repair or legacy state takeover.
@@ -124,6 +156,12 @@ def validate_fresh_scope(request: Mapping, connection: Mapping, *, historical_ow
             and connection.get("discovery_role_arn") == request.get("discoveryRoleArn"),
             "VERIFIED_CONNECTION_REQUIRED")
     require(not approved_lineage_exists and not mandatory_names_present, "OWNERSHIP_RECONCILIATION_REQUIRED")
+    if request.get("dedicatedEnvironment") is not None:
+        require(request.get("dedicatedConnectionId") == connection.get("connection_id")
+                and connection.get("connection_id") and not historical_ownership and retirement_proof is None,
+                "DEDICATED_CONNECTION_MISMATCH")
+        dedicated_scope(request)
+        return
     if historical_ownership or connection.get("reconnect_after"):
         require(historical_ownership and retirement_proof is not None, "OWNERSHIP_RECONCILIATION_REQUIRED")
         validate_retirement_proof(request, connection, retirement_proof)

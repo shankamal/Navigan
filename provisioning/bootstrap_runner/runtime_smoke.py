@@ -16,7 +16,7 @@ from threading import Thread
 from urllib.parse import parse_qs
 
 from executor import PROVIDER_LOCK_SHA256, PROVIDER_VERSION
-from navigan.modules.environment_management.bootstrap_contract import BootstrapContractError
+from navigan.modules.environment_management.bootstrap_contract import BootstrapContractError, DEDICATED_ACTIONS, dedicated_names
 from navigan.modules.environment_management.bootstrap_spec import certify_resource_projection, spec
 
 ROOT = Path("/smoke")
@@ -88,6 +88,16 @@ def write_config(value):
     (ROOT / "main.tf.json").write_text(json.dumps(value, sort_keys=True))
 
 
+def dedicated_document(kinds):
+    region, environment = "ap-south-1", "Payments-DEV3"
+    names = dedicated_names(CUSTOMER, ACCOUNT, region, environment)
+    return spec({"accountId": ACCOUNT, "region": region, "customerId": CUSTOMER,
+                 "requestId": "BRQ-" + "b" * 32, "dedicatedEnvironment": environment,
+                 "dedicatedConnectionId": "CAC-" + "c" * 32,
+                 "missingResources": list(kinds), "requestedActions": [DEDICATED_ACTIONS[k] for k in kinds],
+                 "desiredResources": {k: names[k] for k in kinds}}, {}, None, None, PROVIDER_VERSION)
+
+
 def prepare():
     assert os.getuid() != 0, "Worker must run as non-root"
     lock = LOCK.read_bytes()
@@ -97,6 +107,8 @@ def prepare():
     # Validate the exact generated production configuration, but don't initialize S3.
     write_config(document())
     run("init", "-backend=false", "-lockfile=readonly", "-input=false", "-no-color")
+    run("validate", "-no-color")
+    write_config(dedicated_document(DEDICATED_ACTIONS))
     run("validate", "-no-color")
     assert sha256((ROOT / ".terraform.lock.hcl").read_bytes()).hexdigest() == PROVIDER_LOCK_SHA256
     print("PINNED_PROVIDER_INIT_AND_EXACT_MODULE_VALIDATE_OK", flush=True)
@@ -145,6 +157,20 @@ def offline_plan():
         else:
             raise AssertionError("Unexpected action passed certification")
         print("ISOLATED_PROVIDER_SAVED_PLAN_CERTIFIED EIGHT_CREATE_ONLY_RESOURCES", flush=True)
+        for kinds in [tuple(DEDICATED_ACTIONS), *((kind,) for kind in DEDICATED_ACTIONS)]:
+            dedicated = dedicated_document(kinds)
+            scoped = deepcopy(dedicated)
+            scoped["terraform"].pop("backend")
+            scoped["provider"] = fixture["provider"]
+            write_config(scoped)
+            (ROOT / "saved.tfplan").unlink()
+            calls = LocalSTS.calls
+            run("plan", "-input=false", "-refresh=false", "-lock=false", "-out=saved.tfplan", "-no-color")
+            assert LocalSTS.calls > calls
+            scoped_plan = json.loads(run("show", "-json", "saved.tfplan"))
+            facts = certify_resource_projection(scoped_plan, dedicated, VERSION)
+            assert len(facts) == sum(len(entries) for entries in dedicated["resource"].values())
+            print("ISOLATED_DEDICATED_CREATES_CERTIFIED", *kinds, flush=True)
     finally:
         server.shutdown()
         server.server_close()

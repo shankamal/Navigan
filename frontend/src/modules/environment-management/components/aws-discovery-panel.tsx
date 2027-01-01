@@ -1088,19 +1088,36 @@ function networkGaps(discovery: AwsDiscovery, vpcId = "") {
 
 // Dedicated EKS roles and encryption aliases are environment-specific. Account
 // provisioning identity and its secret reference have fixed platform names.
-function environmentNames(customerId: string, accountId: string, name: string) {
-  const suffix = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 15)
-    .replace(/^-+|-+$/g, "");
-  const names = dedicatedResourceDefaults(customerId, accountId);
-  if (suffix) {
-    names.EKS_CLUSTER_ROLE += "-" + suffix;
-    names.EKS_NODE_ROLE += "-" + suffix;
-    names.KMS_KEY += "-" + suffix;
-  }
-  return names;
+export async function environmentNames(
+  customerId: string,
+  accountId: string,
+  region: string,
+  name: string,
+) {
+  // The API independently recomputes the same names from the entire scope.
+  const full = name.trim();
+  const input = new TextEncoder().encode(
+    JSON.stringify([customerId, accountId, region, full]),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  const token = Array.from(new Uint8Array(digest).slice(0, 8), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const readable =
+    full
+      .replace(/[^a-zA-Z0-9]+/g, "-")
+      .toLowerCase()
+      .replace(/^-+|-+$/g, "")
+      .slice(-15)
+      .replace(/^-+|-+$/g, "") || "env";
+  const owner = customerId.replace(/^CUS-/, "").slice(0, 8).toLowerCase();
+  const suffix = readable + "-" + token;
+  return {
+    ...dedicatedResourceDefaults(customerId, accountId),
+    EKS_CLUSTER_ROLE: "NaviganEksClusterRole-" + owner + "-" + suffix,
+    EKS_NODE_ROLE: "NaviganEksNodeRole-" + owner + "-" + suffix,
+    KMS_KEY: "alias/navigan-" + owner + "-eks-" + suffix,
+  };
 }
 
 function guidedSelection(discovery: AwsDiscovery, draft?: WizardDraft) {
@@ -1138,6 +1155,7 @@ export function AwsDiscoveryPanel({
   initialBootstrapReference,
   initialConfiguration,
   initialInventory,
+  dedicatedNames,
   environmentName = "",
   onDraftIntent,
   onTrackRequest,
@@ -1160,6 +1178,7 @@ export function AwsDiscoveryPanel({
   initialBootstrapReference?: Record<string, JsonValue>;
   initialConfiguration?: Record<string, JsonValue>;
   initialInventory?: AwsDiscovery;
+  dedicatedNames?: WizardDraft["desiredResources"];
   environmentName?: string;
   onDraftIntent?: (draft?: WizardDraft) => void;
   onTrackRequest?: (reference?: BootstrapRequestReference) => void;
@@ -1582,7 +1601,36 @@ export function AwsDiscoveryPanel({
             !outstandingNamedResourceTypes.includes(type),
         )
       : [];
-  const requestedActions = missingResources.map(
+  const dedicated = guided && resourceStrategy === "DEDICATED";
+  const planTypes = ["EKS_CLUSTER_ROLE", "EKS_NODE_ROLE", "KMS_KEY"] as const;
+  const dedicatedGaps = planTypes.filter((kind) =>
+    outstandingNamedResourceTypes.includes(kind),
+  );
+  const oldNames =
+    dedicated &&
+    planTypes.some(
+      (kind) =>
+        !dedicatedNames?.[kind] ||
+        desiredResources[kind] !== dedicatedNames[kind],
+    );
+  const nameConflict = dedicatedGaps.some((kind) =>
+    kind === "KMS_KEY"
+      ? region?.kmsKeys.some((k) => k.aliasName === desiredResources[kind])
+      : result?.iamRoles.some(
+          (r) =>
+            r.roleName.toLowerCase() === desiredResources[kind]?.toLowerCase(),
+        ),
+  );
+  const dedicatedPlan =
+    dedicated &&
+    !oldNames &&
+    !nameConflict &&
+    !inventoryIssues.length &&
+    !!connectionId &&
+    dedicatedGaps.length > 0 &&
+    !missingResources.includes("KUBERNETES_VERSIONS");
+  const planResources = dedicated ? dedicatedGaps : missingResources;
+  const requestedActions = planResources.map(
     (resource) =>
       actionByResource[resource] ||
       (resource === "KUBERNETES_VERSIONS"
@@ -1596,6 +1644,7 @@ export function AwsDiscoveryPanel({
     input.regions[0],
     input.roleArn,
     connectionId,
+    ...(guided ? [environmentName, resourceStrategy] : []),
   ]);
   const storageKey = "navigan.bootstrap.request." + requestScope;
   const [trackedRequest, setTrackedRequest] = useState<{
@@ -1668,7 +1717,11 @@ export function AwsDiscoveryPanel({
     request.customerId === customerId &&
     request.accountId === input.accountId &&
     request.region === input.regions[0] &&
-    request.discoveryRoleArn === input.roleArn;
+    request.discoveryRoleArn === input.roleArn &&
+    ((!dedicated && !request.dedicatedEnvironment) ||
+      (dedicated &&
+        request.dedicatedEnvironment === environmentName &&
+        request.dedicatedConnectionId === connectionId));
   const tracked =
     requestQuery.data &&
     !requestQuery.error &&
@@ -1697,20 +1750,35 @@ export function AwsDiscoveryPanel({
     guided && currentEvidence && gaps.length > 0 && !awaitingVerification;
   const remediationMutation = useMutation({
     mutationFn: async (_scope: string) => {
+      if (
+        guided &&
+        (!automaticSetupConfirmed ||
+          !currentEvidence ||
+          !showChecklist ||
+          (dedicated ? !dedicatedPlan : !assisted))
+      )
+        throw new Error("Check the current AWS inventory first.");
       const created = await environments.requestBootstrapRemediation(
         {
           customerId,
           accountId: input.accountId,
           region: input.regions[0],
           discoveryRoleArn: input.roleArn,
-          missingResources,
+          ...(dedicated
+            ? {
+                dedicatedEnvironment: environmentName,
+                dedicatedConnectionId: connectionId,
+              }
+            : {}),
+          missingResources: planResources,
           requestedActions,
           desiredResources: Object.fromEntries(
             Object.entries(bootstrapResourceNames)
               .map(([key, value]) => [key, value?.trim()])
               .filter(
                 (entry): entry is [string, string] =>
-                  Boolean(entry[1]) && missingResources.includes(entry[0]),
+                  Boolean(entry[1]) &&
+                  planResources.some((k) => k === entry[0]),
               ),
           ),
           confirmed: true,
@@ -1720,6 +1788,18 @@ export function AwsDiscoveryPanel({
       if (
         guided &&
         (!matchesScope(created) ||
+          (dedicated &&
+            (created.dedicatedEnvironment !== environmentName ||
+              created.missingResources.length !== planResources.length ||
+              Object.keys(created.desiredResources).length !==
+                planResources.length ||
+              planResources.some(
+                (kind, i) =>
+                  created.missingResources[i] !== kind ||
+                  created.requestedActions[i] !== requestedActions[i] ||
+                  created.desiredResources[kind] !==
+                    bootstrapResourceNames[kind as ManagedResourceType],
+              ))) ||
           created.status !== "REQUESTED" ||
           created.version !== 1 ||
           !/^BRQ-[a-f0-9]{32}$/i.test(created.requestId))
@@ -1730,7 +1810,10 @@ export function AwsDiscoveryPanel({
       }
       return created;
     },
-    onSuccess: (value, scope) => rememberRequest(scope, value.requestId),
+    onSuccess: (value, scope) => {
+      setAutomaticSetupConfirmed(false);
+      rememberRequest(scope, value.requestId);
+    },
     onError: (error, scope) => {
       if (guided) {
         setAutomaticSetupConfirmed(false);
@@ -1829,10 +1912,8 @@ export function AwsDiscoveryPanel({
   };
   const chooseResourceStrategy = (strategy: ResourceStrategy) => {
     if (guided && result) {
-      const names =
-        strategy === "DEDICATED"
-          ? environmentNames(customerId, input.accountId, environmentName)
-          : {};
+      remediationMutation.reset();
+      const names = strategy === "DEDICATED" ? (dedicatedNames ?? {}) : {};
       const { selection: next } = guidedSelection(result, {
         customerId,
         accountId: input.accountId,
@@ -2600,9 +2681,9 @@ export function AwsDiscoveryPanel({
                     <div>
                       <strong>Check your setup request below</strong>
                       <p>
-                        Review its status before selecting resources. If the
-                        request has closed, you can clear it and check AWS
-                        again.
+                        {tracked?.dedicatedEnvironment && requestOpen
+                          ? "You can stop tracking this request to check AWS again. This does not cancel the request or start a plan."
+                          : "Review its status before selecting resources. If the request has closed, you can clear it and check AWS again."}
                       </p>
                     </div>
                   </div>
@@ -2616,9 +2697,10 @@ export function AwsDiscoveryPanel({
                         attention
                       </strong>
                       <p>
-                        Send the checklist to the customer’s cloud
-                        administrator. Once they confirm the setup, select{" "}
-                        <b>Check again</b>.
+                        {dedicated
+                          ? "Ask the cloud administrator to check these items. Shared access is handled separately."
+                          : "Send the checklist to the customer’s cloud administrator."}{" "}
+                        Once they confirm the setup, select <b>Check again</b>.
                       </p>
                       <ul>
                         {gaps.map((item) => (
@@ -2664,7 +2746,9 @@ export function AwsDiscoveryPanel({
                       {setupConflict && !trackedId && (
                         <div className="env-v2-assist" role="alert">
                           <strong>
-                            Another setup request is open for this account
+                            {dedicated
+                              ? "A plan request is already open for this environment"
+                              : "Another setup request is open for this account"}
                           </strong>
                           <p>
                             No new plan was created. Ask the platform team to
@@ -2673,46 +2757,92 @@ export function AwsDiscoveryPanel({
                           </p>
                         </div>
                       )}
-                      {assisted && !trackedId && !setupConflict && (
-                        <div className="env-v2-assist">
-                          <p>
-                            Navigan can prepare a new Terraform plan for the
-                            three missing roles and secret registration. This
-                            requires an approved KMS key and separate customer
-                            authorization.
-                          </p>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={automaticSetupConfirmed}
-                              disabled={
-                                disabled || remediationMutation.isPending
-                              }
-                              onChange={(event) =>
-                                setAutomaticSetupConfirmed(event.target.checked)
-                              }
-                            />{" "}
-                            Request a plan for independent review. This does not
-                            authorize execution.
-                          </label>
-                          <Button
-                            type="button"
-                            disabled={
-                              !automaticSetupConfirmed ||
-                              disabled ||
-                              remediationMutation.isPending
-                            }
-                            onClick={() =>
-                              remediationMutation.mutate(requestScope)
-                            }
-                          >
-                            Request setup approval
-                          </Button>
-                          {remediationMutation.error && (
-                            <ErrorNotice error={remediationMutation.error} />
-                          )}
-                        </div>
+                      {dedicated && oldNames && (
+                        <p role="alert">
+                          This draft uses earlier names. Confirm existing
+                          resources with your administrator. To request new
+                          names, switch to existing resources and back to
+                          dedicated resources.
+                        </p>
                       )}
+                      {dedicated && nameConflict && (
+                        <p role="alert">
+                          A matching name is already in use. Ask your
+                          administrator to check it before requesting a plan.
+                        </p>
+                      )}
+                      {(dedicated ? dedicatedPlan : assisted) &&
+                        !trackedId &&
+                        !setupConflict && (
+                          <div className="env-v2-assist">
+                            {dedicated ? (
+                              <>
+                                <strong>
+                                  Plan only what’s missing for {environmentName}
+                                </strong>
+                                <p>
+                                  {dedicatedGaps
+                                    .map(
+                                      (kind) =>
+                                        ({
+                                          EKS_CLUSTER_ROLE: "EKS cluster role",
+                                          EKS_NODE_ROLE: "EKS node role",
+                                          KMS_KEY: "KMS key and alias",
+                                        })[kind],
+                                    )
+                                    .join(" · ")}
+                                </p>
+                                <p>
+                                  A Platform Architect reviews your request.
+                                  After customer authorization, choose Generate
+                                  Terraform plan. Shared access stays unchanged.
+                                </p>
+                              </>
+                            ) : (
+                              <p>
+                                Navigan can prepare a new Terraform plan for the
+                                three missing roles and secret registration.
+                                This requires an approved KMS key and separate
+                                customer authorization.
+                              </p>
+                            )}
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={automaticSetupConfirmed}
+                                disabled={
+                                  disabled || remediationMutation.isPending
+                                }
+                                onChange={(event) =>
+                                  setAutomaticSetupConfirmed(
+                                    event.target.checked,
+                                  )
+                                }
+                              />{" "}
+                              {dedicated
+                                ? "Request a new plan for review only. No resources will be created."
+                                : "Request a plan for independent review. This does not authorize execution."}
+                            </label>
+                            <Button
+                              type="button"
+                              disabled={
+                                !automaticSetupConfirmed ||
+                                disabled ||
+                                remediationMutation.isPending
+                              }
+                              onClick={() =>
+                                remediationMutation.mutate(requestScope)
+                              }
+                            >
+                              {dedicated
+                                ? "Request dedicated plan"
+                                : "Request setup approval"}
+                            </Button>
+                            {remediationMutation.error && (
+                              <ErrorNotice error={remediationMutation.error} />
+                            )}
+                          </div>
+                        )}
                     </div>
                   </div>
                 ) : (
@@ -2808,19 +2938,21 @@ export function AwsDiscoveryPanel({
                   ) : tracked ? (
                     <p role="status">
                       <strong>
-                        {
-                          {
-                            REQUESTED: "Awaiting Platform Architect approval",
-                            APPROVED: "Approved for planning only",
-                            REJECTED: "Rejected",
-                            PLAN_RUNNING: "Planning",
-                            PLAN_READY: "Plan ready; apply not authorized here",
-                            APPLY_RUNNING: "Execution in progress",
-                            COMPLETED:
-                              "Completed; refresh inventory to verify selections",
-                            FAILED: "Verification failed",
-                          }[tracked.status]
-                        }
+                        {tracked.dedicatedEnvironment &&
+                        tracked.status === "COMPLETED"
+                          ? "Dedicated plan ready for review"
+                          : {
+                              REQUESTED: "Awaiting Platform Architect approval",
+                              APPROVED: "Approved for planning only",
+                              REJECTED: "Rejected",
+                              PLAN_RUNNING: "Planning",
+                              PLAN_READY:
+                                "Plan ready; apply not authorized here",
+                              APPLY_RUNNING: "Execution in progress",
+                              COMPLETED:
+                                "Completed; refresh inventory to verify selections",
+                              FAILED: "Verification failed",
+                            }[tracked.status]}
                       </strong>
                       {tracked.status === "APPROVED" &&
                         " · No automatic Terraform apply has been initiated."}
@@ -2828,7 +2960,7 @@ export function AwsDiscoveryPanel({
                   ) : (
                     <p role="alert">
                       Request status unavailable or does not match this account,
-                      region and role.
+                      region, role or environment.
                     </p>
                   )}
                   {tracked?.status === "REQUESTED" && (
@@ -2836,8 +2968,12 @@ export function AwsDiscoveryPanel({
                       Await independent review. Save and exit to return later.
                     </p>
                   )}
-                  {tracked?.status === "APPROVED" && (
+                  {(tracked?.status === "APPROVED" ||
+                    (tracked?.dedicatedEnvironment &&
+                      tracked.status === "COMPLETED")) && (
                     <GovernedBootstrap
+                      key={tracked.requestId}
+                      dedicatedEnvironment={tracked.dedicatedEnvironment}
                       requestId={tracked.requestId}
                       mode="engineer"
                       accountId={tracked.accountId}
@@ -2910,29 +3046,34 @@ export function AwsDiscoveryPanel({
                   >
                     Refresh request status
                   </Button>
-                  {!requestOpen && !requestQuery.isFetching && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setTrackedRequest(undefined);
-                        savedRequest.current = undefined;
-                        onTrackRequest?.(undefined);
-                        setAutomaticSetupConfirmed(false);
-                        if (guided) {
-                          setResumeId("");
-                          return;
-                        }
-                        try {
-                          sessionStorage.removeItem(storageKey);
-                        } catch {
-                          /* optional */
-                        }
-                      }}
-                    >
-                      Clear tracked request
-                    </Button>
-                  )}
+                  {(!requestOpen || tracked?.dedicatedEnvironment) &&
+                    !requestQuery.isFetching && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => {
+                          setTrackedRequest(undefined);
+                          savedRequest.current = undefined;
+                          onTrackRequest?.(undefined);
+                          setAutomaticSetupConfirmed(false);
+                          if (guided) {
+                            setResumeId("");
+                            if (tracked?.dedicatedEnvironment && requestOpen)
+                              refreshDiscovery();
+                            return;
+                          }
+                          try {
+                            sessionStorage.removeItem(storageKey);
+                          } catch {
+                            /* optional */
+                          }
+                        }}
+                      >
+                        {tracked?.dedicatedEnvironment && requestOpen
+                          ? "Stop tracking and check AWS again"
+                          : "Clear tracked request"}
+                      </Button>
+                    )}
                 </>
               ) : (
                 <details>

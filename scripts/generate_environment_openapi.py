@@ -7,6 +7,7 @@ from navigan.modules.environment_management.models import (
     Action,
     AwsDiscoveryRequest,
     RegisteredAwsDiscoveryRequest,
+    CreateBootstrapRemediation,
     CreateCloudConnection,
     VerifyCloudConnection,
     OffboardCloudConnection,
@@ -19,7 +20,7 @@ from navigan.modules.environment_management.configuration import schema
 root = Path(__file__).resolve().parents[1]
 components = {
     m.__name__: m.model_json_schema(ref_template="#/components/schemas/{model}")
-    for m in [CreateEnvironment, UpdateEnvironment, Action, AwsDiscoveryRequest, RegisteredAwsDiscoveryRequest, CreateCloudConnection, VerifyCloudConnection, OffboardCloudConnection]
+    for m in [CreateBootstrapRemediation, CreateEnvironment, UpdateEnvironment, Action, AwsDiscoveryRequest, RegisteredAwsDiscoveryRequest, CreateCloudConnection, VerifyCloudConnection, OffboardCloudConnection]
 }
 for dist in ["EKS", "AKS", "GKE", "OKE"]:
     components[dist + "Configuration"] = schema(dist, "1.0")
@@ -326,7 +327,34 @@ for method, suffix, model, result in [
 # Dedicated governed execution is opt-in, and never turns planning approval
 # into an apply. Action payloads are a closed union; no plan, IAM policy or
 # Terraform source can be supplied by the client.
+components["CreateBootstrapRemediation"].update({
+    "description": "To request a dedicated plan, include both dedicated fields and only the missing EKS roles "
+                   "and KMS key with their matching generated names and actions. No execution is authorized.",
+    "dependentRequired": {"dedicatedEnvironment": ["dedicatedConnectionId"],
+                          "dedicatedConnectionId": ["dedicatedEnvironment"]},
+})
+paths["/api/v1/environments/bootstrap-remediations"] = {"post": {
+    "operationId": "CreateBootstrapRemediation",
+    "security": [{"Cognito": ["navigan/api"]}],
+    "parameters": [{"name": "Idempotency-Key", "in": "header", "required": True,
+                    "schema": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}}],
+    "requestBody": {"required": True, "content": {"application/json": {
+        "schema": {"$ref": "#/components/schemas/CreateBootstrapRemediation"}}}},
+    "responses": {
+        "201": {"description": "Request recorded for independent review",
+                "content": {"application/json": {"schema": {
+                    "type": "object", "required": ["requestId", "version", "status"],
+                    "properties": {"requestId": {"type": "string"}, "version": {"type": "integer"},
+                                   "status": {"const": "REQUESTED"},
+                                   "dedicatedEnvironment": {"type": ["string", "null"]},
+                                   "dedicatedConnectionId": {"type": ["string", "null"]}}}}}},
+        **{code: {"description": "Request unavailable, invalid or not authorized",
+                  "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+           for code in ["400", "401", "403", "404", "409", "413", "500", "503"]},
+    },
+}}
 execution_actions = {
+    "initializeDedicated": {},
     "initialize": {"kmsKeyArn": {"type": "string"}},
     "authorization": {},
     "confirm": {"templateSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmed": {"const": True}},
@@ -377,6 +405,7 @@ components["GovernedBootstrapExecution"] = {
                             "READY_TO_APPLY", "APPLY_STARTING", "APPLY_RUNNING", "VERIFY_REQUIRED",
                             "COMPLETED", "REJECTED", "FAILED", "RECONCILIATION_REQUIRED"]},
         "version": {"type": "integer", "minimum": 1},
+        "dedicatedEnvironment": {"type": "string"},
         "requestVersion": {"type": "integer", "minimum": 1},
         "planGeneration": {"type": "integer", "minimum": 1},
         "blocker": {"type": ["string", "null"]},

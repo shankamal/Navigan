@@ -84,12 +84,19 @@ class CreateBootstrapRemediation(Model):
         ]
     ] = Field(min_length=1, max_length=10)
     desiredResources: dict[str, str] = Field(default_factory=dict)
+    dedicatedEnvironment: str | None = Field(default=None, min_length=1, max_length=150)
+    dedicatedConnectionId: str | None = Field(default=None, pattern=r"^CAC-[a-f0-9]{32}$")
     confirmed: Literal[True]
 
     @model_validator(mode="after")
     def matching_account(self):
         if f"::{self.accountId}:role/" not in self.discoveryRoleArn:
             raise ValueError("Discovery role ARN must belong to the supplied AWS account.")
+        if (self.dedicatedEnvironment is None) != (self.dedicatedConnectionId is None):
+            raise ValueError("Specify both the environment and verified connection for a dedicated plan.")
+        if self.dedicatedEnvironment is not None:
+            from .bootstrap_contract import dedicated_scope
+            dedicated_scope(self.model_dump())
         if len(set(self.missingResources)) != len(self.missingResources):
             raise ValueError("Missing resources must be unique.")
         if len(set(self.requestedActions)) != len(self.requestedActions):

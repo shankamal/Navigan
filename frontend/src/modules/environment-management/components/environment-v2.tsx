@@ -31,6 +31,7 @@ import {
 import { environments } from "../services/environments";
 import { EnvironmentForm } from "./environment-form";
 import {
+  environmentNames,
   savedWizardDraft,
   verifyDiscoveryScope,
   type WizardDraft,
@@ -117,6 +118,7 @@ function EnvironmentDetailsForm({
   const [start, setStart] = useState<{
     input: EnvironmentInput;
     inventory: AwsDiscovery;
+    dedicatedNames: WizardDraft["desiredResources"];
   }>();
   const [failure, setFailure] = useState<unknown>();
   const [page, setPage] = useState(0);
@@ -288,6 +290,12 @@ function EnvironmentDetailsForm({
       const extensions = previous?.extensions as
         Record<string, JsonValue> | undefined;
       setStart({
+        dedicatedNames: await environmentNames(
+          customerId,
+          accountId,
+          region,
+          name,
+        ),
         inventory,
         input: {
           customerId,

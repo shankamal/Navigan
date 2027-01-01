@@ -284,6 +284,8 @@ export const bootstrapRemediationSchema = z.object({
   missingResources: z.array(z.string()),
   requestedActions: z.array(z.string()),
   desiredResources: z.record(z.string(), z.string()).default({}),
+  dedicatedEnvironment: z.string().nullish(),
+  dedicatedConnectionId: z.string().nullish(),
   status: z.enum([
     "REQUESTED",
     "APPROVED",
@@ -326,6 +328,8 @@ export interface BootstrapRemediationInput {
   missingResources: string[];
   requestedActions: string[];
   desiredResources: Record<string, string>;
+  dedicatedEnvironment?: string;
+  dedicatedConnectionId?: string;
   confirmed: true;
 }
 export interface BootstrapRemediationFilters {

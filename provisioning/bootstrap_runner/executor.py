@@ -172,7 +172,7 @@ def assume_customer(sts, binding, phase, external_id, *, session_factory, expire
 
 
 def require_absent_roles(iam, document):
-    for role in document["resource"]["aws_iam_role"].values():
+    for role in document["resource"].get("aws_iam_role", {}).values():
         try:
             iam.get_role(RoleName=role["name"])
         except Exception as exc:
@@ -316,8 +316,22 @@ def execute_plan(binding, request, template, *, principals, external_id, kms_key
     grant = verify_plan_grant(binding, template, customer, now=now())
     iam = customer.client("iam")
     require_absent_roles(iam, document)
-    key = verify_key(customer.client("kms"), kms_key_arn)
-    managed = {arn: get_policy_record(iam, arn) for arn in (CLUSTER_POLICY, *NODE_POLICIES)}
+    if request.get("dedicatedEnvironment"):
+        key = None
+        alias = request["desiredResources"].get("KMS_KEY")
+        if alias:
+            def check_alias():
+                pages = customer.client("kms", region_name=binding.region).get_paginator("list_aliases").paginate()
+                for page in pages:
+                    require(all(entry["AliasName"] != alias for entry in page["Aliases"]),
+                            "DEDICATED_ALIAS_ALREADY_EXISTS")
+            check_alias()
+        policies = {x["policy_arn"] for x in
+                    document["resource"].get("aws_iam_role_policy_attachment", {}).values()}
+        managed = {arn: get_policy_record(iam, arn) for arn in sorted(policies)}
+    else:
+        key = verify_key(customer.client("kms"), kms_key_arn)
+        managed = {arn: get_policy_record(iam, arn) for arn in (CLUSTER_POLICY, *NODE_POLICIES)}
     artifacts.require_fresh_state(binding)
     with tempfile.TemporaryDirectory(prefix="navigan-bootstrap-plan-") as tmp:
         module = module_class(tmp, executable, lockfile, binding, document, artifacts,
@@ -326,6 +340,10 @@ def execute_plan(binding, request, template, *, principals, external_id, kms_key
         raw = module.create_plan()
         plan = module.decode(raw)
         facts = certify_resource_projection(plan, document, binding.terraform_version)
+        if request.get("dedicatedEnvironment"):
+            require_absent_roles(iam, document)
+            if alias:
+                check_alias()
         require(within(now(), expiry), "PLAN_EXPIRED")
         version = artifacts.put(plan_artifact_key(binding, attempt_id), raw)
         cert = PlanCertificate(binding.identity, sha(raw), digest(plan), version, len(facts), expiry.isoformat(), digest(managed))
@@ -339,6 +357,7 @@ def execute_apply(binding, request, template, *, principals, external_id, kms_ke
                   requester, plan_actor, executor, managed_documents, executable, lockfile,
                   now=utcnow, module_class=TerraformModule):
     """Run only the certified binary, never a replacement plan or implicit retry."""
+    require(not request.get("dedicatedEnvironment"), "DEDICATED_PLAN_ONLY")
     document = spec(request, principals, external_id, kms_key_arn, PROVIDER_VERSION)
     require(digest(document) == binding.expected_spec_sha256, "EXPECTED_SPEC_DIGEST_MISMATCH")
     certificate.validate(binding, now=now())

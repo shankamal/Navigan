@@ -36,16 +36,17 @@ def plan_authorization_template(binding: Binding, request: dict, connection: dic
             "INVALID_PLAN_PRINCIPAL")
     require(isinstance(external_id, str) and re.fullmatch(r"[a-zA-Z0-9_+=,.@:/-]{32,1224}", external_id),
             "INVALID_PLAN_EXTERNAL_ID")
-    require(isinstance(existing_kms_key_arn, str) and re.fullmatch(
+    dedicated = bool(request.get("dedicatedEnvironment"))
+    require((dedicated and not existing_kms_key_arn) or (not dedicated and isinstance(existing_kms_key_arn, str) and re.fullmatch(
         rf"arn:aws:kms:{re.escape(binding.region)}:{binding.account_id}:key/"
         r"(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|mrk-[a-f0-9]{32})",
-        existing_kms_key_arn), "KMS_OWNERSHIP_REQUIRED")
+        existing_kms_key_arn)), "KMS_OWNERSHIP_REQUIRED")
     require(within(now, expires_at) and (expires_at - now).total_seconds() <= 3600,
             "INVALID_GRANT_EXPIRY")
     expiry = expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     names = request["desiredResources"]
     role_arns = [f"arn:aws:iam::{binding.account_id}:role/{names[key]}" for key in
-                 ("EKS_CLUSTER_ROLE", "EKS_NODE_ROLE", "PROVISIONING_ROLE")]
+                 ("EKS_CLUSTER_ROLE", "EKS_NODE_ROLE", "PROVISIONING_ROLE") if key in names]
     role_arn = binding.role_arn("PLAN")
     role_name = role_arn.rsplit("/", 1)[1]
     role_arns.append(role_arn)  # Read back the exact authorization, never modify it.
@@ -81,6 +82,31 @@ def plan_authorization_template(binding: Binding, request: dict, connection: dic
              "Action": ["kms:DescribeKey", "kms:GetKeyPolicy"], "NotResource": existing_kms_key_arn},
         ],
     }
+    if dedicated:
+        # No permission to read or write shared keys. Only check for an
+        # existing alias when a dedicated key was requested.
+        statements = [s for s in policy["Statement"] if s["Sid"] not in
+                      {"ReadExactApprovedKey", "DenyReadsOutsideApprovedKey"}]
+        permitted = ([CLUSTER_POLICY] if "EKS_CLUSTER_ROLE" in names else []) + (
+                     list(NODE_POLICIES) if "EKS_NODE_ROLE" in names else [])
+        for s in statements:
+            if s["Sid"] == "DenyEveryOtherAction":
+                s["NotAction"] = [a for a in s["NotAction"] if not a.startswith("kms:")
+                                  and (permitted or a not in {"iam:GetPolicy", "iam:GetPolicyVersion"})]
+                if "KMS_KEY" in names:
+                    s["NotAction"].append("kms:ListAliases")
+            elif s["Sid"] == "ReadApprovedManagedPolicies":
+                s["Resource"] = permitted
+            elif s["Sid"] == "DenyReadsOutsideApprovedPolicies":
+                s["NotResource"] = permitted
+        if not permitted:
+            statements = [s for s in statements if s["Sid"] not in
+                          {"ReadApprovedManagedPolicies", "DenyReadsOutsideApprovedPolicies"}]
+        if "KMS_KEY" in names:
+            statements.append({"Sid": "CheckDedicatedAlias", "Effect": "Allow", "Action": "kms:ListAliases",
+                               "Resource": "*", "Condition": {**before_expiry,
+                               "StringEquals": {"aws:RequestedRegion": binding.region}}})
+        policy["Statement"] = statements
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "Navigan governed bootstrap: read-only planning consent. No customer resources are provisioned.",

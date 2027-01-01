@@ -1,3 +1,5 @@
+import { webcrypto } from "node:crypto";
+import { environmentNames } from "@/modules/environment-management/components/aws-discovery-panel";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, it, expect, vi } from "vitest";
@@ -71,6 +73,11 @@ async function fill() {
 
 describe("Environment-2.0 details", () => {
   beforeEach(() => {
+    if (!crypto.subtle)
+      Object.defineProperty(crypto, "subtle", {
+        value: webcrypto.subtle,
+        configurable: true,
+      });
     identity = engineer;
     scope = "all";
     accounts = [account];
@@ -486,6 +493,143 @@ describe("Environment-2.0 details", () => {
       "/environments/bootstrap-remediations/" + requestId,
     );
   });
+  it("keeps dedicated names stable and distinct across environments, regions and accounts", async () => {
+    const names = (
+      name: string,
+      id = account.accountId,
+      region = account.defaultRegion,
+    ) => environmentNames(active.customerId, id, region, name);
+    const dev3 = await names("Treadstone-DMO-DEV3");
+    const dev2 = await names("Treadstone-DMO-DEV2");
+    expect(dev3.EKS_CLUSTER_ROLE).toMatch(/dev3-[0-9a-f]{16}$/);
+    expect(dev3).toEqual(await names("Treadstone-DMO-DEV3"));
+    expect(dev2.PROVISIONING_ROLE).toEqual(dev3.PROVISIONING_ROLE);
+    expect(dev2.EXTERNAL_ID_SECRET).toEqual(dev3.EXTERNAL_ID_SECRET);
+    for (const other of [
+      dev2,
+      await names("Treadstone-DMO-DEV3", "222222222222"),
+      await names("Treadstone-DMO-DEV3", account.accountId, "us-east-1"),
+      await names("Treadstone DMO DEV3"),
+    ]) {
+      for (const key of [
+        "EKS_CLUSTER_ROLE",
+        "EKS_NODE_ROLE",
+        "KMS_KEY",
+      ] as const)
+        expect(dev3[key]).not.toEqual(other[key]);
+    }
+  });
+  it("plans only missing dedicated resources on explicit request even with shared gaps", async () => {
+    sessionStorage.setItem(sessionKey, oldRequest);
+    inventory.provisioningSecrets = [];
+    inventory.provisioningRoles = [];
+    inventory.iamRoles[0].roleName =
+      "NaviganEksClusterRole-test-123-payments-74cf2916d599145d";
+    inventory.regions[0].kmsKeys = [];
+    await discover("Check again");
+    const pick = () =>
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Use dedicated resources" }),
+      );
+    pick();
+    const submit = () =>
+      screen.getByRole("button", { name: "Request dedicated plan" });
+    const consent = () =>
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: /Request a new plan/ }),
+      );
+    expect(submit()).toBeDisabled();
+    consent();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use existing resources" }),
+    );
+    pick();
+    expect(submit()).toBeDisabled();
+    expect(setupReads()).toEqual([]);
+    expect(post).toHaveBeenCalledTimes(1);
+    const id = "BRQ-" + "e".repeat(32);
+    post.mockImplementationOnce(async (_path, body) => {
+      const data = {
+        ...(body as object),
+        requestId: id,
+        version: 1,
+        status: "REQUESTED",
+        confirmedBy: engineer.subject,
+        requestedBy: engineer.subject,
+        confirmedAt: inventory.fetchedAt,
+        requestedAt: inventory.fetchedAt,
+        correlationId: "fresh",
+      };
+      get.mockResolvedValueOnce({ data });
+      return { data };
+    });
+    consent();
+    fireEvent.click(submit());
+    expect(
+      await screen.findByText(/Awaiting Platform Architect approval/),
+    ).toBeVisible();
+    expect(post.mock.calls[1][1]).toEqual({
+      customerId: active.customerId,
+      accountId: account.accountId,
+      region: account.defaultRegion,
+      discoveryRoleArn: account.roleArn,
+      dedicatedEnvironment: "Payments",
+      dedicatedConnectionId: account.connectionId,
+      missingResources: ["EKS_NODE_ROLE", "KMS_KEY"],
+      requestedActions: ["CREATE_EKS_NODE_ROLE", "CREATE_KMS_KEY"],
+      desiredResources: {
+        EKS_NODE_ROLE: "NaviganEksNodeRole-test-123-payments-74cf2916d599145d",
+        KMS_KEY: "alias/navigan-test-123-eks-payments-74cf2916d599145d",
+      },
+      confirmed: true,
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.getItem(sessionKey)).toBe(oldRequest);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop tracking and check AWS again" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Request dedicated plan" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(post.mock.calls[2]).toEqual(post.mock.calls[0]);
+  });
+  it("does not offer a dedicated plan when only shared access is missing", async () => {
+    const names = await environmentNames(
+      active.customerId,
+      account.accountId,
+      account.defaultRegion,
+      "Payments",
+    );
+    inventory.iamRoles[0].roleName = names.EKS_CLUSTER_ROLE;
+    inventory.iamRoles[1].roleName = names.EKS_NODE_ROLE;
+    inventory.regions[0].kmsKeys[0].aliasName = names.KMS_KEY;
+    inventory.provisioningRoles = [];
+    inventory.provisioningSecrets = [];
+    await discover("Check again");
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use dedicated resources" }),
+    );
+    expect(screen.getByText("2 items need attention")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Request dedicated plan" }),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+  it("does not request a replacement for a blocked matching key", async () => {
+    inventory.regions[0].kmsKeys[0].aliasName =
+      "alias/navigan-test-123-eks-payments-74cf2916d599145d";
+    inventory.regions[0].kmsKeys[0].eligibility = "BLOCKED";
+    await discover("Check again");
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Use dedicated resources" }),
+    );
+    expect(screen.getByText(/A matching name is already in use/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Request dedicated plan" }),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
   it("requires the exact dedicated assets, refreshes read-only, and permits switching back", async () => {
     expect(await discover()).toBeEnabled();
     fireEvent.click(
@@ -511,10 +655,12 @@ describe("Environment-2.0 details", () => {
       screen.getByRole("radio", { name: "Use dedicated resources" }),
     );
     const refreshed = structuredClone(inventory);
-    refreshed.iamRoles[0].roleName = "NaviganEksClusterRole-test-123-payments";
-    refreshed.iamRoles[1].roleName = "NaviganEksNodeRole-test-123-payments";
+    refreshed.iamRoles[0].roleName =
+      "NaviganEksClusterRole-test-123-payments-74cf2916d599145d";
+    refreshed.iamRoles[1].roleName =
+      "NaviganEksNodeRole-test-123-payments-74cf2916d599145d";
     refreshed.regions[0].kmsKeys[0].aliasName =
-      "alias/navigan-test-123-eks-payments";
+      "alias/navigan-test-123-eks-payments-74cf2916d599145d";
     refreshed.provisioningSecrets[0].name =
       "navigan/provisioning/CUS-test-123/123456789012/external-id";
     inventory = refreshed;

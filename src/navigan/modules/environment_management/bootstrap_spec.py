@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from .bootstrap_contract import digest, require
+from .bootstrap_contract import dedicated_scope, digest, require
 
 AWS = "registry.terraform.io/hashicorp/aws"
 POLICY_PREFIX = "arn:aws:iam::aws:policy/"
@@ -96,6 +96,59 @@ def boundary_arn(account, request_id, label):
     return f"arn:aws:iam::{account}:policy/NaviganBootstrap-{request_id[4:]}-{label}"
 
 
+def dedicated_resources(request):
+    """No provisioning access, reused prerequisites, imports or shared resources."""
+    dedicated_scope(request)
+    names, account = request["desiredResources"], request["accountId"]
+    tags = {"ManagedBy": "Navigan", "NaviganCustomerId": request["customerId"],
+            "NaviganEnvironment": next(iter(names.values())).rsplit("-", 1)[1]}
+    resources = {}
+    for kind, label, service, policies in (
+        ("EKS_CLUSTER_ROLE", "cluster", "eks", (CLUSTER_POLICY,)),
+        ("EKS_NODE_ROLE", "node", "ec2", NODE_POLICIES),
+    ):
+        if kind not in names:
+            continue
+        resources.setdefault("aws_iam_role", {})[label] = {
+            "name": names[kind], "path": "/", "max_session_duration": 3600, "force_detach_policies": False,
+            "assume_role_policy": js(policy([{"Effect": "Allow", "Action": "sts:AssumeRole",
+                                               "Principal": {"Service": service + ".amazonaws.com"}}])),
+            "permissions_boundary": CLUSTER_POLICY if label == "cluster" else
+                                    boundary_arn(account, request["requestId"], label),
+            "tags": {**tags, "Purpose": "EKS" + label.title()},
+        }
+        for index, arn in enumerate(policies):
+            resources.setdefault("aws_iam_role_policy_attachment", {})[f"{label}_{index}"] = {
+                "role": names[kind], "policy_arn": arn, "depends_on": [f"aws_iam_role.{label}"],
+            }
+    if "KMS_KEY" in names:
+        resources["aws_kms_key"] = {"environment": {
+            "description": "Navigan EKS " + names["KMS_KEY"], "region": request["region"],
+            "customer_master_key_spec": "SYMMETRIC_DEFAULT", "key_usage": "ENCRYPT_DECRYPT",
+            "bypass_policy_lockout_safety_check": False, "is_enabled": True,
+            "enable_key_rotation": True, "rotation_period_in_days": 365,
+            "deletion_window_in_days": 30, "multi_region": False,
+            "tags": {**tags, "Purpose": "EKSEncryption"},
+            "policy": js(policy([{"Sid": "EnableIAMUserPermissions", "Effect": "Allow",
+                                   "Principal": {"AWS": f"arn:aws:iam::{account}:root"},
+                                   "Action": "kms:*", "Resource": "*"}])),
+        }}
+        resources["aws_kms_alias"] = {"environment": {
+            "name": names["KMS_KEY"], "region": request["region"],
+            "target_key_id": "${aws_kms_key.environment.key_id}",
+        }}
+    return resources
+
+
+def terraform_document(account, region, provider_version, resources):
+    return {
+        "terraform": {"required_providers": {"aws": {"source": "hashicorp/aws", "version": "=" + provider_version}},
+                      "backend": {"s3": {}}},
+        "provider": {"aws": {"region": region, "allowed_account_ids": [account], "profile": "customer"}},
+        "resource": resources,
+    }
+
+
 def spec(request, principals, external_id, kms_key, provider_version):
     account, region = request["accountId"], request["region"]
     customer = request["customerId"]
@@ -105,6 +158,9 @@ def spec(request, principals, external_id, kms_key, provider_version):
     require(re.fullmatch(r"[a-z]{2}-[a-z]+-[1-9][0-9]?", region) is not None, "INVALID_REGION")
     require(re.fullmatch(r"CUS-[a-zA-Z0-9-]{1,46}", customer) is not None, "INVALID_CUSTOMER")
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", provider_version) is not None, "INVALID_PROVIDER_VERSION")
+    if request.get("dedicatedEnvironment") is not None:
+        require(not external_id and not kms_key, "DEDICATED_PLAN_ONLY")
+        return terraform_document(account, region, provider_version, dedicated_resources(request))
     require(re.fullmatch(r"[a-zA-Z0-9_+=,.@:/-]{32,1224}", external_id) is not None, "INVALID_EXTERNAL_ID")
     require(re.fullmatch(rf"arn:aws:kms:{region}:{account}:key/(?:[a-f0-9-]{{36}}|mrk-[a-f0-9]{{32}})", kms_key)
             is not None, "INVALID_ENCRYPTION_KEY")
@@ -161,19 +217,14 @@ def spec(request, principals, external_id, kms_key, provider_version):
         "name": "NaviganEksProvisioning", "role": "NaviganProvisioningRole",
         "policy": js(provision), "depends_on": ["aws_iam_role.provisioning"],
     }
-    document = {
-        "terraform": {"required_providers": {"aws": {"source": "hashicorp/aws", "version": "=" + provider_version}},
-                      "backend": {"s3": {}}},
-        "provider": {"aws": {"region": region, "allowed_account_ids": [account], "profile": "customer"}},
-        "resource": resources,
-    }
-    return document
+    return terraform_document(account, region, provider_version, resources)
 
 
 def resource_facts(document):
     """Independent facts from generated configuration, excluding raw policies."""
     return [{"address": f"{kind}.{label}", "resourceType": kind,
-             "name": value.get("name", value.get("role")), "action": "create"}
+             "name": (document["resource"]["aws_kms_alias"]["environment"]["name"] if kind == "aws_kms_key"
+                      else value.get("name", value.get("role"))), "action": "create"}
             for kind, definitions in document["resource"].items() for label, value in definitions.items()]
 
 
@@ -203,6 +254,8 @@ def certify_resource_projection(plan, document, terraform_version):
                          "managed_policy_arns", "name_prefix"},
         "aws_iam_role_policy": {"id", "name_prefix"},
         "aws_iam_role_policy_attachment": {"id"},
+        "aws_kms_key": {"arn", "id", "key_id", "tags_all"},
+        "aws_kms_alias": {"arn", "id", "target_key_arn", "name_prefix", "target_key_id"},
     }
     for r in changes:
         addr = r.get("address")
@@ -218,6 +271,18 @@ def certify_resource_projection(plan, document, terraform_version):
         after, unknown = change.get("after"), change.get("after_unknown")
         require(isinstance(after, dict) and isinstance(unknown, dict), "MISSING_PLAN_VALUES")
         fixed = {k: v for k, v in config.items() if k != "depends_on"}
+        if typ == "aws_kms_alias":
+            # The new key's ID cannot be known at plan time. Validate the exact
+            # expression in the saved plan, never allow an existing target key.
+            refs = [x.get("expressions", {}).get("target_key_id") for x in
+                    plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                    if x.get("address") == addr]
+            require(len(refs) == 1 and isinstance(refs[0], dict) and set(refs[0]) == {"references"}
+                    and refs[0]["references"] in (["aws_kms_key.environment.key_id"],
+                        ["aws_kms_key.environment.key_id", "aws_kms_key.environment"])
+                    and unknown.get("target_key_id") is True and after.get("target_key_id") is None,
+                    "UNAPPROVED_KMS_TARGET")
+            fixed.pop("target_key_id")
         for k, value in fixed.items():
             require(k in after and not unknown.get(k), "UNVERIFIED_RESOURCE_VALUE")
             actual = after[k]
@@ -242,6 +307,8 @@ def certify_resource_projection(plan, document, terraform_version):
                 continue
             if k == "tags_all":
                 require(value == config.get("tags", {}), "UNAPPROVED_TAGS")
+            elif typ == "aws_kms_key" and k in {"custom_key_store_id", "xks_key_id"}:
+                require(value in (None, "") and not unknown.get(k), "UNAPPROVED_KMS_SOURCE")
             elif k in {"inline_policy", "managed_policy_arns", "name_prefix", "description"}:
                 require(value in (None, [], "", {}), "UNAPPROVED_ROLE_POLICY")
             else:

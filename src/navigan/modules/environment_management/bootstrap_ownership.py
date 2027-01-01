@@ -30,12 +30,12 @@ def ownership_facts(db, request, connection, lineage_id=None):
     ).fetchone()
     other = db.execute(
         "SELECT 1 FROM " + SCHEMA + "bootstrap_remediation_requests WHERE account_id=%s "
-        "AND request_id<>%s AND status NOT IN ('REJECTED','REQUESTED') LIMIT 1",
+        "AND dedicated_environment IS NULL AND request_id<>%s AND status NOT IN ('REJECTED','REQUESTED') LIMIT 1",
         [request["accountId"], request["requestId"]],
     ).fetchone()
     lineage = db.execute(
         "SELECT 1 FROM " + SCHEMA + "bootstrap_execution_lineages WHERE account_id=%s "
-        "AND lineage_id IS DISTINCT FROM %s",
+        "AND plan_request_id IS NULL AND lineage_id IS DISTINCT FROM %s",
         [request["accountId"], lineage_id],
     ).fetchone()
     previous = bool(connection.get("reconnect_after") or old["n"] or other or lineage)
