@@ -334,3 +334,61 @@ def test_sam_build_contract_in_a_multidocument_bundle_is_rejected():
     content = b"Resources:\n  Api:\n    Type: AWS::Serverless::Function\n---\nkind: Service\n"
     with pytest.raises(ValueError, match="single YAML document"):
         planner.template_build_contract(content)
+
+
+def test_governed_bootstrap_status_read_is_scoped_to_aws_codebuild_projects():
+    """BatchGetBuilds is authorized on the project resource, not build ARN."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def intrinsic(loader, tag, node):
+        if isinstance(node, yaml.ScalarNode):
+            value = loader.construct_scalar(node)
+        elif isinstance(node, yaml.SequenceNode):
+            value = loader.construct_sequence(node, deep=True)
+        else:
+            value = loader.construct_mapping(node, deep=True)
+        return {tag: value}
+
+    Loader.add_multi_constructor("!", intrinsic)
+    template = Path(__file__).resolve().parents[1] / "infrastructure/modules/environment-management/template.yaml"
+    resources = yaml.load(template.read_text(), Loader=Loader)["Resources"]
+    policy = resources["BootstrapApiPolicy"]
+    assert policy["Condition"] == "GovernedBootstrapEnabled"
+    assert policy["Properties"]["Roles"] == [{"Ref": "EnvironmentFunctionRole"}]
+    statements = policy["Properties"]["PolicyDocument"]["Statement"]
+    matching = [s for s in statements if "codebuild:BatchGetBuilds" in (
+        s["Action"] if isinstance(s["Action"], list) else [s["Action"]])]
+    assert matching == [{
+        "Effect": "Allow",
+        "Action": "codebuild:BatchGetBuilds",
+        "Resource": [{"GetAtt": "BootstrapPlanProject.Arn"}, {"GetAtt": "BootstrapApplyProject.Arn"}],
+    }]
+
+
+def test_expired_plan_recovery_policy_cannot_write_state_or_rotate_apply_secret():
+    import yaml
+    class Loader(yaml.SafeLoader):
+        pass
+    def intrinsic(loader, tag, node):
+        if isinstance(node, yaml.ScalarNode):
+            return {tag: loader.construct_scalar(node)}
+        if isinstance(node, yaml.SequenceNode):
+            return {tag: loader.construct_sequence(node, deep=True)}
+        return {tag: loader.construct_mapping(node, deep=True)}
+    Loader.add_multi_constructor("!", intrinsic)
+    root = Path(__file__).resolve().parents[1]
+    resources = yaml.load((root / "infrastructure/modules/environment-management/template.yaml").read_text(),
+                          Loader=Loader)["Resources"]
+    statements = resources["BootstrapApiPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    by_action = {action: s for s in statements
+                 for action in ([s["Action"]] if isinstance(s["Action"],str) else s["Action"])}
+    assert by_action["secretsmanager:PutSecretValue"]["Resource"] == {"Sub":
+        "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:navigan/bootstrap/*/plan-authorization-*"}
+    assert by_action["s3:ListBucketVersions"]["Resource"] == {"GetAtt":"BootstrapArtifactBucket.Arn"}
+    assert by_action["s3:ListBucketVersions"]["Condition"] == {"StringLike":{"s3:prefix":"bootstrap/state/*/terraform.tfstate"}}
+    assert "s3:DeleteObject" not in by_action
+    assert all("bootstrap/state/" not in str(by_action[action]["Resource"]) for action in
+               ("s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"))

@@ -14,7 +14,7 @@ import re
 import secrets
 import uuid
 
-from .bootstrap_contract import Binding, BootstrapContractError, digest, is_sha, require, validate_fresh_scope
+from .bootstrap_contract import Binding, BootstrapContractError, PlanCertificate, digest, is_sha, require, validate_fresh_scope
 from .bootstrap_spec import spec
 from .bootstrap_authorization import plan_authorization_template
 from .bootstrap_apply_authorization import apply_template
@@ -115,6 +115,11 @@ def record(db, table, request_id, **where):
     if "phase" in where:
         conditions.append("phase=%s")
         values.append(where["phase"])
+        require(table in {"bootstrap_execution_attempts", "bootstrap_execution_authorizations"},
+                "INVALID_BOOTSTRAP_RECORD")
+        conditions.append("plan_generation=(SELECT plan_generation FROM " + SCHEMA +
+                          "bootstrap_execution_runs WHERE request_id=%s)")
+        values.append(request_id)
     return db.execute("SELECT * FROM " + SCHEMA + table + " WHERE " + " AND ".join(conditions), values).fetchone()
 
 
@@ -161,6 +166,53 @@ class PlatformArtifacts:
                                          Tags=[{"Key": "ManagedBy", "Value": "Navigan"}])
         ref = {"arn": obj["ARN"], "version": obj["VersionId"]}
         return ref, token
+
+    def renew_plan_secret(self, binding, previous, generation):
+        """New immutable secret version, same exact ARN accepted by the pinned worker.
+
+        No prior version or grant expiry is altered. A failed transaction may
+        leave an unused version; never select AWSCURRENT when dispatching.
+        """
+        arn = previous["arn"]
+        expected = (f"arn:aws:secretsmanager:{self.kms.split(':')[3]}:{self.owner}:secret:"
+                    f"navigan/bootstrap/{binding.account_id}/{binding.lineage_id}/plan-authorization-")
+        require(generation > 1 and re.fullmatch(re.escape(expected) + r"[A-Za-z0-9]{6}", arn),
+                "BOOTSTRAP_SECRET_MISMATCH")
+        version = uuid.uuid4().hex
+        value = secrets.token_hex(32)
+        result = self.secrets.put_secret_value(SecretId=arn, ClientRequestToken=version,
+            SecretString=value, VersionStages=[f"navigan-plan-generation-{generation}"])
+        require(result.get("ARN") == arn and result.get("VersionId") == version
+                and version != previous["version"], "BOOTSTRAP_SECRET_MISMATCH")
+        return {"arn": arn, "version": version}
+
+    def verify_empty_state_for_recovery(self, binding):
+        """Enumerate all state versions; only historical lock versions are allowed."""
+        key = binding.state_key
+        entries = []
+        last_page = None
+        for page in self.s3.get_paginator("list_object_versions").paginate(
+                Bucket=self.bucket, Prefix=key, ExpectedBucketOwner=self.owner):
+            require(isinstance(page, dict) and type(page.get("IsTruncated")) is bool
+                    and (last_page is None or last_page["IsTruncated"]),
+                    "BOOTSTRAP_STATE_EVIDENCE_INVALID")
+            last_page = page
+            for kind in ("Versions", "DeleteMarkers"):
+                items = page.get(kind, [])
+                require(isinstance(items, list), "BOOTSTRAP_STATE_EVIDENCE_INVALID")
+                for item in items:
+                    require(isinstance(item, dict) and isinstance(item.get("Key"), str),
+                            "BOOTSTRAP_STATE_EVIDENCE_INVALID")
+                    if item.get("Key") not in {key, key + ".tflock"}:
+                        continue
+                    require(type(item.get("IsLatest")) is bool and
+                            isinstance(item.get("VersionId"), str) and item["VersionId"] not in {"", "null"},
+                            "BOOTSTRAP_STATE_EVIDENCE_INVALID")
+                    require(item["Key"] != key, "BOOTSTRAP_STATE_ALREADY_EXISTS")
+                    require(kind != "Versions" or not item["IsLatest"], "BOOTSTRAP_STATE_LOCKED")
+                    entries.append((kind, item["VersionId"], item["IsLatest"]))
+        require(last_page is not None and not last_page["IsTruncated"], "BOOTSTRAP_STATE_EVIDENCE_INVALID")
+        return digest({"stateKey": key, "stateHistory": [], "lockHistory": sorted(entries)})
 
     def read_secret(self, ref):
         obj = self.secrets.get_secret_value(SecretId=ref["arn"], VersionId=ref["version"])
@@ -265,7 +317,7 @@ class GovernedBootstrap:
             return result
         binding = binding_from(row)
         result = {"enabled": True, "status": row["status"], "version": row["version"],
-                  "requestVersion": request["version"]}
+                  "requestVersion": request["version"], "planGeneration": row["plan_generation"]}
         cert = record(db, "bootstrap_execution_certificates", binding.request_id)
         if cert:
             result["certificate"] = {"sha256": cert["certificate_sha256"], "planSha256": cert["plan_sha256"],
@@ -397,19 +449,33 @@ class GovernedBootstrap:
             managed = evidence["managedPolicyRecords"]
         if grant is None:
             require(expires > self.clock() + timedelta(minutes=10), "BOOTSTRAP_CERTIFICATE_EXPIRED")
-            ref, _ = self.artifacts.new_secret(b.account_id, b.lineage_id, phase.lower() + "-authorization")
+            if phase == "PLAN" and row["plan_generation"] > 1:
+                previous = db.execute("SELECT a.* FROM " + SCHEMA + "bootstrap_execution_authorizations a "
+                    "JOIN " + SCHEMA + "bootstrap_expired_plan_recoveries r "
+                    "ON r.request_id=a.request_id AND r.plan_generation=a.plan_generation "
+                    "WHERE a.request_id=%s AND a.phase='PLAN' AND a.plan_generation=%s",
+                    [b.request_id, row["plan_generation"] - 1]).fetchone()
+                require(previous and previous["expires_at"] <= self.clock(), "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+                ref = self.artifacts.renew_plan_secret(b, previous["grant_secret"], row["plan_generation"])
+            else:
+                ref, _ = self.artifacts.new_secret(b.account_id, b.lineage_id, phase.lower() + "-authorization")
             grant = {"grant_secret": ref, "issued_at": self.clock(), "expires_at": expires}
             template = self.template(request, conn, b, inputs, document, phase, grant, managed)
             grant["template_sha256"] = digest(template)
             db.execute("INSERT INTO " + SCHEMA + "bootstrap_execution_authorizations "
-                       "(request_id,phase,grant_secret,issued_at,expires_at,template_sha256) "
-                       "VALUES (%s,%s,%s::jsonb,%s,%s,%s)",
-                       [b.request_id, phase, json.dumps(ref), grant["issued_at"], expires, grant["template_sha256"]])
+                       "(request_id,phase,plan_generation,grant_secret,issued_at,expires_at,template_sha256) "
+                       "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s)",
+                       [b.request_id, phase, row["plan_generation"], json.dumps(ref), grant["issued_at"], expires,
+                        grant["template_sha256"]])
         else:
             template = self.template(request, conn, b, inputs, document, phase, grant, managed)
-        return authorization_response(self.artifacts.s3, binding=b, phase=phase, template=template,
+        renewing = phase == "PLAN" and row["plan_generation"] > 1
+        response = authorization_response(None if renewing else self.artifacts.s3, binding=b, phase=phase, template=template,
                 expected_digest=grant["template_sha256"], bucket=self.release["bucket"],
                 bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"])
+        if renewing:
+            response["stackUpdateRequired"] = True
+        return response
 
     def stage(self, db, request, conn, row, b, inputs, ledger):
         phase = {"READY_TO_PLAN": "PLAN", "READY_TO_APPLY": "APPLY"}.get(row["status"])
@@ -466,8 +532,45 @@ class GovernedBootstrap:
             return
         result, version, checksum = self.artifacts.read(d.result_key)
         evidence = validate_result(d, proof, result)
+        now = self.clock()
+        if phase == "PLAN":
+            certificate = PlanCertificate(**evidence["certificate"])
+            expires = datetime.fromisoformat(certificate.expires_at)
+            grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase="PLAN")
+            require(grant is not None, "BOOTSTRAP_GRANT_MISSING")
+            if expires <= now and grant["expires_at"] <= now:
+                # A historical validation point verifies the original certificate
+                # structure ONLY; the certificate is never accepted or renewed.
+                require(grant["issued_at"] <= attempt["intent_at"] < grant["expires_at"] and
+                        attempt["intent_at"] < expires <= attempt["intent_at"] + timedelta(hours=1),
+                        "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+                certificate.validate(b, now=attempt["intent_at"])
+                verified = evidence["grant"]
+                require(certificate.identity == evidence["certificateSha256"]
+                        and certificate.managed_policy_sha256 == digest(evidence["managedPolicyRecords"])
+                        and isinstance(evidence["resources"], list)
+                        and len(evidence["resources"]) == certificate.resource_count == 8
+                        and all(r.get("action") == "create" for r in evidence["resources"])
+                        and verified["bindingSha256"] == b.identity and verified["roleArn"] == b.role_arn("PLAN")
+                        and re.fullmatch(r"AROA[A-Z0-9]{16,32}", verified["roleId"])
+                        and is_sha(verified["policySha256"])
+                        and datetime.fromisoformat(verified["expiresAt"].replace("Z", "+00:00")) == grant["expires_at"],
+                        "EXPIRED_PLAN_RECOVERY_EVIDENCE_MISMATCH")
+                require(not db.execute("SELECT 1 FROM " + SCHEMA +
+                    "bootstrap_execution_attempts WHERE request_id=%s AND phase='APPLY'", [b.request_id]).fetchone()
+                    and not record(db, "bootstrap_execution_certificates", b.request_id)
+                    and not record(db, "bootstrap_execution_approvals", b.request_id)
+                    and not db.execute("SELECT 1 FROM " + SCHEMA +
+                    "bootstrap_execution_grants WHERE request_id=%s", [b.request_id]).fetchone()
+                    and not record(db, "bootstrap_execution_authorizations", b.request_id, phase="APPLY")
+                    and not record(db, "bootstrap_execution_results", b.request_id, attempt_id=d.attempt_id),
+                    "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
+                state_proof = self.artifacts.verify_empty_state_for_recovery(b)
+                ledger.recover_expired_plan(d, proof, certificate, version, checksum, row["version"],
+                                            grant["expires_at"], state_proof, now=now)
+                return
         fn = ledger.accept_plan if phase == "PLAN" else ledger.accept_apply
-        fn(d, proof, evidence, version, checksum, row["version"], now=self.clock())
+        fn(d, proof, evidence, version, checksum, row["version"], now=now)
 
     def verify(self, db, repo, service, request, conn, row, b, inputs, document, ledger):
         from .provisioning_options import register_provisioning_external_id

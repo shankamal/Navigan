@@ -60,6 +60,10 @@ DO $$ BEGIN
    environment_management.bootstrap_execution_inputs,
    environment_management.bootstrap_execution_authorizations TO navigan_api;
   GRANT UPDATE (status,version,updated_at) ON environment_management.bootstrap_execution_runs TO navigan_api;
+  IF to_regclass('environment_management.bootstrap_expired_plan_recoveries') IS NOT NULL THEN
+   GRANT SELECT,INSERT ON environment_management.bootstrap_expired_plan_recoveries TO navigan_api;
+   GRANT UPDATE (plan_generation) ON environment_management.bootstrap_execution_runs TO navigan_api;
+  END IF;
   IF to_regclass('environment_management.bootstrap_legacy_retirements') IS NOT NULL THEN
    REVOKE ALL ON environment_management.bootstrap_legacy_retirements FROM navigan_api;
    GRANT SELECT ON environment_management.bootstrap_legacy_retirements TO navigan_api;

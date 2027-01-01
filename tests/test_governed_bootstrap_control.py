@@ -131,3 +131,181 @@ class ControlTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ExpiredPlanRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import timedelta
+        from dataclasses import asdict
+        from navigan.modules.environment_management.bootstrap_contract import PlanCertificate, digest
+        f = attempts.DispatchTests()
+        f.setUp()
+        self.dispatch, self.binding = f.dispatch, f.binding
+        self.now = datetime(2027, 1, 1, 6, tzinfo=timezone.utc)
+        self.issued = self.now - timedelta(hours=12)
+        self.grant = {"issued_at": self.issued, "expires_at": self.issued + timedelta(minutes=55)}
+        # Real PR126 timing: plan starts 24 minutes after the grant was issued.
+        self.intent_at = self.issued + timedelta(minutes=24)
+        self.certificate = PlanCertificate(self.binding.identity, "a"*64, "b"*64, "plan-v1", 8,
+            (self.intent_at + timedelta(minutes=50)).isoformat(), digest({}))
+        self.evidence = {"certificate": asdict(self.certificate),
+                         "certificateSha256": self.certificate.identity, "managedPolicyRecords": {},
+                         "resources": [{"action": "create"} for _ in range(8)],
+                         "grant": {"bindingSha256": self.binding.identity,
+                                   "roleArn": self.binding.role_arn("PLAN"), "roleId": "AROA"+"A"*16,
+                                   "policySha256": "c"*64, "expiresAt": self.grant["expires_at"].isoformat()}}
+        self.proof = {"buildArn": f.build_arn, "dispatchSha256": f.dispatch.identity,
+                      "complete": True, "status": "SUCCEEDED"}
+        self.result = {"schemaVersion": 1, "phase": "PLAN", "outcome": "PLAN_READY",
+                       "attemptId": self.dispatch.attempt_id, "bindingSha256": self.binding.identity,
+                       "dispatchSha256": self.dispatch.identity, "buildArn": f.build_arn,
+                       "evidence": self.evidence}
+        self.attempt = {"phase": "PLAN", "attempt_id": f.dispatch.attempt_id, "project_arn": f.dispatch.project_arn,
+                        "worker_role_arn": f.dispatch.worker_role_arn, "image_uri": f.dispatch.image_uri,
+                        "input_version": f.dispatch.input_version, "input_sha256": f.dispatch.input_sha256,
+                        "buildspec_sha256": f.dispatch.buildspec_sha256, "dispatch_sha256": f.dispatch.identity,
+                        "intent_at": self.intent_at, "plan_generation": 1}
+        self.db = Mock()
+        self.db.execute.return_value.fetchone.side_effect = [{"build_arn": f.build_arn}, None, None]
+        self.ledger = Mock()
+        self.controller = GovernedBootstrap(Mock(), Mock(), "correlation", aws=Mock(),
+            release={"owner":"900000000000","bucket":"private","kms":"arn:aws:kms:ap-south-1:900000000000:key/x"},
+            clock=lambda: self.now)
+        self.controller.artifacts = Mock()
+        self.controller.artifacts.read.return_value = self.result, "result-v1", "d"*64
+        self.controller.artifacts.verify_empty_state_for_recovery.return_value = "e"*64
+
+    def record(self, db, table, request_id, **where):
+        if table == "bootstrap_execution_attempts":
+            return self.attempt
+        if table == "bootstrap_execution_authorizations" and where["phase"] == "PLAN":
+            return self.grant
+        return None
+
+    def refresh(self):
+        with patch("navigan.modules.environment_management.bootstrap_control.observe", return_value=self.proof), \
+             patch("navigan.modules.environment_management.bootstrap_control.record", side_effect=self.record):
+            self.controller.refresh(self.db, {"status": "PLAN_RUNNING", "version": 4, "plan_generation": 1},
+                                    self.ledger, self.binding)
+
+    def test_successful_expired_plan_retires_without_accepting_or_dispatching(self):
+        self.refresh()
+        self.ledger.recover_expired_plan.assert_called_once_with(
+            self.dispatch, self.proof, self.certificate, "result-v1", "d"*64, 4,
+            self.grant["expires_at"], "e"*64, now=self.now)
+        self.ledger.accept_plan.assert_not_called()
+        self.ledger.accept_apply.assert_not_called()
+        self.controller.artifacts.new_secret.assert_not_called()
+        self.controller.artifacts.build.start_build.assert_not_called()
+
+    def test_current_plan_is_accepted_normally(self):
+        from datetime import timedelta
+        self.now = self.intent_at + timedelta(minutes=1)
+        self.refresh()
+        self.ledger.accept_plan.assert_called_once()
+        self.ledger.recover_expired_plan.assert_not_called()
+        self.controller.artifacts.verify_empty_state_for_recovery.assert_not_called()
+
+    def test_only_one_expired_never_recovers(self):
+        from datetime import timedelta
+        self.now = self.grant["expires_at"] + timedelta(minutes=1)
+        self.refresh()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_wrong_scope_never_recovers(self):
+        self.result["attemptId"] = "BBA-"+"f"*32
+        with self.assertRaisesRegex(BootstrapContractError, "RESULT_SCOPE_MISMATCH"):
+            self.refresh()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_existing_apply_attempt_never_recovers(self):
+        self.db.execute.return_value.fetchone.side_effect = [{"build_arn": self.proof["buildArn"]}, {"exists": 1}]
+        with self.assertRaisesRegex(BootstrapContractError, "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED"):
+            self.refresh()
+        self.controller.artifacts.verify_empty_state_for_recovery.assert_not_called()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_existing_state_or_lock_never_recovers(self):
+        self.controller.artifacts.verify_empty_state_for_recovery.side_effect = BootstrapContractError("BOOTSTRAP_STATE_LOCKED")
+        with self.assertRaisesRegex(BootstrapContractError, "STATE_LOCKED"):
+            self.refresh()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_unfinished_build_does_not_recognize_expired_result(self):
+        self.proof.update(complete=False, status="IN_PROGRESS")
+        self.refresh()
+        self.controller.artifacts.read.assert_not_called()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_invalid_certificate_digest_never_recovers(self):
+        self.evidence["certificateSha256"] = "f"*64
+        with self.assertRaisesRegex(BootstrapContractError, "EXPIRED_PLAN_RECOVERY_EVIDENCE_MISMATCH"):
+            self.refresh()
+        self.ledger.recover_expired_plan.assert_not_called()
+
+    def test_state_history_detected_even_on_later_page(self):
+        storage = PlatformArtifacts(Mock(), self.controller.release)
+        key = self.binding.state_key
+        listing = storage.s3.get_paginator.return_value.paginate
+        listing.return_value = [{"IsTruncated":False,"Versions":[{"Key":key+".tflock","VersionId":"v1","IsLatest":False}],
+                                 "DeleteMarkers":[{"Key":key+".tflock","VersionId":"v2","IsLatest":True}]}]
+        self.assertEqual(len(storage.verify_empty_state_for_recovery(self.binding)), 64)
+        listing.assert_called_with(Bucket="private", Prefix=key, ExpectedBucketOwner="900000000000")
+        for kind,item in [
+            ("Versions",{"Key":key,"VersionId":"past","IsLatest":False}),
+            ("DeleteMarkers",{"Key":key,"VersionId":"deleted","IsLatest":True}),
+            ("Versions",{"Key":key+".tflock","VersionId":"lock","IsLatest":True}),
+        ]:
+            listing.return_value = [{"IsTruncated":True}, {"IsTruncated":False,kind:[item]}]
+            with self.assertRaises(BootstrapContractError):
+                storage.verify_empty_state_for_recovery(self.binding)
+
+    def test_incomplete_or_invalid_state_listing_fails_closed(self):
+        storage = PlatformArtifacts(Mock(), self.controller.release)
+        listing = storage.s3.get_paginator.return_value.paginate
+        for pages in ([], [{}], [{"IsTruncated":True}],
+                      [{"IsTruncated":False}, {"IsTruncated":False}],
+                      [{"IsTruncated":False,"Versions":[{}]}]):
+            listing.return_value = pages
+            with self.assertRaisesRegex(BootstrapContractError, "STATE_EVIDENCE_INVALID"):
+                storage.verify_empty_state_for_recovery(self.binding)
+
+    def test_new_grant_secret_version_is_same_exact_arn_and_not_current_stage(self):
+        storage = PlatformArtifacts(Mock(), self.controller.release)
+        arn = (f"arn:aws:secretsmanager:ap-south-1:900000000000:secret:navigan/bootstrap/"
+               f"{self.binding.account_id}/{self.binding.lineage_id}/plan-authorization-ABC123")
+        old = {"arn":arn,"version":"a"*32}
+        def put(**kw):
+            self.assertEqual(kw["SecretId"], arn)
+            self.assertEqual(kw["VersionStages"], ["navigan-plan-generation-2"])
+            self.assertNotEqual(kw["ClientRequestToken"], old["version"])
+            return {"ARN":arn,"VersionId":kw["ClientRequestToken"]}
+        storage.secrets.put_secret_value.side_effect = put
+        new = storage.renew_plan_secret(self.binding, old, 2)
+        self.assertEqual(new["arn"], old["arn"])
+        self.assertNotEqual(new["version"], old["version"])
+        with self.assertRaisesRegex(BootstrapContractError, "SECRET_MISMATCH"):
+            storage.renew_plan_secret(self.binding, {"arn":arn.replace("plan-authorization", "apply-authorization"),"version":"a"*32}, 2)
+
+    def test_recovered_authorization_uses_old_consent_reference_and_same_stack(self):
+        from navigan.modules.environment_management.bootstrap_contract import digest
+        old = {"arn":"old-plan-arn","version":"old-plan-version"}
+        current = {"arn":"old-plan-arn","version":"new-plan-version"}
+        self.db.execute.return_value.fetchone.side_effect = [self.grant | {"grant_secret":old}]
+        self.controller.artifacts.renew_plan_secret.return_value = current
+        self.controller.template = Mock(return_value={"Resources":{"PlanningRole":{
+            "Type":"AWS::IAM::Role","Condition":"ExpectedAccountAndRegion",
+            "Properties":{"RoleName":self.binding.role_arn("PLAN").rsplit("/",1)[-1]}}}})
+        row = {"status":"AWAITING_PLAN_AUTHORIZATION","plan_generation":2}
+        with patch("navigan.modules.environment_management.bootstrap_control.record", return_value=None):
+            response = self.controller.authorize(self.db, {}, {}, row, self.binding, {}, {})
+        self.controller.artifacts.renew_plan_secret.assert_called_once_with(self.binding, old, 2)
+        self.controller.artifacts.new_secret.assert_not_called()
+        self.assertTrue(response["stackUpdateRequired"])
+        self.assertNotIn("launchUrl", response)
+        self.assertEqual(response["stackName"], "NaviganBootstrapPlan-"+self.binding.request_id[4:])
+        self.assertEqual(response["templateSha256"], digest(self.controller.template.return_value))
+        insert = self.db.execute.call_args_list[-1]
+        self.assertIn("plan_generation", insert.args[0])
+        self.assertEqual(insert.args[1][2], 2)
+        self.assertEqual(json.loads(insert.args[1][3]), current)
+        self.assertGreater(insert.args[1][5], self.now)

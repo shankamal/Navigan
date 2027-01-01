@@ -378,6 +378,7 @@ components["GovernedBootstrapExecution"] = {
                             "COMPLETED", "REJECTED", "FAILED", "RECONCILIATION_REQUIRED"]},
         "version": {"type": "integer", "minimum": 1},
         "requestVersion": {"type": "integer", "minimum": 1},
+        "planGeneration": {"type": "integer", "minimum": 1},
         "blocker": {"type": ["string", "null"]},
         "ownership": {"$ref": "#/components/schemas/GovernedBootstrapOwnership"},
         "certificate": {"type": "object",
@@ -399,6 +400,7 @@ components["GovernedBootstrapAuthorization"] = {
         "phase": {"enum": ["PLAN", "APPLY"]},
         **{name: {"type": "string"} for name in ["accountId", "region", "stackName", "template", "templateSha256"]},
         "launchUrl": {"type": "string", "format": "uri"},
+        "stackUpdateRequired": {"type": "boolean"},
     },
     "description": "Private, short-lived customer authorization template. Do not log or persist the response in browser storage.",
 }
