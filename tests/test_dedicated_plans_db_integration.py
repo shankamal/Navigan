@@ -27,7 +27,8 @@ pytestmark = [
 ]
 
 
-def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypatch):
+@pytest.mark.parametrize("execution", ["preview", "apply", "reject", "failure"])
+def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypatch, execution):
     owner = "900000000000"
     account = str(uuid.uuid4().int % 10**12).zfill(12)
     customer = parent("AWS")["customerId"]
@@ -91,6 +92,8 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
 
     base = "/bootstrap-remediations"
     body = request("Treadstone-DMO-DEV3")
+    if execution != "preview":
+        body["dedicatedApply"] = True
     status, first, _ = call("POST", base, body, key="dedicated-" + account)
     assert status == 201, first
     assert call("POST", base, body, key="dedicated-" + account)[1]["requestId"] == first["requestId"]
@@ -156,20 +159,31 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
 
     def observe(build, dispatch, arn):
         proof = {"buildArn": arn, "dispatchSha256": d.identity, "complete": True, "status": "SUCCEEDED"}
-        facts = resource_facts(spec(payload["request"], {}, None, None, control.PROVIDER_VERSION))
+        document = spec(payload["request"], {}, None, None, control.PROVIDER_VERSION)
+        facts = resource_facts(document)
+        records = {
+            item["policy_arn"]: {
+                "version": "v1",
+                "document": {
+                    "Version": "2012-10-17",
+                    "Statement": [{"Effect": "Allow", "Action": "ec2:DescribeInstances", "Resource": "*"}],
+                },
+            }
+            for item in document["resource"]["aws_iam_role_policy_attachment"].values()
+        }
         expires = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=40)).isoformat()
         cert = PlanCertificate(
-            d.binding.identity, "b" * 64, "c" * 64, "plan-v1", len(facts), expires, digest({})
+            d.binding.identity, "b" * 64, "c" * 64, "plan-v1", len(facts), expires, digest(records)
         )
         evidence = {
             "certificate": asdict(cert),
             "certificateSha256": cert.identity,
             "resources": facts,
-            "managedPolicyRecords": {},
+            "managedPolicyRecords": records,
             "grant": {
                 "bindingSha256": d.binding.identity,
                 "roleArn": d.binding.role_arn("PLAN"),
-                "roleId": "AROA" + "D" * 16,
+                "roleId": "AROA" + uuid.uuid4().hex[:16].upper(),
                 "policySha256": "c" * 64,
                 "expiresAt": payload["grantExpiresAt"],
             },
@@ -191,6 +205,114 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
     assert done[0] == 200, done[1]
     assert done[1]["status"] == "PLAN_READY"
     assert len(done[1]["certificate"]["resources"]) == 8
+    if execution != "preview":
+        assert done[1]["dedicatedApply"] is True
+        assert post(first, "authorization", 5)[0] == 409
+        path = base + "/" + first["requestId"] + "/execution"
+        decision = {
+            "action": "decide",
+            "version": 5,
+            "approved": execution != "reject",
+            "reason": "reviewed",
+            "certificateSha256": done[1]["certificate"]["sha256"],
+        }
+
+        def review(body=decision, actor="pa"):
+            return call("POST", path, body, role="PLATFORM_ARCHITECT", actor=actor)
+
+        assert review(actor="maker")[0] == 409
+        assert review({**decision, "certificateSha256": "0" * 64})[0] == 409
+        approved = review()
+        assert approved[0] == 200, approved
+        if execution == "reject":
+            assert approved[1]["status"] == "REJECTED"
+            assert post(first, "authorization", 6)[0] == 409
+            return
+        assert approved[1]["status"] == "AWAITING_APPLY_AUTHORIZATION"
+        assert post(first, "start", 6)[0] == 409
+        assert call("POST", path, {"action": "authorization", "version": 6}, actor="pa")[0] == 409
+        grant = post(first, "authorization", 6)
+        assert grant[0] == 200, grant
+        assert grant[1]["phase"] == "APPLY"
+        assert "ProvisioningBoundary" not in grant[1]["template"]
+        assert post(first, "confirm", 6, templateSha256=auth[1]["templateSha256"], confirmed=True)[0] == 409
+        assert (
+            post(first, "confirm", 6, templateSha256=grant[1]["templateSha256"], confirmed=True)[1]["status"]
+            == "READY_TO_APPLY"
+        )
+        applied = post(first, "start", 7)
+        assert applied[0] == 200 and applied[1]["status"] == "APPLY_RUNNING", applied
+        assert post(first, "start", 7)[0] == 409
+        assert len(dispatches) == 2 and dispatches[1].phase == "APPLY"
+        staged = artifacts.write.call_args.args[1]
+        assert staged["planAttemptId"] == d.attempt_id and staged["certificate"]["plan_sha256"] == "b" * 64
+        assert not staged["provisioningSecret"]
+        key_arn = f"arn:aws:kms:{region}:{account}:key/{uuid.uuid4()}"
+
+        def finish(build, dispatch, arn):
+            proof = {
+                "buildArn": arn,
+                "dispatchSha256": dispatch.identity,
+                "complete": True,
+                "status": "FAILED" if execution == "failure" else "SUCCEEDED",
+            }
+            evidence = {
+                "certificateSha256": decision["certificateSha256"],
+                "outcome": "VERIFY_REQUIRED",
+                "roles": [],
+                "stateKey": d.binding.state_key,
+                "stateEvidence": {"sha256": "d" * 64, "keyArn": key_arn},
+                "grant": {
+                    "bindingSha256": d.binding.identity,
+                    "roleArn": d.binding.role_arn("APPLY"),
+                    "roleId": "AROA" + uuid.uuid4().hex[:16].upper(),
+                    "policySha256": "d" * 64,
+                    "expiresAt": staged["grantExpiresAt"],
+                },
+            }
+            artifacts.read.return_value = (
+                {
+                    **proof,
+                    "attemptId": dispatch.attempt_id,
+                    "phase": "APPLY",
+                    "bindingSha256": d.binding.identity,
+                    "schemaVersion": 1,
+                    "outcome": "VERIFY_REQUIRED",
+                    "evidence": evidence,
+                },
+                "result-v2",
+                "e" * 64,
+            )
+            return proof
+
+        monkeypatch.setattr(control, "observe", finish)
+        result = post(first, "refresh", 9)
+        assert result[0] == 200, result
+        if execution == "failure":
+            assert result[1]["status"] == "RECONCILIATION_REQUIRED"
+            assert post(first, "start", 10)[0] == 409
+            return
+        assert result[1]["status"] == "VERIFY_REQUIRED"
+        assert post(first, "verify", 10)[0] == 409
+        inventory["iamRoles"] = [
+            {
+                "roleName": body["desiredResources"]["EKS_" + label + "_ROLE"],
+                "roleType": label,
+                "eligibility": "READY",
+            }
+            for label in ("CLUSTER", "NODE")
+        ]
+        inventory["regions"][0]["kmsKeys"] = [
+            {"aliasName": body["desiredResources"]["KMS_KEY"], "eligibility": "READY", "keyArn": "wrong"}
+        ]
+        assert post(first, "verify", 10)[0] == 409
+        inventory["regions"][0]["kmsKeys"][0]["keyArn"] = key_arn
+        verified = post(first, "verify", 10)
+        assert verified[0] == 200 and verified[1]["status"] == "COMPLETED", verified
+        assert call("GET", base + "/" + first["requestId"])[1]["status"] == "COMPLETED"
+        assert call("GET", base + "/" + original["requestId"])[1]["status"] == "APPROVED"
+        assert len(dispatches) == 2
+        return
     assert (
         call(
             "POST",

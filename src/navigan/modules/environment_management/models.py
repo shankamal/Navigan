@@ -84,6 +84,7 @@ class CreateBootstrapRemediation(Model):
         ]
     ] = Field(min_length=1, max_length=10)
     desiredResources: dict[str, str] = Field(default_factory=dict)
+    dedicatedApply: bool = Field(default=False, strict=True)
     dedicatedEnvironment: str | None = Field(default=None, min_length=1, max_length=150)
     dedicatedConnectionId: str | None = Field(default=None, pattern=r"^CAC-[a-f0-9]{32}$")
     confirmed: Literal[True]
@@ -92,6 +93,8 @@ class CreateBootstrapRemediation(Model):
     def matching_account(self):
         if f"::{self.accountId}:role/" not in self.discoveryRoleArn:
             raise ValueError("Discovery role ARN must belong to the supplied AWS account.")
+        if self.dedicatedApply and not self.dedicatedEnvironment:
+            raise ValueError("Dedicated execution requires an environment and verified connection.")
         if (self.dedicatedEnvironment is None) != (self.dedicatedConnectionId is None):
             raise ValueError("Specify both the environment and verified connection for a dedicated plan.")
         if self.dedicatedEnvironment is not None:

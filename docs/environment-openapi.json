@@ -214,6 +214,13 @@
             }
           },
           {
+            "name": "creationWorkflow",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "createdBy",
             "in": "query",
             "schema": {
@@ -3554,6 +3561,9 @@
                     "status": {
                       "const": "REQUESTED"
                     },
+                    "dedicatedApply": {
+                      "type": "boolean"
+                    },
                     "dedicatedEnvironment": {
                       "type": [
                         "string",
@@ -3969,6 +3979,11 @@
             "title": "Desiredresources",
             "type": "object"
           },
+          "dedicatedApply": {
+            "default": false,
+            "title": "Dedicatedapply",
+            "type": "boolean"
+          },
           "dedicatedEnvironment": {
             "anyOf": [
               {
@@ -4013,7 +4028,7 @@
         ],
         "title": "CreateBootstrapRemediation",
         "type": "object",
-        "description": "To request a dedicated plan, include both dedicated fields and only the missing EKS roles and KMS key with their matching generated names and actions. No execution is authorized.",
+        "description": "To request a dedicated plan, include both dedicated fields and only the missing EKS roles and KMS key with their matching generated names and actions. dedicatedApply enables separate certified execution review. No execution is authorized.",
         "dependentRequired": {
           "dedicatedEnvironment": [
             "dedicatedConnectionId"
@@ -6762,6 +6777,9 @@
           "version": {
             "type": "integer",
             "minimum": 1
+          },
+          "dedicatedApply": {
+            "type": "boolean"
           },
           "dedicatedEnvironment": {
             "type": "string"

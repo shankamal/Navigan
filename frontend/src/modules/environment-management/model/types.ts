@@ -285,6 +285,7 @@ export const bootstrapRemediationSchema = z.object({
   requestedActions: z.array(z.string()),
   desiredResources: z.record(z.string(), z.string()).default({}),
   dedicatedEnvironment: z.string().nullish(),
+  dedicatedApply: z.boolean().optional(),
   dedicatedConnectionId: z.string().nullish(),
   status: z.enum([
     "REQUESTED",
@@ -329,6 +330,7 @@ export interface BootstrapRemediationInput {
   requestedActions: string[];
   desiredResources: Record<string, string>;
   dedicatedEnvironment?: string;
+  dedicatedApply?: boolean;
   dedicatedConnectionId?: string;
   confirmed: true;
 }
@@ -348,6 +350,8 @@ export interface BootstrapRemediationVerificationInput {
   externalId: string;
 }
 export interface Filters {
+  creationWorkflow?: "environment-v2";
+  kubernetesDistribution?: string;
   page: number;
   pageSize: number;
   sort: string;

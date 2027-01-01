@@ -157,6 +157,10 @@ class Repository:
     def list(self, query):
         scope, params = scope_clause(self.principal)
         conditions = [scope]
+        # Guided setup can only reopen original drafts, never revisions of
+        # already approved profiles. Filter before counting and pagination.
+        if query.get("creationWorkflow") == "environment-v2" and query.get("status") == "DRAFT":
+            conditions.append("e.approved_version IS NULL")
         fields = {
             "customerId": "e.customer_id",
             "cloudProvider": "e.provider_code",
@@ -165,6 +169,7 @@ class Repository:
             "status": "e.status",
             "approvedStatus": "e.approved_status",
             "createdBy": "e.created_by",
+            "creationWorkflow": "e.configuration #>> '{extensions,creationWorkflow}'",
             "region": "e.configuration #>> '{location,region}'",
         }
         for key, column in fields.items():

@@ -301,6 +301,9 @@ try {
           (row) =>
             (!url.searchParams.get("status") ||
               row.status === url.searchParams.get("status")) &&
+            (!url.searchParams.get("creationWorkflow") ||
+              row.configuration?.extensions?.creationWorkflow ===
+                url.searchParams.get("creationWorkflow")) &&
             (!url.searchParams.get("cloudProvider") ||
               row.cloudProvider === url.searchParams.get("cloudProvider")),
         ),
@@ -482,7 +485,7 @@ try {
   );
   const plan = page.getByRole("button", { name: "Request dedicated plan" });
   const consent = page.getByRole("checkbox", {
-    name: /Request a new plan for review only/,
+    name: /Request a new plan for review/,
   });
   assert.ok(await plan.isDisabled());
   await consent.check();
@@ -492,6 +495,32 @@ try {
   assert.ok(!checklist.includes(discovery.roleArn));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    const bar = page.locator(".environment-save-bar[data-guided]");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expectVisibleFooter();
+    await bar.getByRole("button", { name: "Review setup" }).click();
+    await page.waitForFunction(() =>
+      document.activeElement?.classList.contains("env-v2-attention"),
+    );
+    await expectVisibleFooter();
+    async function expectVisibleFooter() {
+      assert.ok(
+        await bar.evaluate(
+          (el) =>
+            getComputedStyle(el).position === "sticky" &&
+            el.getBoundingClientRect().bottom <= window.innerHeight + 1 &&
+            el.getBoundingClientRect().top >= 0,
+        ),
+        "The setup guide must remain visible",
+      );
+      assert.match(
+        await bar.innerText(),
+        /AWS checked[\s\S]*3 items to resolve[\s\S]*Next/,
+      );
+    }
+    await page.screenshot({
+      path: "test-results/environment-v2-guide-" + width + ".png",
+    });
     await page.screenshot({
       path: "test-results/environment-v2-options-" + width + ".png",
       fullPage: true,
@@ -529,6 +558,12 @@ try {
   await page
     .getByText("Draft saved", { exact: true })
     .waitFor({ timeout: 9000 });
+  assert.equal(new URL(page.url()).pathname, "/environment-v2");
+  await page.getByRole("heading", { name: "Environment-2.0 drafts" }).waitFor();
+  assert.equal(
+    await page.getByRole("link", { name: "Continue setup" }).count(),
+    1,
+  );
   await page.getByRole("link", { name: "Continue setup" }).click();
   await page
     .getByRole("heading", { name: "Continue environment setup" })

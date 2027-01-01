@@ -15,14 +15,20 @@ LINK_SECONDS = 600
 
 
 def authorization_response(s3, *, binding, phase, template, expected_digest,
-                           bucket, bucket_owner, kms_key_arn):
+                           bucket, bucket_owner, kms_key_arn, dedicated_resources=None):
     require(phase in {"PLAN", "APPLY"} and digest(template) == expected_digest,
             "GRANT_TEMPLATE_MISMATCH")
     require(re.fullmatch(r"[0-9]{12}", bucket_owner) and bucket_owner != binding.account_id
             and kms_key_arn.split(":")[4] == bucket_owner, "AUTHORIZATION_STORAGE_SCOPE_MISMATCH")
     resources = template.get("Resources", {})
-    require(set(resources) == ({"PlanningRole"} if phase == "PLAN" else
-                               {"ApplyRole", "NodeBoundary", "ProvisioningBoundary"}), "GRANT_RESOURCE_SCOPE_MISMATCH")
+    expected = {"PlanningRole"}
+    if phase == "APPLY":
+        expected = {"ApplyRole"}
+        if dedicated_resources is None:
+            expected.update({"NodeBoundary", "ProvisioningBoundary"})
+        elif "EKS_NODE_ROLE" in dedicated_resources:
+            expected.add("NodeBoundary")
+    require(set(resources) == expected, "GRANT_RESOURCE_SCOPE_MISMATCH")
     role = resources["PlanningRole" if phase == "PLAN" else "ApplyRole"]
     require(role.get("Type") == "AWS::IAM::Role"
             and role.get("Properties", {}).get("RoleName") == binding.role_arn(phase).rsplit("/", 1)[1]

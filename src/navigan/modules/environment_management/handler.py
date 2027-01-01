@@ -80,6 +80,7 @@ def query_params(params):
         "status",
         "approvedStatus",
         "region",
+        "creationWorkflow",
         "createdBy",
         "createdFrom",
         "createdTo",
@@ -312,7 +313,11 @@ def execute(event, principal, correlation, tx=transaction):
                     "BOOTSTRAP_STATE_LOCKED": "Terraform state is locked. Wait for the active operation to finish.",
                     "DEDICATED_INVENTORY_CHANGED": "AWS resources changed. Stop tracking and check AWS again before requesting a new plan.",
                     "DEDICATED_NAME_CONFLICT": "An existing name needs review. Ask the AWS administrator to check it.",
-                    "DEDICATED_PLAN_ONLY": "Dedicated requests support planning only.",
+                    "DEDICATED_PLAN_ONLY": "This request only permits planning. Create a new request for execution review.",
+                    "BOOTSTRAP_VERIFICATION_INCOMPLETE": "AWS has not confirmed all approved resources yet. Retry verification without applying again.",
+                    "CREATED_KEY_MISMATCH": "The key differs from the saved result. Ask the customer administrator to verify the alias.",
+                    "BOOTSTRAP_CERTIFICATE_EXPIRED": "There is insufficient time to apply this plan. Request a new plan after expiry.",
+                    "BOOTSTRAP_GRANT_EXPIRED": "The authorization window is too short or has expired. Check the request before continuing.",
                 }
                 raise ApiError(409, code, messages.get(
                     code, "Bootstrap operation cannot proceed. Review the current request status."

@@ -90,7 +90,7 @@ export function BootstrapRemediationQueue() {
     <>
       <PageHeading
         title="Bootstrap Approvals"
-        description="Review customer-account resource creation requests before Terraform planning begins."
+        description="Review requests for planning and certified changes for execution."
       />
       <section className="panel">
         <div className="list-heading">
@@ -98,8 +98,8 @@ export function BootstrapRemediationQueue() {
             <h2>Remediation request queue</h2>
             <p className="muted">Governed remediation</p>
             <p className="muted">
-              Approval authorizes plan generation only. It never applies AWS
-              changes.
+              Planning and execution have separate decisions. Approving either
+              decision leaves AWS unchanged.
             </p>
           </div>
         </div>
@@ -174,7 +174,14 @@ export function BootstrapRemediationQueue() {
                         </Link>
                         <div className="metadata">{item.region}</div>
                         {item.dedicatedEnvironment && (
-                          <div>{item.dedicatedEnvironment} · Plan only</div>
+                          <div>
+                            {item.dedicatedEnvironment} ·{" "}
+                            {item.dedicatedApply
+                              ? item.executionStatus === "PLAN_READY"
+                                ? "Execution review"
+                                : "Dedicated resources"
+                              : "Plan only"}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -367,11 +374,17 @@ export function BootstrapRemediationDetails({
         </section>
         <aside className="panel panel-padding remediation-decision">
           <p className="eyebrow">DECISION GATE</p>
-          <h2>Authorize Terraform planning</h2>
+          <h2>
+            {item.dedicatedApply && !pending
+              ? "Dedicated resource approval"
+              : "Authorize Terraform planning"}
+          </h2>
           <p>
-            {item.dedicatedEnvironment
-              ? "Approve planning for only these missing resources. Shared access and execution are excluded."
-              : "Approval records permission to prepare a Terraform plan. It does not launch a plan or apply AWS changes. A separate certified-plan gate is required before execution."}
+            {item.dedicatedApply
+              ? "Planning requires a separate decision from applying the certified changes. The customer must authorize each step. Shared access is excluded."
+              : item.dedicatedEnvironment
+                ? "Approve planning for only these missing resources. Shared access and execution are excluded."
+                : "Approval records permission to prepare a Terraform plan. It does not launch a plan or apply AWS changes. A separate certified-plan gate is required before execution."}
           </p>
           {ownRequest && (
             <div className="notice notice-error">

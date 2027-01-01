@@ -78,6 +78,10 @@
   gap: 8px;
 }
 .env-v2 footer {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  z-index: 6;
   padding: 15px 22px;
   justify-content: space-between;
 }
@@ -345,5 +349,196 @@ main#main-content
   .env-v2-strategy .button {
     white-space: normal;
     height: auto;
+  }
+}
+
+.env-v2 .env-v2-drafts {
+  padding: 20px;
+}
+.env-v2-drafts .field {
+  max-width: 32rem;
+  margin: 12px 0 18px;
+}
+.env-v2-drafts article,
+.env-v2-access dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid #e0e5eb;
+}
+.env-v2-drafts article > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.env-v2-guide > div,
+.env-v2-guide > div > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.env-v2-guide > div {
+  font-size: 14px;
+  line-height: 1.4;
+  gap: 10px;
+}
+.env-v2-guide > div > span {
+  color: #38663a;
+  font-size: 13px;
+}
+.env-v2-guide b {
+  font-weight: 600;
+  color: #253448;
+}
+.env-v2-footer .env-v2-guide p {
+  font-size: 13px;
+  color: #46566a;
+  margin: 4px 0 0;
+}
+.env-v2-footer > span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.env-v2-footer > span[role="alert"] {
+  color: #96330d;
+}
+.env-v2-gap-group {
+  margin: 14px 0;
+}
+.env-v2-gap-group strong {
+  color: #293849;
+}
+.env-v2-gap-group ul {
+  margin: 4px 0;
+}
+.env-v2-attention .env-v2-matches {
+  margin-bottom: 12px;
+}
+.env-v2-access p,
+.env-v2-access dl {
+  margin: 12px 16px;
+  font-size: 14px;
+  color: #46566a;
+}
+.env-v2-access dl > div {
+  padding: 8px 0;
+}
+.env-v2-access dd {
+  margin: 0;
+}
+.env-v2-access dt {
+  font-weight: 600;
+}
+.environment-workspace .wizard-bootstrap-status:focus,
+.wizard-bootstrap-status section:focus {
+  outline: 2px solid #326597;
+  outline-offset: 3px;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status,
+.env-v2-strategy ~ .wizard-bootstrap-status section {
+  scroll-margin: 120px 0;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status section {
+  border: 0;
+  border-left: 3px solid #356c37;
+  border-radius: 0;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status section .button {
+  width: fit-content;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status section details {
+  width: 100%;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status section :is(dl, ul) {
+  padding: 0 18px;
+  margin: 12px 0;
+  line-height: 1.7;
+}
+.env-v2-strategy ~ .wizard-bootstrap-status section dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.env-v2-setup-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.env-v2-attention {
+  scroll-margin-bottom: 110px;
+}
+.env-v2-attention:focus-visible {
+  outline: 2px solid #346d38;
+  outline-offset: 3px;
+}
+main#main-content .environment-studio .environment-save-bar[data-guided] {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  border-top: 2px solid #c5d2c7;
+  box-shadow: 0 -4px 12px rgb(28 51 40 / 6%);
+  padding-bottom: max(9px, env(safe-area-inset-bottom));
+}
+.environment-save-bar[data-guided] > .env-v2-footer {
+  flex: 1 1 360px;
+}
+.environment-save-bar[data-guided] .environment-save-buttons {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .env-v2-attention {
+    scroll-margin-bottom: 182px;
+  }
+  main#main-content .environment-studio .environment-save-bar[data-guided] {
+    padding: 9px;
+    gap: 7px;
+  }
+  .env-v2-guide > div {
+    gap: 6px;
+    font-size: 13px;
+  }
+  .env-v2-guide > div > span {
+    font-size: 12px;
+  }
+  .env-v2-footer .env-v2-guide p {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .environment-save-bar[data-guided] .environment-save-buttons {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .environment-save-bar[data-guided] .environment-save-buttons .button {
+    width: 100%;
+    min-height: 34px;
+    height: auto;
+    padding: 6px;
+    white-space: normal;
+    overflow-wrap: normal;
+    font-size: 13px;
+  }
+  .environment-save-bar[data-guided]
+    :is(.environment-primary-action, button[type="submit"]) {
+    grid-column: 1/-1;
+  }
+  main#main-content
+    .environment-studio:has(.env-v2-footer)
+    .onboarding-readiness-metrics {
+    grid-template-columns: 1fr;
+    gap: 5px;
   }
 }

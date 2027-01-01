@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { apiClient, parseResponse } from "@/shared/api/client";
@@ -10,6 +10,7 @@ import { ChevronDown, Download, ExternalLink } from "lucide-react";
 const executionSchema = z.object({
   enabled: z.boolean(),
   dedicatedEnvironment: z.string().optional(),
+  dedicatedApply: z.boolean().optional(),
   status: z.string(),
   version: z.number().int().optional(),
   requestVersion: z.number().int().optional(),
@@ -89,6 +90,7 @@ export function GovernedBootstrap({
   reviewer,
   fallback,
   onVerified,
+  onProgress,
 }: {
   requestId: string;
   mode: "engineer" | "architect";
@@ -100,6 +102,7 @@ export function GovernedBootstrap({
   reviewer?: string;
   fallback?: ReactNode;
   onVerified?: () => void;
+  onProgress?: (value: { id: string; status: string }) => void;
 }) {
   const base = `/environments/bootstrap-remediations/${requestId}/execution`;
   const cache = useQueryClient();
@@ -108,10 +111,18 @@ export function GovernedBootstrap({
     queryFn: async () =>
       parseResponse(executionSchema, (await apiClient.get(base)).data),
     retry: false,
+    refetchInterval: (current) =>
+      mode === "engineer" &&
+      current.state.data?.status === "PLAN_READY" &&
+      current.state.data.dedicatedApply &&
+      Date.parse(current.state.data.certificate?.expiresAt ?? "") > Date.now()
+        ? 15000
+        : false,
   });
   const [key, setKey] = useState("");
   const [authorization, setAuthorization] = useState<Authorization>();
   const [confirmed, setConfirmed] = useState(false);
+  const [applyConsent, setApplyConsent] = useState("");
   const [reason, setReason] = useState("");
   const [reference, setReference] = useState("");
   const [ownershipOutcome, setOwnershipOutcome] = useState(
@@ -129,25 +140,113 @@ export function GovernedBootstrap({
         if (
           result.accountId !== accountId ||
           result.region !== region ||
-          (dedicatedEnvironment && result.phase !== "PLAN")
+          result.phase !==
+            (query.data?.status === "AWAITING_APPLY_AUTHORIZATION"
+              ? "APPLY"
+              : "PLAN") ||
+          (dedicatedEnvironment &&
+            !query.data?.dedicatedApply &&
+            result.phase !== "PLAN")
         )
           return;
         setAuthorization(result);
         setConfirmed(false);
       } else {
         setAuthorization(undefined);
-        if (action.action === "reviewFreshPlan") {
+        setApplyConsent("");
+        if (action.action === "reviewFreshPlan" || action.action === "decide") {
           setReason("");
           void cache.invalidateQueries({
             queryKey: ["bootstrap-remediations"],
           });
         }
         setConfirmed(false);
+        if (action.action === "verify" && result.status === "COMPLETED")
+          onVerified?.();
         void query.refetch();
-        if (result.status === "COMPLETED") onVerified?.();
       }
     },
   });
+  const snapshot = query.data;
+  const matched =
+    snapshot?.enabled &&
+    !query.error &&
+    snapshot.dedicatedEnvironment === (dedicatedEnvironment ?? undefined);
+  const [expiredAt, setExpiredAt] = useState("");
+  const expiresAt = snapshot?.certificate?.expiresAt;
+  useEffect(() => {
+    if (!expiresAt || Date.parse(expiresAt) - Date.now() > 2147483647) return;
+    const timer = window.setTimeout(
+      () => setExpiredAt(expiresAt),
+      Math.max(0, Date.parse(expiresAt) - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
+  const expired =
+    !!expiresAt &&
+    (expiredAt === expiresAt || !(Date.parse(expiresAt) > Date.now()));
+  const timedOut =
+    expired &&
+    ["PLAN_READY", "AWAITING_APPLY_AUTHORIZATION", "READY_TO_APPLY"].includes(
+      snapshot?.status || "",
+    );
+  const status = !matched
+    ? query.isPending
+      ? "LOADING"
+      : "UNAVAILABLE"
+    : snapshot.blocker
+      ? "BLOCKED"
+      : timedOut
+        ? snapshot.freshPlanReview?.status || "EXPIRED"
+        : mutation.isError && snapshot.status === "VERIFY_REQUIRED"
+          ? "VERIFY_RETRY"
+          : snapshot.status;
+  useEffect(() => {
+    onProgress?.({ id: requestId, status });
+  }, [requestId, onProgress, status]);
+  // Only observe a dispatched build. Never retry start or authorize on mount.
+  const verified = useRef("");
+  const { mutate, isPending, isError } = mutation;
+  useEffect(() => {
+    if (
+      !matched ||
+      !dedicatedEnvironment ||
+      !snapshot.dedicatedApply ||
+      mode !== "engineer" ||
+      !snapshot.version ||
+      query.isFetching ||
+      isPending ||
+      isError
+    )
+      return;
+    const version = snapshot.version;
+    if (snapshot.status === "VERIFY_REQUIRED") {
+      const id = requestId + "-" + version;
+      if (verified.current !== id) {
+        verified.current = id;
+        mutate({ action: "verify", version });
+      }
+    } else if (
+      snapshot.status === "APPLY_RUNNING" ||
+      snapshot.status === "PLAN_RUNNING"
+    ) {
+      const timer = window.setTimeout(
+        () => mutate({ action: "refresh", version }),
+        8000,
+      );
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    requestId,
+    matched,
+    dedicatedEnvironment,
+    snapshot,
+    mode,
+    query.isFetching,
+    mutate,
+    isPending,
+    isError,
+  ]);
   if (query.isPending)
     return <p role="status">Checking available bootstrap actions…</p>;
   if (query.isError)
@@ -172,6 +271,7 @@ export function GovernedBootstrap({
     );
   if (
     dedicatedEnvironment &&
+    !state.dedicatedApply &&
     ![
       "NOT_STARTED",
       "AWAITING_PLAN_AUTHORIZATION",
@@ -199,7 +299,7 @@ export function GovernedBootstrap({
     mutation.mutate({ action, version, ...fields });
   const busy = mutation.isPending || query.isFetching || !version;
   const cert = state.certificate;
-  const expired = cert && Date.parse(cert.expiresAt) <= Date.now();
+
   const keys = kmsKeys.filter(
     (v) =>
       typeof v.keyArn === "string" &&
@@ -232,7 +332,12 @@ export function GovernedBootstrap({
       aria-label="Governed bootstrap execution"
     >
       <h3>Next action</h3>
-      {state.blocker === "OWNERSHIP_RECONCILIATION_REQUIRED" ? (
+      {dedicatedEnvironment && state.dedicatedApply && timedOut ? (
+        <p role="alert">
+          This certificate has expired. Stop tracking this request and check AWS
+          again. Request a new plan for anything still missing.
+        </p>
+      ) : state.blocker === "OWNERSHIP_RECONCILIATION_REQUIRED" ? (
         <div className="notice" role="alert">
           <strong>Previous account ownership needs reconciliation</strong>
           <p>
@@ -578,7 +683,19 @@ export function GovernedBootstrap({
                   plan. No infrastructure changes have been applied.
                 </p>
               )}
-            {!authorization ? (
+            {state.dedicatedApply &&
+              state.status === "AWAITING_APPLY_AUTHORIZATION" && (
+                <p>
+                  The planning role cannot apply changes. Review the separate
+                  time-limited Apply role and any node permissions boundary with
+                  the customer administrator.
+                </p>
+              )}
+            {!authorization ||
+            authorization.phase !==
+              (state.status === "AWAITING_PLAN_AUTHORIZATION"
+                ? "PLAN"
+                : "APPLY") ? (
               <Button
                 type="button"
                 disabled={busy || !!expired}
@@ -662,15 +779,67 @@ export function GovernedBootstrap({
         )
       ) : ["READY_TO_PLAN", "READY_TO_APPLY"].includes(state.status) ? (
         mode === "engineer" ? (
-          <Button
-            type="button"
-            disabled={busy || !!expired}
-            onClick={() => run("start")}
-          >
-            {state.status === "READY_TO_PLAN"
-              ? "Generate Terraform plan"
-              : "Execute approved plan"}
-          </Button>
+          state.dedicatedApply && state.status === "READY_TO_APPLY" ? (
+            cert &&
+            cert.resourceCount > 0 &&
+            cert.resources?.length === cert.resourceCount ? (
+              <>
+                <p>
+                  Apply will create {cert.resourceCount} resources for{" "}
+                  <strong>{dedicatedEnvironment}</strong> in AWS account{" "}
+                  {accountId} · {region}. Shared access stays unchanged.
+                </p>
+                <details className="onboarding-finding-group">
+                  <summary>Review approved changes and expiry</summary>
+                  <p>Expires {new Date(cert.expiresAt).toLocaleString()}</p>
+                  <code className="break-all">{cert.sha256}</code>
+                  <ul>
+                    {cert.resources.map((r) => (
+                      <li key={r.address}>
+                        {r.address} · {r.name}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={applyConsent === cert.sha256}
+                    onChange={(e) =>
+                      setApplyConsent(e.target.checked ? cert.sha256 : "")
+                    }
+                  />{" "}
+                  I confirm the account and approved changes. Apply this saved
+                  plan now.
+                </label>
+                <Button
+                  type="button"
+                  disabled={busy || expired || applyConsent !== cert.sha256}
+                  onClick={() => {
+                    setApplyConsent("");
+                    run("start");
+                  }}
+                >
+                  Apply approved Terraform plan
+                </Button>
+              </>
+            ) : (
+              <p role="alert">
+                The approved resource list is unavailable. Refresh status before
+                continuing.
+              </p>
+            )
+          ) : (
+            <Button
+              type="button"
+              disabled={busy || !!expired}
+              onClick={() => run("start")}
+            >
+              {state.status === "READY_TO_PLAN"
+                ? "Generate Terraform plan"
+                : "Execute approved plan"}
+            </Button>
+          )
         ) : (
           <p>Awaiting Cloud Engineer action.</p>
         )
@@ -727,7 +896,7 @@ export function GovernedBootstrap({
               </ul>
             )}
           </details>
-          {dedicatedEnvironment ? (
+          {dedicatedEnvironment && !state.dedicatedApply ? (
             <p>
               {expired
                 ? "This plan has expired. Check AWS again before requesting a new plan."
@@ -797,8 +966,9 @@ export function GovernedBootstrap({
         )
       ) : state.status === "COMPLETED" ? (
         <p role="status">
-          Bootstrap verified. Refresh AWS inventory and continue with
-          infrastructure selection.
+          {state.dedicatedApply
+            ? "AWS verification complete. Check the inventory for any remaining shared access requirements."
+            : "Bootstrap verified. Refresh AWS inventory and continue with infrastructure selection."}
         </p>
       ) : [
           "PLAN_STARTING",

@@ -123,14 +123,24 @@ class ImmutableArtifacts:
                 "INVALID_REMOTE_STATE")
         expected = {f"{kind}.{label}" for kind, roles in document["resource"].items() for label in roles}
         addresses = set()
+        key_state = {}
         for resource in state.get("resources", []):
             address = resource["type"] + "." + resource["name"]
             require(address in expected and address not in addresses and resource.get("mode") == "managed"
                     and not resource.get("module") and len(resource.get("instances", [])) == 1,
                     "REMOTE_STATE_SCOPE_MISMATCH")
             addresses.add(address)
+            if resource["type"] in {"aws_kms_key", "aws_kms_alias"}:
+                key_state[resource["type"]] = resource["instances"][0]["attributes"]
         require(addresses == expected, "REMOTE_STATE_SCOPE_MISMATCH")
-        return {"version": version, "sha256": sha(raw), "resourceCount": len(addresses)}
+        evidence = {"version": version, "sha256": sha(raw), "resourceCount": len(addresses)}
+        if key_state:
+            key, alias = key_state["aws_kms_key"], key_state["aws_kms_alias"]
+            require(key["arn"] == alias["target_key_arn"] and key["key_id"] == alias["target_key_id"]
+                    and alias["name"] == document["resource"]["aws_kms_alias"]["environment"]["name"],
+                    "REMOTE_STATE_SCOPE_MISMATCH")
+            evidence["keyArn"] = key["arn"]
+        return evidence
 
     def require_fresh_state(self, binding):
         # An absent current version with historical versions is NOT fresh.
@@ -190,9 +200,35 @@ def verify_key(kms, key_arn):
     return {"keyArn": key_arn, "ownership": "EXTERNAL_REFERENCE_ONLY"}
 
 
+def check_absent_alias(customer, binding, request):
+    alias = request["desiredResources"].get("KMS_KEY")
+    if alias:
+        pages = customer.client("kms", region_name=binding.region).get_paginator("list_aliases").paginate()
+        for page in pages:
+            require(all(entry["AliasName"] != alias for entry in page["Aliases"]), "DEDICATED_ALIAS_ALREADY_EXISTS")
+
+
+def verify_created_key(kms, binding, document, key_arn):
+    require(key_arn.startswith(f"arn:aws:kms:{binding.region}:{binding.account_id}:key/"), "CREATED_KEY_MISMATCH")
+    verify_key(kms, key_arn)
+    alias = document["resource"]["aws_kms_alias"]["environment"]["name"]
+    expected = document["resource"]["aws_kms_key"]["environment"]
+    metadata = kms.describe_key(KeyId=alias)["KeyMetadata"]
+    tags = kms.list_resource_tags(KeyId=key_arn)
+    rotation = kms.get_key_rotation_status(KeyId=key_arn)
+    policy = json.loads(kms.get_key_policy(KeyId=key_arn, PolicyName="default")["Policy"])
+    require(metadata.get("Arn") == key_arn and metadata.get("MultiRegion") is False
+            and rotation.get("KeyRotationEnabled") is True and rotation.get("RotationPeriodInDays") == 365
+            and not tags.get("Truncated") and {t["TagKey"]: t["TagValue"] for t in tags["Tags"]} == expected["tags"]
+            and len(policy["Statement"]) == 1 and
+            {k: v for k, v in policy["Statement"][0].items() if k != "Sid"} == {
+                "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{binding.account_id}:root"},
+                "Action": "kms:*", "Resource": "*"}, "CREATED_KEY_MISMATCH")
+
+
 def verify_roles(iam, binding, document):
     facts = []
-    for label, expected in document["resource"]["aws_iam_role"].items():
+    for label, expected in document["resource"].get("aws_iam_role", {}).items():
         name = expected["name"]
         role = iam.get_role(RoleName=name)["Role"]
         require(role.get("Arn") == f"arn:aws:iam::{binding.account_id}:role/{name}"
@@ -318,14 +354,7 @@ def execute_plan(binding, request, template, *, principals, external_id, kms_key
     require_absent_roles(iam, document)
     if request.get("dedicatedEnvironment"):
         key = None
-        alias = request["desiredResources"].get("KMS_KEY")
-        if alias:
-            def check_alias():
-                pages = customer.client("kms", region_name=binding.region).get_paginator("list_aliases").paginate()
-                for page in pages:
-                    require(all(entry["AliasName"] != alias for entry in page["Aliases"]),
-                            "DEDICATED_ALIAS_ALREADY_EXISTS")
-            check_alias()
+        check_absent_alias(customer, binding, request)
         policies = {x["policy_arn"] for x in
                     document["resource"].get("aws_iam_role_policy_attachment", {}).values()}
         managed = {arn: get_policy_record(iam, arn) for arn in sorted(policies)}
@@ -342,8 +371,7 @@ def execute_plan(binding, request, template, *, principals, external_id, kms_key
         facts = certify_resource_projection(plan, document, binding.terraform_version)
         if request.get("dedicatedEnvironment"):
             require_absent_roles(iam, document)
-            if alias:
-                check_alias()
+            check_absent_alias(customer, binding, request)
         require(within(now(), expiry), "PLAN_EXPIRED")
         version = artifacts.put(plan_artifact_key(binding, attempt_id), raw)
         cert = PlanCertificate(binding.identity, sha(raw), digest(plan), version, len(facts), expiry.isoformat(), digest(managed))
@@ -357,12 +385,14 @@ def execute_apply(binding, request, template, *, principals, external_id, kms_ke
                   requester, plan_actor, executor, managed_documents, executable, lockfile,
                   now=utcnow, module_class=TerraformModule):
     """Run only the certified binary, never a replacement plan or implicit retry."""
-    require(not request.get("dedicatedEnvironment"), "DEDICATED_PLAN_ONLY")
+    dedicated = bool(request.get("dedicatedEnvironment"))
+    require(not dedicated or request.get("dedicatedApply") is True, "DEDICATED_PLAN_ONLY")
     document = spec(request, principals, external_id, kms_key_arn, PROVIDER_VERSION)
     require(digest(document) == binding.expected_spec_sha256, "EXPECTED_SPEC_DIGEST_MISMATCH")
     certificate.validate(binding, now=now())
+    policies = {p["policy_arn"] for p in document["resource"].get("aws_iam_role_policy_attachment", {}).values()}
     require(certificate.managed_policy_sha256 == digest(managed_documents)
-            and set(managed_documents) == {CLUSTER_POLICY, *NODE_POLICIES}, "MANAGED_POLICY_BINDING_MISMATCH")
+            and set(managed_documents) == policies, "MANAGED_POLICY_BINDING_MISMATCH")
     require(approved_by not in {requester, plan_actor, executor} and approved_by,
             "INDEPENDENT_EXECUTION_APPROVAL_REQUIRED")
     grant = verify_apply_grant(binding, template, customer, managed_documents, now=now())
@@ -377,7 +407,10 @@ def execute_apply(binding, request, template, *, principals, external_id, kms_ke
     # No legacy or previously managed state. IAM role names must still be absent.
     iam = customer.client("iam")
     require_absent_roles(iam, document)
-    verify_key(customer.client("kms"), kms_key_arn)
+    if dedicated:
+        check_absent_alias(customer, binding, request)
+    else:
+        verify_key(customer.client("kms"), kms_key_arn)
     artifacts.require_fresh_state(binding)
     with tempfile.TemporaryDirectory(prefix="navigan-bootstrap-apply-") as tmp:
         module = module_class(tmp, executable, lockfile, binding, document, artifacts,
@@ -393,8 +426,15 @@ def execute_apply(binding, request, template, *, principals, external_id, kms_ke
         require((deadline - now()).total_seconds() > 300, "INSUFFICIENT_EXECUTION_WINDOW")
         # Worker timeout, STS failure or Terraform partial failure must be
         # classified by the orchestrator as RECONCILIATION_REQUIRED, never retry.
+        if dedicated:
+            require_absent_roles(iam, document)
+            check_absent_alias(customer, binding, request)
+            artifacts.require_fresh_state(binding)
+            check()
         module.execute(raw)
         roles = verify_roles(iam, binding, document)
         state_evidence = artifacts.verify_state(binding, document)
+        if dedicated and "aws_kms_key" in document["resource"]:
+            verify_created_key(customer.client("kms", region_name=binding.region), binding, document, state_evidence["keyArn"])
     return {"certificateSha256": certificate.identity, "grant": grant, "roles": roles,
             "stateKey": binding.state_key, "stateEvidence": state_evidence, "outcome": "VERIFY_REQUIRED"}
