@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { EnvironmentList } from "@/modules/environment-management/components/environment-list";
 import { architect } from "./fixtures";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/shared/auth/auth-provider", () => ({
   useAuth: () => ({ identity: architect }),
 }));

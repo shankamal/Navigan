@@ -352,14 +352,6 @@ main#main-content
   }
 }
 
-.env-v2 .env-v2-drafts {
-  padding: 20px;
-}
-.env-v2-drafts .field {
-  max-width: 32rem;
-  margin: 12px 0 18px;
-}
-.env-v2-drafts article,
 .env-v2-access dl > div {
   display: flex;
   flex-wrap: wrap;
@@ -368,10 +360,6 @@ main#main-content
   gap: 12px;
   padding: 14px 0;
   border-top: 1px solid #e0e5eb;
-}
-.env-v2-drafts article > div {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 .env-v2-guide > div,
 .env-v2-guide > div > span {

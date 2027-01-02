@@ -604,7 +604,12 @@
   min-height: 36px;
   padding: 7px 9px;
 }
+.environment-draft-confirmation {
+  grid-column: 1 / -1;
+  color: #315522;
+}
 .environment-directory-results,
+.environment-list-filters > .empty-state,
 .environment-list-filters > .loading-panel,
 .environment-list-filters > .notice {
   grid-column: 1/-1;

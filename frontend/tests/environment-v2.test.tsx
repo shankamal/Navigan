@@ -44,13 +44,16 @@ let types: string[];
 let unavailable: string;
 let items: (typeof active)[];
 
-function mount(draftId?: string, showDrafts = false) {
+function mount(
+  draftId?: string,
+  screenMode: "directory" | "new" | "drafts" = "new",
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 90000 } },
   });
   const view = () => (
     <QueryClientProvider client={client}>
-      <EnvironmentV2 draftId={draftId} showDrafts={showDrafts} />
+      <EnvironmentV2 draftId={draftId} view={screenMode} />
     </QueryClientProvider>
   );
   const { rerender } = render(view());
@@ -111,6 +114,10 @@ describe("Environment-2.0 details", () => {
         };
       if (path.startsWith("/customers/"))
         return { data: items.find((c) => path.endsWith(c.customerId)) };
+      if (path === "/environments/summary")
+        return {
+          data: { total: 1, byStatus: { DRAFT: 1 }, byProvider: { AWS: 1 } },
+        };
       if (path === "/environments/metadata")
         return {
           data: {
@@ -827,17 +834,133 @@ describe("Environment-2.0 details", () => {
     workflow: {},
     configuration: { extensions: { creationWorkflow: "environment-v2" } },
   };
+  it("opens the customer portfolio without starting a setup or discovery", async () => {
+    scope = active.customerId;
+    get.mockResolvedValueOnce({
+      data: {
+        items: [
+          draft,
+          {
+            ...draft,
+            customerId: other.customerId,
+            environmentName: "Outside selection",
+          },
+        ],
+        pagination: { page: 0, pageSize: 20, totalPages: 1, totalElements: 2 },
+      },
+    });
+    mount(undefined, "directory");
+    expect(
+      await screen.findByRole("link", { name: "Open Payments" }),
+    ).toHaveAttribute("href", "/environments/ENV-payments");
+    expect(screen.queryByText("Outside selection")).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Environments by lifecycle" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Environments by cloud provider" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Active environments" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "New Environment" }),
+    ).toHaveAttribute("href", "/environment-v2/new");
+    expect(screen.getByRole("link", { name: "View drafts" })).toHaveAttribute(
+      "href",
+      "/environment-v2?drafts=1",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Discover resources" }),
+    ).toBeNull();
+    expect(get).toHaveBeenCalledWith(
+      "/environments",
+      expect.objectContaining({
+        params: expect.objectContaining({
+          customerId: scope,
+          sort: "createdAt,desc",
+        }),
+      }),
+    );
+    expect(get).not.toHaveBeenCalledWith(connectionPath, expect.anything());
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Board view" }));
+    expect(screen.getByRole("link", { name: "Payments" })).toHaveAttribute(
+      "href",
+      "/environments/ENV-payments",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("keeps the dashboard visible for an empty guided draft search", async () => {
+    get.mockResolvedValueOnce({
+      data: {
+        items: [],
+        pagination: { page: 0, pageSize: 20, totalPages: 0, totalElements: 0 },
+      },
+    });
+    mount(undefined, "drafts");
+    expect(await screen.findByText("No matching drafts")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Board view" })).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "All environments" }),
+    ).toHaveAttribute("href", "/environment-v2");
+    expect(screen.getByLabelText("Cloud provider")).toHaveValue("AWS");
+    expect(screen.getByLabelText("Status")).toHaveValue("DRAFT");
+    expect(screen.getByLabelText("Status")).toBeDisabled();
+    expect(screen.getByLabelText("Find a draft")).toBeVisible();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch a directory when the engineer only has create access", () => {
+    identity = { ...engineer, privileges: ["environment.create"] };
+    mount(undefined, "directory");
+    expect(
+      screen.getByRole("link", { name: "New Environment" }),
+    ).toHaveAttribute("href", "/environment-v2/new");
+    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("blocks direct access to guided drafts without edit access", () => {
+    identity = {
+      ...engineer,
+      privileges: ["environment.create", "environment.view"],
+    };
+    mount(undefined, "drafts");
+    expect(screen.getByRole("alert")).toHaveTextContent("Cloud Engineer");
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it("opens a scoped Environment-2.0 draft list and links directly to the guided entry", async () => {
     scope = active.customerId;
     get.mockResolvedValueOnce({
       data: {
-        items: [draft],
-        pagination: { page: 0, pageSize: 10, totalPages: 1, totalElements: 1 },
+        items: [
+          draft,
+          {
+            ...draft,
+            environmentName: "Approved revision",
+            approvedVersion: 1,
+          },
+          {
+            ...draft,
+            customerId: other.customerId,
+            environmentName: "Outside scope",
+          },
+        ],
+        pagination: { page: 0, pageSize: 20, totalPages: 1, totalElements: 3 },
       },
     });
-    mount(undefined, true);
+    mount(undefined, "drafts");
     expect(
       await screen.findByRole("link", { name: "Continue setup" }),
+    ).toHaveAttribute("href", "/environment-v2?draft=" + draft.environmentId);
+    expect(screen.queryByText("Approved revision")).toBeNull();
+    expect(screen.queryByText("Outside scope")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Board view" }));
+    expect(
+      screen.getByRole("link", { name: "Continue setup" }),
     ).toHaveAttribute("href", "/environment-v2?draft=" + draft.environmentId);
     expect(get).toHaveBeenCalledWith(
       "/environments",
