@@ -1,5 +1,7 @@
 import unittest
 from unittest.mock import Mock
+from io import BytesIO
+from botocore.exceptions import ClientError
 import json
 from urllib.parse import unquote
 
@@ -41,6 +43,44 @@ class BrowserTests(unittest.TestCase):
         r = self.render()
         self.assertNotIn("launchUrl", r)
         self.assertEqual(json.loads(r["template"]), self.template)
+
+    def retry(self, **overrides):
+        self.s3.put_object.side_effect = ClientError(
+            {"Error": {"Code": "PreconditionFailed", "Message": "private"}}, "PutObject"
+        )
+        body = (json.dumps(self.template, indent=2) + "\n").encode()
+        obj = {**self.s3.put_object.return_value, "Body": BytesIO(body), "ContentLength": len(body),
+               "Metadata": {"template-sha256": digest(self.template)}, **overrides}
+        self.s3.get_object.return_value = obj
+        result = self.render()
+        self.assertTrue(obj["Body"].closed)
+        return result
+
+    def test_refresh_signs_verified_existing_version_without_overwrite(self):
+        r = self.retry(VersionId="stored-version")
+        self.assertIn("#/stacks/create/review?", r["launchUrl"])
+        self.assertEqual(r["expiresInSeconds"], 600)
+        target = self.s3.get_object.call_args.kwargs
+        for key in ("Bucket", "Key", "ExpectedBucketOwner"):
+            self.assertEqual(target[key], self.s3.put_object.call_args.kwargs[key])
+        self.assertEqual(self.s3.generate_presigned_url.call_args.kwargs["Params"]["VersionId"], "stored-version")
+        self.s3.put_object.assert_called_once()
+
+    def test_existing_object_must_be_exact_and_encrypted_before_resigning(self):
+        for change in ({"VersionId": "null"}, {"ServerSideEncryption": "AES256"},
+                       {"SSEKMSKeyId": "wrong-key"}, {"Metadata": {}}, {"ContentLength": 2000000},
+                       {"Body": BytesIO(b"wrong")}, {"Body": BytesIO(b"")}):
+            with self.subTest(change=change):
+                r = self.retry(**change)
+                self.assertNotIn("launchUrl", r)
+                self.assertEqual(json.loads(r["template"]), self.template)
+                self.s3.generate_presigned_url.assert_not_called()
+
+    def test_denied_publish_is_not_treated_as_a_reusable_version(self):
+        self.s3.put_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+        self.assertNotIn("launchUrl", self.render())
+        self.s3.get_object.assert_not_called()
+        self.s3.generate_presigned_url.assert_not_called()
 
     def test_wrong_phase_or_digest_rejected(self):
         for changes in ({"phase": "APPLY"}, {"expected_digest": "0"*64}, {"bucket_owner": self.binding.account_id}):

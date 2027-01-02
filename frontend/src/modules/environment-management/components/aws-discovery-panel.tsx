@@ -3189,15 +3189,16 @@ export function AwsDiscoveryPanel({
                   >
                     Refresh request status
                   </Button>
-                  {(!requestOpen ||
-                    (tracked?.dedicatedEnvironment &&
-                      ![
-                        "APPLY_STARTING",
-                        "APPLY_RUNNING",
-                        "VERIFY_REQUIRED",
-                        "VERIFY_RETRY",
-                        "RECONCILIATION_REQUIRED",
-                      ].includes(executionStatus))) &&
+                  {executionStatus !== "PLAN_ACCESS_CLOSING" &&
+                    (!requestOpen ||
+                      (tracked?.dedicatedEnvironment &&
+                        ![
+                          "APPLY_STARTING",
+                          "APPLY_RUNNING",
+                          "VERIFY_REQUIRED",
+                          "VERIFY_RETRY",
+                          "RECONCILIATION_REQUIRED",
+                        ].includes(executionStatus))) &&
                     !requestQuery.isFetching && (
                       <Button
                         type="button"
@@ -3220,9 +3221,11 @@ export function AwsDiscoveryPanel({
                           }
                         }}
                       >
-                        {tracked?.dedicatedEnvironment && requestOpen
-                          ? "Stop tracking and check AWS again"
-                          : "Clear tracked request"}
+                        {executionStatus === "PLAN_ACCESS_ENDED"
+                          ? "Check AWS for a new plan"
+                          : tracked?.dedicatedEnvironment && requestOpen
+                            ? "Stop tracking and check AWS again"
+                            : "Clear tracked request"}
                       </Button>
                     )}
                 </>
@@ -4208,6 +4211,16 @@ function discoveryGuide(s: {
         "Scope checked",
         "Planning access needed",
         "Ask the AWS administrator to authorize read-only planning.",
+      ],
+      PLAN_ACCESS_CLOSING: [
+        "Draft available",
+        "Planning window closing",
+        "Keep the draft and check AWS again when the current authorization ends.",
+      ],
+      PLAN_ACCESS_ENDED: [
+        "Draft available",
+        "Planning access expired",
+        "Check AWS again before requesting a fresh plan.",
       ],
       READY_TO_PLAN: [
         "Planning access confirmed",

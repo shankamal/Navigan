@@ -27,7 +27,7 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("execution", ["preview", "apply", "reject", "failure"])
+@pytest.mark.parametrize("execution", ["preview", "apply", "reject", "failure", "expired"])
 def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypatch, execution):
     owner = "900000000000"
     account = str(uuid.uuid4().int % 10**12).zfill(12)
@@ -116,6 +116,7 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
         result = post(req, "initializeDedicated", 2)
         assert result[0] == 200, result[1]
         assert result[1]["status"] == "AWAITING_PLAN_AUTHORIZATION"
+        assert "planningWindow" not in result[1]
         assert post(req, "start", 1)[0] == 409
     artifacts.new_secret.assert_not_called()
     assert not dispatches
@@ -132,14 +133,67 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
                 "WHERE request_id=%s",
                 [first["requestId"]],
             )
+    if execution == "expired":
+        # Issue a genuine, now elapsed grant in the disposable ledger. Never edit
+        # an immutable authorization to simulate expiry.
+        with monkeypatch.context() as m:
+            init = control.GovernedBootstrap.__init__
+            earlier = control.NOW() - timedelta(hours=2)
+
+            def earlier_clock(self, *args, **kwargs):
+                kwargs["clock"] = lambda: earlier
+                init(self, *args, **kwargs)
+
+            m.setattr(control.GovernedBootstrap, "__init__", earlier_clock)
+            assert post(first, "authorization", 1)[0] == 200
+        path = base + "/" + first["requestId"] + "/execution"
+        view = call("GET", path)[1]
+        assert datetime.fromisoformat(view["planningWindow"]["expiresAt"]) < control.NOW()
+        assert post(first, "authorization", 1)[0] == 409
+        assert call("POST", base, body, actor="another-engineer")[0] == 409
+        status, replacement, _ = call("POST", base, body)
+        assert status == 201, replacement
+        assert replacement["requestId"] != first["requestId"] and replacement["status"] == "REQUESTED"
+        assert post(replacement, "initializeDedicated", 1)[0] == 409
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+            assert db.execute(
+                "SELECT details->>'reason' FROM environment_management.bootstrap_remediation_history "
+                "WHERE request_id=%s AND status='DEDICATED_PLAN_SUPERSEDED'", [first["requestId"]]
+            ).fetchall() == [("GRANT_EXPIRED",)]
+        artifacts.new_secret.assert_called_once()
+        assert not dispatches
+        return
     auth = post(first, "authorization", 1)
     assert auth[0] == 200, auth[1]
     assert auth[1]["phase"] == "PLAN"
+    window = auth[1]["planningWindow"]
+    path = base + "/" + first["requestId"] + "/execution"
+    assert datetime.fromisoformat(window["expiresAt"]) - datetime.fromisoformat(window["startBefore"]) == timedelta(minutes=10)
+    view = call("GET", path)[1]
+    assert view["planningWindow"] == window
+    assert "template" not in view and "launchUrl" not in view
+    assert post(first, "authorization", 1)[1] == auth[1]
+    artifacts.new_secret.assert_called_once()
+    # Simulate reaching the dispatch boundary without editing the actual ledger.
+    with monkeypatch.context() as m:
+        init = control.GovernedBootstrap.__init__
+
+        def late_clock(self, *args, **kwargs):
+            kwargs["clock"] = lambda: datetime.fromisoformat(window["startBefore"])
+            init(self, *args, **kwargs)
+
+        m.setattr(control.GovernedBootstrap, "__init__", late_clock)
+        assert post(first, "authorization", 1)[0] == 409
+        assert post(first, "confirm", 1, templateSha256=auth[1]["templateSha256"], confirmed=True)[0] == 409
+        assert call("GET", path)[1]["status"] == "AWAITING_PLAN_AUTHORIZATION"
+        artifacts.new_secret.assert_called_once()
+        assert not dispatches
     assert (
         post(first, "confirm", 1, templateSha256=auth[1]["templateSha256"], confirmed=True)[1]["status"]
         == "READY_TO_PLAN"
     )
     assert not dispatches
+    assert call("GET", path)[1]["planningWindow"] == window
     inventory["regions"][0]["kmsKeys"] = [
         {"aliasName": body["desiredResources"]["KMS_KEY"], "eligibility": "READY"}
     ]

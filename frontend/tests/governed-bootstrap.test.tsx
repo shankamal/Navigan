@@ -644,3 +644,160 @@ it("offers a manual verification retry after AWS lag without repeating Apply", a
   });
   expect(screen.queryByRole("button", { name: /Apply approved/ })).toBeNull();
 });
+
+const dedicatedPlanning = {
+  enabled: true,
+  version: 1,
+  status: "AWAITING_PLAN_AUTHORIZATION",
+  dedicatedApply: true,
+  dedicatedEnvironment: "Dev3",
+};
+const planningWindow = {
+  startBefore: "2099-01-01T00:00:00Z",
+  expiresAt: "2099-01-01T00:10:00Z",
+};
+const planTemplate = {
+  phase: "PLAN",
+  accountId,
+  region,
+  stackName: "NaviganBootstrapPlan-" + requestId.slice(4),
+  template: "{}",
+  templateSha256: "d".repeat(64),
+  planningWindow,
+};
+const launchUrl =
+  "https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#/stacks/create/review?" +
+  new URLSearchParams({
+    templateURL: "https://example.invalid/template",
+    stackName: planTemplate.stackName,
+  });
+
+it("only prepares a link on request and reopens the same grant without confirming it", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: { ...planTemplate, launchUrl, expiresInSeconds: 600 },
+  });
+  const oldClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  try {
+    mount("engineer", "pa", "Dev3");
+    expect(
+      await screen.findByText(/only when the administrator is ready/),
+    ).toBeVisible();
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open customer authorization" }),
+    );
+    const link = await screen.findByRole("link", {
+      name: "Authorize in AWS console",
+    });
+    expect(link).toHaveAttribute("href", launchUrl);
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy authorization link" }),
+    );
+    expect(await screen.findByText(/Private link copied/)).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(launchUrl);
+    expect(screen.getByText(/Start planning before/)).toBeVisible();
+    fireEvent.click(screen.getByRole("checkbox"));
+    clock.mockReturnValue(now + 601000);
+    fireEvent(window, new Event("focus"));
+    expect(
+      screen.queryByRole("link", { name: "Authorize in AWS console" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Private link copied/)).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh authorization link" }),
+    );
+    await screen.findByRole("link", { name: "Authorize in AWS console" });
+    expect(
+      screen.getByRole("button", { name: "Confirm customer authorization" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(2);
+    for (const args of post.mock.calls)
+      expect(args).toEqual([
+        expect.stringContaining(requestId),
+        { action: "authorization", version: 1 },
+      ]);
+  } finally {
+    clock.mockRestore();
+    if (oldClipboard)
+      Object.defineProperty(navigator, "clipboard", oldClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it.each([
+  undefined,
+  launchUrl.replace(planTemplate.stackName, "AnotherRequest"),
+  "https://example.invalid/cloudformation/home",
+])(
+  "provides administrator upload instructions if quick create is missing or mismatched (%#)",
+  async (candidate) => {
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+    const post = vi
+      .spyOn(apiClient, "post")
+      .mockResolvedValue({ data: { ...planTemplate, launchUrl: candidate } });
+    mount("engineer", "pa", "Dev3");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open customer authorization",
+      }),
+    );
+    expect(await screen.findByText(planTemplate.stackName)).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Open CloudFormation" }),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("ap-south-1.console.aws.amazon.com"),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Copy authorization link" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Confirm customer authorization" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN"])(
+  "resumes %s from a saved draft without renewing or dispatching after cutoff",
+  async (status) => {
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse(planningWindow.startBefore));
+    try {
+      vi.spyOn(apiClient, "get").mockResolvedValue({
+        data: { ...dedicatedPlanning, status, planningWindow },
+      });
+      const post = vi.spyOn(apiClient, "post");
+      mount("engineer", "pa", "Dev3");
+      expect(
+        await screen.findByText("Too little time to start planning"),
+      ).toBeVisible();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      clock.mockReturnValue(Date.parse(planningWindow.expiresAt));
+      fireEvent(window, new Event("focus"));
+      expect(await screen.findByText("Planning access expired")).toBeVisible();
+      expect(
+        screen.getByText(/Keep this draft.*Platform Architect/),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("button", {
+          name: /Open customer authorization|Generate.*plan|Confirm customer authorization/i,
+        }),
+      ).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);

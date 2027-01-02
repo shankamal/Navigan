@@ -7,7 +7,12 @@ import { apiClient, parseResponse } from "@/shared/api/client";
 import { Button, ErrorNotice } from "@/shared/components/ui";
 import { ChevronDown, Download, ExternalLink } from "lucide-react";
 
+const planningWindow = z.object({
+  startBefore: z.string().datetime({ offset: true }),
+  expiresAt: z.string().datetime({ offset: true }),
+});
 const executionSchema = z.object({
+  planningWindow: planningWindow.optional(),
   enabled: z.boolean(),
   dedicatedEnvironment: z.string().optional(),
   dedicatedApply: z.boolean().optional(),
@@ -72,12 +77,43 @@ const authorizationSchema = z.object({
   template: z.string(),
   templateSha256: z.string(),
   launchUrl: z.string().url().optional(),
+  expiresInSeconds: z.number().int().positive().optional(),
+  planningWindow: planningWindow.optional(),
   stackUpdateRequired: z.boolean().optional(),
 });
 
 type Authorization = z.infer<typeof authorizationSchema>;
 type Execution = z.infer<typeof executionSchema>;
 type Action = { action: string; version: number; [key: string]: unknown };
+
+// Re-render at an existing server deadline, including when a background tab returns.
+function useReached(at?: number) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!at || at <= Date.now()) return;
+    const update = () => tick((n) => n + 1);
+    const delay = at - Date.now();
+    const timer =
+      delay <= 2147483647 ? window.setTimeout(update, delay) : undefined;
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, [at]);
+  return at !== undefined && (!Number.isFinite(at) || Date.now() >= at);
+}
+
+function localTime(value: string) {
+  return new Date(value).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  });
+}
 
 export function GovernedBootstrap({
   requestId,
@@ -120,7 +156,32 @@ export function GovernedBootstrap({
         : false,
   });
   const [key, setKey] = useState("");
-  const [authorization, setAuthorization] = useState<Authorization>();
+  const [issued, setAuthorization] = useState<
+    Authorization & {
+      request: string;
+      version: number;
+      linkUntil?: number;
+    }
+  >();
+  const authorization =
+    issued &&
+    issued.request === requestId &&
+    issued.version === query.data?.version &&
+    issued.accountId === accountId &&
+    issued.region === region
+      ? issued
+      : undefined;
+  const [copyNotice, setCopyNotice] = useState("");
+  const linkEnded = useReached(authorization?.linkUntil);
+  const windowInfo =
+    dedicatedEnvironment &&
+    ["AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN"].includes(
+      query.data?.status ?? "",
+    )
+      ? (query.data?.planningWindow ?? authorization?.planningWindow)
+      : undefined;
+  const tooLate = useReached(windowInfo && Date.parse(windowInfo.startBefore));
+  const grantEnded = useReached(windowInfo && Date.parse(windowInfo.expiresAt));
   const [confirmed, setConfirmed] = useState(false);
   const [applyConsent, setApplyConsent] = useState("");
   const [reason, setReason] = useState("");
@@ -140,6 +201,10 @@ export function GovernedBootstrap({
         if (
           result.accountId !== accountId ||
           result.region !== region ||
+          (dedicatedEnvironment &&
+            result.phase === "PLAN" &&
+            result.stackName !==
+              "NaviganBootstrapPlan-" + requestId.slice(4)) ||
           result.phase !==
             (query.data?.status === "AWAITING_APPLY_AUTHORIZATION"
               ? "APPLY"
@@ -149,7 +214,15 @@ export function GovernedBootstrap({
             result.phase !== "PLAN")
         )
           return;
-        setAuthorization(result);
+        setCopyNotice("");
+        setAuthorization({
+          ...result,
+          request: requestId,
+          version: action.version,
+          linkUntil: result.expiresInSeconds
+            ? Date.now() + result.expiresInSeconds * 1000
+            : undefined,
+        });
         setConfirmed(false);
       } else {
         setAuthorization(undefined);
@@ -172,19 +245,11 @@ export function GovernedBootstrap({
     snapshot?.enabled &&
     !query.error &&
     snapshot.dedicatedEnvironment === (dedicatedEnvironment ?? undefined);
-  const [expiredAt, setExpiredAt] = useState("");
+
   const expiresAt = snapshot?.certificate?.expiresAt;
-  useEffect(() => {
-    if (!expiresAt || Date.parse(expiresAt) - Date.now() > 2147483647) return;
-    const timer = window.setTimeout(
-      () => setExpiredAt(expiresAt),
-      Math.max(0, Date.parse(expiresAt) - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [expiresAt]);
-  const expired =
-    !!expiresAt &&
-    (expiredAt === expiresAt || !(Date.parse(expiresAt) > Date.now()));
+  const expired = useReached(
+    expiresAt === undefined ? undefined : Date.parse(expiresAt),
+  );
   const timedOut =
     expired &&
     ["PLAN_READY", "AWAITING_APPLY_AUTHORIZATION", "READY_TO_APPLY"].includes(
@@ -196,11 +261,15 @@ export function GovernedBootstrap({
       : "UNAVAILABLE"
     : snapshot.blocker
       ? "BLOCKED"
-      : timedOut
-        ? snapshot.freshPlanReview?.status || "EXPIRED"
-        : mutation.isError && snapshot.status === "VERIFY_REQUIRED"
-          ? "VERIFY_RETRY"
-          : snapshot.status;
+      : grantEnded
+        ? "PLAN_ACCESS_ENDED"
+        : tooLate
+          ? "PLAN_ACCESS_CLOSING"
+          : timedOut
+            ? snapshot.freshPlanReview?.status || "EXPIRED"
+            : mutation.isError && snapshot.status === "VERIFY_REQUIRED"
+              ? "VERIFY_RETRY"
+              : snapshot.status;
   useEffect(() => {
     onProgress?.({ id: requestId, status });
   }, [requestId, onProgress, status]);
@@ -320,10 +389,34 @@ export function GovernedBootstrap({
     URL.revokeObjectURL(url);
   };
   const launch = authorization?.launchUrl;
+  const awsConsole = `https://${region}.console.aws.amazon.com`;
+  async function copyForAdmin(value: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyNotice(message);
+    } catch {
+      setCopyNotice(
+        "Copy unavailable. Use the AWS console or the downloaded template.",
+      );
+    }
+  }
+  const url = launch ? new URL(launch) : undefined;
+  const quickCreate = "#/stacks/create/review?";
+  const params = new URLSearchParams(url?.hash.slice(quickCreate.length));
   const validLaunch =
     launch &&
+    url &&
+    !url.username &&
+    !url.password &&
     !authorization?.stackUpdateRequired &&
-    new URL(launch).hostname === `${region}.console.aws.amazon.com`;
+    url.origin === awsConsole &&
+    url.pathname === "/cloudformation/home" &&
+    (!dedicatedEnvironment ||
+      authorization.phase !== "PLAN" ||
+      (url.searchParams.get("region") === region &&
+        url.hash.startsWith(quickCreate) &&
+        params.get("stackName") === authorization.stackName &&
+        params.get("templateURL")?.startsWith("https://")));
   const renewal = state.freshPlanReview;
   const independent = reviewer !== requester && reviewer !== cert?.planActor;
   return (
@@ -332,7 +425,27 @@ export function GovernedBootstrap({
       aria-label="Governed bootstrap execution"
     >
       <h3>Next action</h3>
-      {dedicatedEnvironment && state.dedicatedApply && timedOut ? (
+      {windowInfo && !tooLate && (
+        <p className="muted">
+          Start planning before{" "}
+          <strong>{localTime(windowInfo.startBefore)}</strong>. Reopening this
+          request keeps the same authorization.
+        </p>
+      )}
+      {windowInfo && tooLate ? (
+        <div role="status">
+          <strong>
+            {grantEnded
+              ? "Planning access expired"
+              : "Too little time to start planning"}
+          </strong>
+          <p>
+            {grantEnded
+              ? "Keep this draft. Check AWS again, then request a new plan for any missing resources. A Platform Architect will review it."
+              : `Keep this draft. At ${localTime(windowInfo.expiresAt)}, you can check AWS again and request a new plan.`}
+          </p>
+        </div>
+      ) : dedicatedEnvironment && state.dedicatedApply && timedOut ? (
         <p role="alert">
           This certificate has expired. Stop tracking this request and check AWS
           again. Request a new plan for anything still missing.
@@ -668,13 +781,24 @@ export function GovernedBootstrap({
         ].includes(state.status) ? (
         mode === "engineer" ? (
           <>
-            <p>
-              Ask the AWS account administrator to authorize{" "}
-              {state.status.includes("PLAN")
-                ? "read-only planning"
-                : "the certified execution"}{" "}
-              in account {accountId}, region {region}.
-            </p>
+            {dedicatedEnvironment &&
+            state.status === "AWAITING_PLAN_AUTHORIZATION" ? (
+              <p>
+                The AWS administrator for <strong>{accountId}</strong> in{" "}
+                <strong>{region}</strong> reviews one read-only planning role.
+                {!windowInfo &&
+                  !authorization &&
+                  " Prepare access only when the administrator is ready. You can save this draft and return later."}
+              </p>
+            ) : (
+              <p>
+                Ask the AWS account administrator to authorize{" "}
+                {state.status.includes("PLAN")
+                  ? "read-only planning"
+                  : "the certified execution"}{" "}
+                in account {accountId}, region {region}.
+              </p>
+            )}
             {state.status === "AWAITING_PLAN_AUTHORIZATION" &&
               (state.planGeneration ?? 1) > 1 && (
                 <p role="status">
@@ -705,51 +829,155 @@ export function GovernedBootstrap({
               </Button>
             ) : (
               <>
-                {validLaunch ? (
-                  <a
-                    className="button button-primary"
-                    href={launch}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <ExternalLink size={16} /> Authorize in AWS console
-                  </a>
+                {validLaunch && !linkEnded ? (
+                  <>
+                    <div className="cloud-account-row-actions">
+                      <a
+                        className="button button-primary"
+                        href={launch}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink size={16} /> Authorize in AWS console
+                      </a>
+                      {dedicatedEnvironment &&
+                        authorization.phase === "PLAN" && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() =>
+                              void copyForAdmin(
+                                launch,
+                                "Private link copied. Share only with the authorized AWS administrator.",
+                              )
+                            }
+                          >
+                            Copy authorization link
+                          </Button>
+                        )}
+                    </div>
+                    <p className="muted">
+                      The administrator reviews the prefilled stack and chooses
+                      Create stack.
+                      {authorization.linkUntil &&
+                        ` This private link expires by ${localTime(new Date(authorization.linkUntil).toISOString())}.`}
+                    </p>
+                  </>
                 ) : (
-                  <Button variant="secondary" type="button" onClick={upload}>
-                    <Download size={16} /> Download authorization template
-                  </Button>
+                  <>
+                    {linkEnded ? (
+                      <p>
+                        The AWS link has expired. Refresh the link to reopen the
+                        same request.
+                      </p>
+                    ) : (
+                      !authorization.stackUpdateRequired && (
+                        <p>
+                          Quick launch is unavailable. The authorized AWS
+                          administrator can upload this template directly in
+                          CloudFormation.
+                        </p>
+                      )
+                    )}
+                    <div className="cloud-account-row-actions">
+                      {!linkEnded && (
+                        <Button
+                          variant="secondary"
+                          type="button"
+                          onClick={upload}
+                        >
+                          <Download size={16} /> Download authorization template
+                        </Button>
+                      )}
+                      {!authorization.stackUpdateRequired && (
+                        <Button
+                          type="button"
+                          disabled={busy}
+                          variant={linkEnded ? "primary" : "secondary"}
+                          onClick={() => run("authorization")}
+                        >
+                          {linkEnded
+                            ? "Refresh authorization link"
+                            : "Retry quick launch"}
+                        </Button>
+                      )}
+                    </div>
+                  </>
                 )}
                 <details
                   className="onboarding-finding-group"
-                  open={authorization.stackUpdateRequired || undefined}
+                  open={!validLaunch || undefined}
                 >
                   <summary>
                     Browser upload instructions <ChevronDown size={16} />
                   </summary>
-                  <p>
-                    Sign in to AWS as the authorized administrator. Open
-                    CloudFormation in {region}.{" "}
-                    {authorization.stackUpdateRequired ? (
-                      <>
-                        Select the existing stack {authorization.stackName},
-                        choose Update, and replace the current template with the
-                        downloaded template. Review the IAM changes and wait for
-                        UPDATE_COMPLETE. Do not create another stack.
-                      </>
-                    ) : (
-                      <>
-                        Create a stack using the downloaded template and
-                        acknowledge the IAM resources only after reviewing them.
-                        Wait for CREATE_COMPLETE.
-                      </>
-                    )}
-                  </p>
-                  {validLaunch && (
-                    <Button variant="secondary" type="button" onClick={upload}>
-                      Download template instead
-                    </Button>
+                  {authorization.stackUpdateRequired ? (
+                    <p>
+                      Select the existing stack {authorization.stackName},
+                      choose Update, and replace the current template with the
+                      downloaded template. Review the IAM changes and wait for
+                      UPDATE_COMPLETE. Do not create another stack.
+                    </p>
+                  ) : (
+                    <>
+                      <p>
+                        In CloudFormation, choose Upload a template file. Review
+                        the IAM resources and use this stack name.
+                      </p>
+                      <code className="break-all">
+                        {authorization.stackName}
+                      </code>
+                      <div className="cloud-account-row-actions">
+                        {validLaunch && (
+                          <Button
+                            variant="secondary"
+                            type="button"
+                            onClick={upload}
+                          >
+                            Download template instead
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() =>
+                            void copyForAdmin(
+                              authorization.stackName,
+                              "Stack name copied.",
+                            )
+                          }
+                        >
+                          Copy stack name
+                        </Button>
+                        <a
+                          className="button button-secondary"
+                          href={
+                            awsConsole +
+                            "/cloudformation/home?region=" +
+                            region +
+                            "#/stacks/create"
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Open CloudFormation
+                        </a>
+                      </div>
+                      <p className="muted">
+                        If AWS denies access, stop and use an authorized
+                        administrator. Keep this file private.
+                      </p>
+                    </>
                   )}
                 </details>
+                {copyNotice && !linkEnded && <p role="status">{copyNotice}</p>}
+                {!authorization.stackUpdateRequired && (
+                  <p>
+                    Confirm only after AWS shows CREATE_COMPLETE for this stack
+                    and its role.
+                  </p>
+                )}
                 <label>
                   <input
                     type="checkbox"

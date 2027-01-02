@@ -29,6 +29,13 @@ PROVIDER_VERSION = "6.66.0"
 TERRAFORM_VERSION = "1.16.2"
 MAX_RESULT_BYTES = 2 * 1024 * 1024
 NOW = lambda: datetime.now(timezone.utc).replace(microsecond=0)
+DISPATCH_MARGIN = timedelta(minutes=10)
+
+
+def planning_window(grant):
+    """Expose the existing ledger limits without exposing the grant or starting a new one."""
+    expiry = grant["expires_at"].astimezone(timezone.utc)
+    return {"startBefore": (expiry - DISPATCH_MARGIN).isoformat(), "expiresAt": expiry.isoformat()}
 
 
 def check_dedicated_inventory(request, inventory, *, verified=False):
@@ -420,6 +427,10 @@ class GovernedBootstrap:
         if request.get("dedicatedEnvironment"):
             result["dedicatedEnvironment"] = request["dedicatedEnvironment"]
             result["dedicatedApply"] = bool(request.get("dedicatedApply"))
+            if row["status"] in {"AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN"}:
+                grant = record(db, "bootstrap_execution_authorizations", binding.request_id, phase="PLAN")
+                if grant:
+                    result["planningWindow"] = planning_window(grant)
         cert = record(db, "bootstrap_execution_certificates", binding.request_id)
         if cert:
             result["certificate"] = {"sha256": cert["certificate_sha256"], "planSha256": cert["plan_sha256"],
@@ -700,6 +711,8 @@ class GovernedBootstrap:
                        [b.request_id, phase, row["plan_generation"], json.dumps(ref), grant["issued_at"], expires,
                         grant["template_sha256"]])
         else:
+            if phase == "PLAN" and request.get("dedicatedEnvironment"):
+                require(grant["expires_at"] > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_GRANT_EXPIRED")
             template = self.template(request, conn, b, inputs, document, phase, grant, managed)
         renewing = phase == "PLAN" and row["plan_generation"] > 1
         response = authorization_response(None if renewing else self.artifacts.s3, binding=b, phase=phase, template=template,
@@ -708,13 +721,15 @@ class GovernedBootstrap:
                 bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"])
         if renewing:
             response["stackUpdateRequired"] = True
+        if phase == "PLAN" and request.get("dedicatedEnvironment"):
+            response["planningWindow"] = planning_window(grant)
         return response
 
     def stage(self, db, request, conn, row, b, inputs, ledger):
         phase = {"READY_TO_PLAN": "PLAN", "READY_TO_APPLY": "APPLY"}.get(row["status"])
         require(phase is not None, "INVALID_BOOTSTRAP_TRANSITION")
         grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase=phase)
-        require(grant and grant["expires_at"] > self.clock() + timedelta(minutes=10), "BOOTSTRAP_GRANT_EXPIRED")
+        require(grant and grant["expires_at"] > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_GRANT_EXPIRED")
         attempt_id = "BBA-" + uuid.uuid4().hex
         # Only fields consumed by the worker; never pass the discovery External ID.
         connection = {k: conn.get(k) for k in ("connection_id", "status", "customer_id", "account_id",
@@ -941,6 +956,8 @@ class GovernedBootstrap:
                     grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase=phase)
                     require(phase and grant and body["confirmed"] is True and grant["expires_at"] > self.clock()
                             and body["templateSha256"] == grant["template_sha256"], "BOOTSTRAP_GRANT_NOT_CONFIRMED")
+                    if dedicated and phase == "PLAN":
+                        require(grant["expires_at"] > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_GRANT_EXPIRED")
                     ledger.confirm_authorization(phase, row["version"], grant["template_sha256"])
                 if action == "start":
                     if dedicated:
