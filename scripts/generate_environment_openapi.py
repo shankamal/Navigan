@@ -446,6 +446,11 @@ components["GovernedBootstrapAuthorization"] = {
         "phase": {"enum": ["PLAN", "APPLY"]},
         **{name: {"type": "string"} for name in ["accountId", "region", "stackName", "template", "templateSha256"]},
         "launchUrl": {"type": "string", "format": "uri"},
+        "launchStatus": {
+            "type": "string",
+            "enum": ["READY", "EXTENDED_URL", "PUBLISH_FAILED", "VERIFICATION_FAILED", "SIGNING_FAILED", "URL_TOO_LONG"],
+            "description": "Optional Quick Create outcome. EXTENDED_URL is a dedicated planning link within the CloudFormation API limit that may exceed the console limit. Failures omit launchUrl and expiresInSeconds. No link is issued for a stack update.",
+        },
         "expiresInSeconds": {"type": "integer", "minimum": 1},
         "planningWindow": {"$ref": "#/components/schemas/PlanningWindow"},
         "stackUpdateRequired": {"type": "boolean"},

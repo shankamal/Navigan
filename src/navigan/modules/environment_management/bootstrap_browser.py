@@ -7,13 +7,18 @@ customer call, role creation or Terraform execution occurs here.
 """
 import json
 import re
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from botocore.exceptions import ClientError
 
-from .bootstrap_contract import digest, require
+from .bootstrap_contract import BootstrapContractError, digest, require
 
 LINK_SECONDS = 600
+# The console's upload form documents 1,024 characters. The CloudFormation
+# ValidateTemplate, GetTemplateSummary and CreateStack APIs accept 5,120.
+# Flag longer Quick Create links explicitly. Never truncate a signature.
+CONSOLE_URL_LIMIT = 1024
+TEMPLATE_URL_LIMIT = 5120
 
 
 def _publish(s3, bucket, key, owner, kms, body, expected_digest):
@@ -26,14 +31,17 @@ def _publish(s3, bucket, key, owner, kms, body, expected_digest):
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") not in {"PreconditionFailed", "412"}:
             raise
-        obj = s3.get_object(**target)
-        stream = obj["Body"]
         try:
-            require(obj.get("Metadata", {}).get("template-sha256") == expected_digest
-                    and obj.get("ContentLength") == len(body)
-                    and stream.read(len(body) + 1) == body, "GRANT_TEMPLATE_MISMATCH")
-        finally:
-            stream.close()
+            obj = s3.get_object(**target)
+            stream = obj["Body"]
+            try:
+                require(obj.get("Metadata", {}).get("template-sha256") == expected_digest
+                        and obj.get("ContentLength") == len(body)
+                        and stream.read(len(body) + 1) == body, "GRANT_TEMPLATE_MISMATCH")
+            finally:
+                stream.close()
+        except Exception:
+            raise BootstrapContractError("AUTHORIZATION_TEMPLATE_UNVERIFIED") from None
     version = obj.get("VersionId")
     require(isinstance(version, str) and version not in {"", "null"}
             and obj.get("ServerSideEncryption") == "aws:kms"
@@ -41,7 +49,22 @@ def _publish(s3, bucket, key, owner, kms, body, expected_digest):
     return version
 
 
-def authorization_response(s3, *, binding, phase, template, expected_digest,
+def _check_signed_url(signed, bucket, region, key, version):
+    """Validate the SDK result without rewriting the signed query string."""
+    url = urlsplit(signed)
+    query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
+    require(url.scheme == "https" and url.netloc == f"{bucket}.s3.{region}.amazonaws.com"
+            and url.path == "/" + key and not url.fragment
+            and query.get("versionId") == [version]
+            and query.get("X-Amz-Algorithm") == ["AWS4-HMAC-SHA256"]
+            and query.get("X-Amz-Expires") == [str(LINK_SECONDS)]
+            and query.get("X-Amz-SignedHeaders") == ["host"]
+            and all(len(values) == 1 and values[0] for values in query.values())
+            and {"X-Amz-Credential", "X-Amz-Signature", "X-Amz-Date"} <= query.keys(),
+            "AUTHORIZATION_LINK_INVALID")
+
+
+def authorization_response(s3, *, binding, phase, template, expected_digest, dedicated_plan=False,
                            bucket, bucket_owner, kms_key_arn, dedicated_resources=None):
     require(phase in {"PLAN", "APPLY"} and digest(template) == expected_digest,
             "GRANT_TEMPLATE_MISMATCH")
@@ -70,15 +93,22 @@ def authorization_response(s3, *, binding, phase, template, expected_digest,
     try:
         version = _publish(s3, bucket, key, bucket_owner, kms_key_arn,
                            result["template"].encode(), expected_digest)
+    except BootstrapContractError:
+        return {**result, "launchStatus": "VERIFICATION_FAILED"}
+    except Exception:
+        return {**result, "launchStatus": "PUBLISH_FAILED"}
+    try:
         signed = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key, "VersionId": version},
                                             ExpiresIn=LINK_SECONDS)
-        if isinstance(signed, str) and signed.startswith("https://") and len(signed) <= 1024:
-            result["launchUrl"] = (f"https://{binding.region}.console.aws.amazon.com/cloudformation/home?"
-                                   f"region={binding.region}#/stacks/create/review?" +
-                                   urlencode({"templateURL": signed, "stackName": name}))
-            result["expiresInSeconds"] = LINK_SECONDS
+        extended = len(signed) > CONSOLE_URL_LIMIT
+        if extended and (not dedicated_plan or phase != "PLAN" or len(signed) > TEMPLATE_URL_LIMIT):
+            return {**result, "launchStatus": "URL_TOO_LONG"}
+        _check_signed_url(signed, bucket, kms_key_arn.split(":")[3], key, version)
     except Exception:
-        # Never log signed URLs, template content or AWS error details.
-        # Return the identical authorized template for browser-only upload.
-        pass
-    return result
+        # Never propagate SDK details, signed URLs or grant data in diagnostics.
+        return {**result, "launchStatus": "SIGNING_FAILED"}
+    launch = (f"https://{binding.region}.console.aws.amazon.com/cloudformation/home?"
+              f"region={binding.region}#/stacks/create/review?" +
+              urlencode({"templateURL": signed, "stackName": name}))
+    return {**result, "launchUrl": launch, "expiresInSeconds": LINK_SECONDS,
+            "launchStatus": "EXTENDED_URL" if extended else "READY"}

@@ -14,6 +14,8 @@ import re
 import secrets
 import uuid
 
+from botocore.config import Config
+
 from .bootstrap_contract import Binding, BootstrapContractError, PlanCertificate, digest, is_sha, require, validate_fresh_scope
 from .bootstrap_contract import dedicated_scope
 from .bootstrap_spec import spec, resource_facts
@@ -255,7 +257,9 @@ class PlatformArtifacts:
     def __init__(self, aws, cfg):
         self.bucket, self.kms, self.owner = cfg["bucket"], cfg["kms"], cfg["owner"]
         region = self.kms.split(":")[3]
-        self.s3 = aws.client("s3", region_name=region)
+        # Quick Create needs a regional S3 address. Bind the host before signing.
+        self.s3 = aws.client("s3", region_name=region, config=Config(
+            signature_version="s3v4", s3={"addressing_style": "virtual", "us_east_1_regional_endpoint": "regional"}))
         self.secrets = aws.client("secretsmanager", region_name=region)
         self.build = aws.client("codebuild", region_name=region)
 
@@ -717,6 +721,7 @@ class GovernedBootstrap:
         renewing = phase == "PLAN" and row["plan_generation"] > 1
         response = authorization_response(None if renewing else self.artifacts.s3, binding=b, phase=phase, template=template,
                 expected_digest=grant["template_sha256"], bucket=self.release["bucket"],
+                dedicated_plan=phase == "PLAN" and bool(request.get("dedicatedEnvironment")),
                 dedicated_resources=request["missingResources"] if request.get("dedicatedApply") else None,
                 bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"])
         if renewing:

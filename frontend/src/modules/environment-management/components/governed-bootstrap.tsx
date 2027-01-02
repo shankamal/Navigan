@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { apiClient, parseResponse } from "@/shared/api/client";
+import { ApiError, apiClient, parseResponse } from "@/shared/api/client";
 import { Button, ErrorNotice } from "@/shared/components/ui";
 import { ChevronDown, Download, ExternalLink } from "lucide-react";
 
@@ -77,6 +77,16 @@ const authorizationSchema = z.object({
   template: z.string(),
   templateSha256: z.string(),
   launchUrl: z.string().url().optional(),
+  launchStatus: z
+    .enum([
+      "READY",
+      "EXTENDED_URL",
+      "PUBLISH_FAILED",
+      "VERIFICATION_FAILED",
+      "SIGNING_FAILED",
+      "URL_TOO_LONG",
+    ])
+    .optional(),
   expiresInSeconds: z.number().int().positive().optional(),
   planningWindow: planningWindow.optional(),
   stackUpdateRequired: z.boolean().optional(),
@@ -84,6 +94,72 @@ const authorizationSchema = z.object({
 
 type Authorization = z.infer<typeof authorizationSchema>;
 type Execution = z.infer<typeof executionSchema>;
+
+const launchErrors = {
+  PUBLISH_FAILED: "Navigan could not store the private template.",
+  VERIFICATION_FAILED: "Navigan could not verify the stored template.",
+  SIGNING_FAILED: "Navigan could not sign the private AWS link.",
+  URL_TOO_LONG: "The private link exceeds the AWS template URL limit.",
+};
+
+// Keep the SDK signature intact. Only offer a dedicated planning link for
+// this account, stack, template digest and a single immutable S3 version.
+function verifiedPlanLink(auth: Authorization, url: URL) {
+  const prefix = "#/stacks/create/review?";
+  if (url.search !== "?region=" + auth.region || !url.hash.startsWith(prefix))
+    return false;
+  const params = new URLSearchParams(url.hash.slice(prefix.length));
+  const inner = params.get("templateURL");
+  if (
+    params.size !== 2 ||
+    params.get("stackName") !== auth.stackName ||
+    !inner ||
+    inner.length > 5120 ||
+    !inner.startsWith("https://") ||
+    inner.length > 1024 !== (auth.launchStatus === "EXTENDED_URL") ||
+    auth.expiresInSeconds !== 600
+  )
+    return false;
+  let source: URL;
+  try {
+    source = new URL(inner);
+  } catch {
+    return false;
+  }
+  const query = source.searchParams;
+  const path = source.pathname.split("/");
+  return (
+    !source.username &&
+    !source.password &&
+    !source.port &&
+    !source.hash &&
+    /^[a-z0-9-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/.test(source.hostname) &&
+    path.length === 7 &&
+    path[1] === "bootstrap" &&
+    path[2] === "authorization" &&
+    path[3] === auth.accountId &&
+    /^BBL-[a-f0-9]{32}$/.test(path[4]) &&
+    path[5] === "plan" &&
+    path[6] === auth.templateSha256 + ".json" &&
+    /^[a-f0-9]{64}$/.test(auth.templateSha256) &&
+    new Set(query.keys()).size === query.size &&
+    !!query.get("versionId") &&
+    query.get("versionId") !== "null" &&
+    query.get("X-Amz-Algorithm") === "AWS4-HMAC-SHA256" &&
+    query.get("X-Amz-Expires") === String(auth.expiresInSeconds) &&
+    !!query.get("X-Amz-Signature")
+  );
+}
+
+function launchMessage(auth: Authorization) {
+  const code = auth.launchStatus;
+  if (code && code !== "READY" && code !== "EXTENDED_URL")
+    return launchErrors[code];
+  return auth.launchUrl
+    ? "Navigan could not verify the AWS link for this request."
+    : "Navigan did not receive a private AWS link.";
+}
+
 type Action = { action: string; version: number; [key: string]: unknown };
 
 // Re-render at an existing server deadline, including when a background tab returns.
@@ -161,6 +237,7 @@ export function GovernedBootstrap({
       request: string;
       version: number;
       linkUntil?: number;
+      attempt: number;
     }
   >();
   const authorization =
@@ -192,37 +269,54 @@ export function GovernedBootstrap({
   const mutation = useMutation({
     mutationFn: async (action: Action): Promise<Authorization | Execution> => {
       const raw = (await apiClient.post(base, action)).data;
-      return action.action === "authorization"
-        ? parseResponse(authorizationSchema, raw)
-        : parseResponse(executionSchema, raw);
+      if (action.action !== "authorization")
+        return parseResponse(executionSchema, raw);
+      const result = parseResponse(authorizationSchema, raw);
+      if (
+        result.accountId !== accountId ||
+        result.region !== region ||
+        (dedicatedEnvironment &&
+          result.phase === "PLAN" &&
+          result.stackName !== "NaviganBootstrapPlan-" + requestId.slice(4)) ||
+        result.phase !==
+          (query.data?.status === "AWAITING_APPLY_AUTHORIZATION"
+            ? "APPLY"
+            : "PLAN") ||
+        (dedicatedEnvironment &&
+          !query.data?.dedicatedApply &&
+          result.phase !== "PLAN")
+      )
+        throw new ApiError(
+          "Authorization details changed. Refresh request status.",
+          409,
+          "AUTHORIZATION_MISMATCH",
+        );
+      return result;
+    },
+    onMutate: (action) => {
+      if (action.action === "authorization") {
+        setConfirmed(false);
+        setCopyNotice("");
+      }
+    },
+    onError: (_, action) => {
+      if (action.action === "authorization") setAuthorization(undefined);
     },
     onSuccess: (result, action) => {
       if ("template" in result) {
-        if (
-          result.accountId !== accountId ||
-          result.region !== region ||
-          (dedicatedEnvironment &&
-            result.phase === "PLAN" &&
-            result.stackName !==
-              "NaviganBootstrapPlan-" + requestId.slice(4)) ||
-          result.phase !==
-            (query.data?.status === "AWAITING_APPLY_AUTHORIZATION"
-              ? "APPLY"
-              : "PLAN") ||
-          (dedicatedEnvironment &&
-            !query.data?.dedicatedApply &&
-            result.phase !== "PLAN")
-        )
-          return;
-        setCopyNotice("");
-        setAuthorization({
+        setAuthorization((previous) => ({
           ...result,
+          attempt:
+            previous?.request === requestId &&
+            previous.version === action.version
+              ? previous.attempt + 1
+              : 1,
           request: requestId,
           version: action.version,
           linkUntil: result.expiresInSeconds
             ? Date.now() + result.expiresInSeconds * 1000
             : undefined,
-        });
+        }));
         setConfirmed(false);
       } else {
         setAuthorization(undefined);
@@ -401,22 +495,21 @@ export function GovernedBootstrap({
     }
   }
   const url = launch ? new URL(launch) : undefined;
-  const quickCreate = "#/stacks/create/review?";
-  const params = new URLSearchParams(url?.hash.slice(quickCreate.length));
+  const preparing =
+    mutation.isPending && mutation.variables.action === "authorization";
   const validLaunch =
     launch &&
     url &&
     !url.username &&
     !url.password &&
-    !authorization?.stackUpdateRequired &&
+    !authorization.stackUpdateRequired &&
+    (!authorization.launchStatus ||
+      ["READY", "EXTENDED_URL"].includes(authorization.launchStatus)) &&
     url.origin === awsConsole &&
     url.pathname === "/cloudformation/home" &&
     (!dedicatedEnvironment ||
       authorization.phase !== "PLAN" ||
-      (url.searchParams.get("region") === region &&
-        url.hash.startsWith(quickCreate) &&
-        params.get("stackName") === authorization.stackName &&
-        params.get("templateURL")?.startsWith("https://")));
+      verifiedPlanLink(authorization, url));
   const renewal = state.freshPlanReview;
   const independent = reviewer !== requester && reviewer !== cert?.planActor;
   return (
@@ -815,11 +908,15 @@ export function GovernedBootstrap({
                   the customer administrator.
                 </p>
               )}
-            {!authorization ||
-            authorization.phase !==
-              (state.status === "AWAITING_PLAN_AUTHORIZATION"
-                ? "PLAN"
-                : "APPLY") ? (
+            {preparing ? (
+              <p role="status">
+                Preparing a private AWS link for this request…
+              </p>
+            ) : !authorization ||
+              authorization.phase !==
+                (state.status === "AWAITING_PLAN_AUTHORIZATION"
+                  ? "PLAN"
+                  : "APPLY") ? (
               <Button
                 type="button"
                 disabled={busy || !!expired}
@@ -857,12 +954,21 @@ export function GovernedBootstrap({
                           </Button>
                         )}
                     </div>
-                    <p className="muted">
-                      The administrator reviews the prefilled stack and chooses
-                      Create stack.
+                    <p className="muted" role="status">
+                      {authorization.attempt > 1 && "New link ready. "}
+                      The AWS administrator reviews the prefilled stack and
+                      chooses Create stack.
                       {authorization.linkUntil &&
                         ` This private link expires by ${localTime(new Date(authorization.linkUntil).toISOString())}.`}
                     </p>
+                    {authorization.launchStatus === "EXTENDED_URL" && (
+                      <p className="muted">
+                        This private link is longer than the AWS console’s
+                        documented limit. If AWS declines it, keep the draft and
+                        contact Navigan support. No IAM edits are needed to
+                        retry.
+                      </p>
+                    )}
                   </>
                 ) : (
                   <>
@@ -873,44 +979,56 @@ export function GovernedBootstrap({
                       </p>
                     ) : (
                       !authorization.stackUpdateRequired && (
-                        <p>
-                          Quick launch is unavailable. The authorized AWS
-                          administrator can upload this template directly in
-                          CloudFormation.
-                        </p>
+                        <div role="status" className="notice">
+                          <strong>
+                            {authorization.attempt > 1
+                              ? `Retry ${authorization.attempt - 1} did not produce a link.`
+                              : "Quick launch is unavailable."}
+                          </strong>{" "}
+                          {launchMessage(authorization)}{" "}
+                          {authorization.attempt > 1 ||
+                          authorization.launchStatus === "URL_TOO_LONG"
+                            ? "Keep this draft and contact Navigan support. Do not share the template or link."
+                            : "Retry with this request. No customer IAM changes are needed to retry."}
+                        </div>
                       )
                     )}
-                    <div className="cloud-account-row-actions">
-                      {!linkEnded && (
-                        <Button
-                          variant="secondary"
-                          type="button"
-                          onClick={upload}
-                        >
-                          <Download size={16} /> Download authorization template
-                        </Button>
-                      )}
-                      {!authorization.stackUpdateRequired && (
+                    {authorization.stackUpdateRequired ? (
+                      <Button
+                        variant="secondary"
+                        type="button"
+                        onClick={upload}
+                      >
+                        <Download size={16} /> Download authorization template
+                      </Button>
+                    ) : (
+                      authorization.launchStatus !== "URL_TOO_LONG" && (
                         <Button
                           type="button"
                           disabled={busy}
-                          variant={linkEnded ? "primary" : "secondary"}
                           onClick={() => run("authorization")}
                         >
                           {linkEnded
                             ? "Refresh authorization link"
                             : "Retry quick launch"}
                         </Button>
-                      )}
-                    </div>
+                      )
+                    )}
                   </>
                 )}
                 <details
                   className="onboarding-finding-group"
-                  open={!validLaunch || undefined}
+                  open={
+                    authorization.stackUpdateRequired ||
+                    (!validLaunch && !authorization.launchStatus) ||
+                    undefined
+                  }
                 >
                   <summary>
-                    Browser upload instructions <ChevronDown size={16} />
+                    {authorization.stackUpdateRequired
+                      ? "Update the existing stack"
+                      : "Alternative for administrators with upload access"}{" "}
+                    <ChevronDown size={16} />
                   </summary>
                   {authorization.stackUpdateRequired ? (
                     <p>
@@ -922,6 +1040,7 @@ export function GovernedBootstrap({
                   ) : (
                     <>
                       <p>
+                        Only use this option if you already have upload access.
                         In CloudFormation, choose Upload a template file. Review
                         the IAM resources and use this stack name.
                       </p>
@@ -929,15 +1048,13 @@ export function GovernedBootstrap({
                         {authorization.stackName}
                       </code>
                       <div className="cloud-account-row-actions">
-                        {validLaunch && (
-                          <Button
-                            variant="secondary"
-                            type="button"
-                            onClick={upload}
-                          >
-                            Download template instead
-                          </Button>
-                        )}
+                        <Button
+                          variant="secondary"
+                          type="button"
+                          onClick={upload}
+                        >
+                          <Download size={16} /> Download authorization template
+                        </Button>
                         <Button
                           type="button"
                           variant="secondary"
