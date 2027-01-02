@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import json
 import os
 from unittest.mock import Mock
 import uuid
@@ -21,7 +22,7 @@ from navigan.modules.environment_management.bootstrap_contract import (
     dedicated_names,
     digest,
 )
-from navigan.modules.environment_management.bootstrap_spec import spec, resource_facts
+from navigan.modules.environment_management.bootstrap_spec import ECR_PULL_ONLY, spec, resource_facts
 from test_environment_integration import parent, call
 from test_governed_bootstrap_db_integration import create_scope
 
@@ -31,7 +32,9 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("execution", ["preview", "apply", "reject", "failure", "expired"])
+@pytest.mark.parametrize("execution", [
+    "preview", "apply", "reject", "failure", "expired", "unsupported", "conflict", "mismatch", "wrong_scope",
+])
 def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypatch, execution):
     owner = "900000000000"
     account = str(uuid.uuid4().int % 10**12).zfill(12)
@@ -42,8 +45,15 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
     role = f"arn:aws:iam::{account}:role/NaviganDiscoveryRole"
     region = "ap-south-1"
     artifacts = Mock(s3=None)
-    artifacts.new_secret.return_value = ({"arn": "synthetic"}, "x" * 64)
-    artifacts.read_secret.return_value = "x" * 64
+    tokens = {}
+
+    def create_secret(account_id, lineage, purpose, *, token):
+        assert account_id == account and purpose not in tokens
+        tokens[purpose] = token
+        return {"arn": purpose, "version": "test-version"}, token
+
+    artifacts.new_secret.side_effect = create_secret
+    artifacts.read_secret.side_effect = lambda ref: tokens[ref["arn"]]
     artifacts.write.return_value = ("v1", "a" * 64)
     monkeypatch.setattr(control, "PlatformArtifacts", lambda *args: artifacts)
     release = {
@@ -254,6 +264,16 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
             }
             for item in document["resource"]["aws_iam_role_policy_attachment"].values()
         }
+        records[ECR_PULL_ONLY] = {
+            "version": "v2",
+            "document": {"Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": ["ecr:GetAuthorizationToken", "ecr:BatchGetImage",
+                                               "ecr:GetDownloadUrlForLayer", "ecr:BatchImportUpstreamImage"],
+                 "Resource": "*"},
+                {"Effect": "Allow", "Action": ["signin:CreateBearerToken"],
+                 "Resource": "*" if execution == "unsupported" else "arn:aws:signin:*:*:service-principal/ecr.amazonaws.com"},
+            ]},
+        }
         expires = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=40)).isoformat()
         cert = PlanCertificate(
             d.binding.identity, "b" * 64, "c" * 64, "plan-v1", len(facts), expires, digest(records)
@@ -314,10 +334,66 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
         assert approved[1]["status"] == "AWAITING_APPLY_AUTHORIZATION"
         assert post(first, "start", 6)[0] == 409
         assert call("POST", path, {"action": "authorization", "version": 6}, actor="pa")[0] == 409
+        if execution == "conflict":
+            artifacts.new_secret.side_effect = ClientError(
+                {"Error": {"Code": "ResourceExistsException", "Message": "sensitive metadata"}}, "CreateSecret")
+        if execution == "mismatch":
+            artifacts.read_secret.side_effect = lambda ref: "0" * 64
+        if execution == "wrong_scope":
+            original_template = control.apply_template
+
+            def wrong_scope(*args, **kwargs):
+                template = original_template(*args, **kwargs)
+                template["Resources"]["UnexpectedRole"] = {"Type": "AWS::IAM::Role"}
+                return template
+
+            monkeypatch.setattr(control, "apply_template", wrong_scope)
         grant = post(first, "authorization", 6)
+        errors = {
+            "unsupported": "UNSUPPORTED_NODE_POLICY_ACTION",
+            "conflict": "BOOTSTRAP_AUTHORIZATION_CONFLICT",
+            "mismatch": "BOOTSTRAP_SECRET_MISMATCH",
+            "wrong_scope": "GRANT_RESOURCE_SCOPE_MISMATCH",
+        }
+        if execution in errors:
+            assert grant[0] == 409
+            assert grant[1]["error"]["code"] == errors[execution]
+            assert "Keep the draft" in grant[1]["error"]["message"]
+            assert "sensitive metadata" not in str(grant[1])
+            assert artifacts.new_secret.call_count == (2 if execution in {"conflict", "mismatch"} else 1)
+            assert ("apply-authorization" in tokens) == (execution == "mismatch")
+            assert all(token not in str(grant[1]) for token in tokens.values())
+            assert len(dispatches) == 1
+            with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+                assert not db.execute(
+                    "SELECT 1 FROM environment_management.bootstrap_execution_authorizations "
+                    "WHERE request_id=%s AND phase='APPLY'", [first["requestId"]]).fetchone()
+            assert call("GET", path)[1]["status"] == "AWAITING_APPLY_AUTHORIZATION"
+            return
         assert grant[0] == 200, grant
+        assert post(first, "authorization", 6)[1] == grant[1]
+        assert artifacts.new_secret.call_count == 2
+        template = json.loads(grant[1]["template"])
+        assert tokens["apply-authorization"] in grant[1]["template"]
+        assert tokens["plan-authorization"] not in grant[1]["template"]
+        assert set(template["Resources"]) == {"ApplyRole", "NodeBoundary"}
+        boundary = template["Resources"]["NodeBoundary"]["Properties"]["PolicyDocument"]
+        assert "signin:" not in str(boundary) and "ecr:BatchGetImage" in str(boundary)
+        assert boundary["Statement"][-1]["Effect"] == "Deny"
+        assert "signin:CreateBearerToken" not in boundary["Statement"][-1]["NotAction"]
         assert grant[1]["phase"] == "APPLY"
         assert "ProvisioningBoundary" not in grant[1]["template"]
+        with monkeypatch.context() as m:
+            cutoff = datetime.fromisoformat(done[1]["certificate"]["expiresAt"]) - control.DISPATCH_MARGIN
+
+            def at_cutoff(self, *args, **kwargs):
+                init(self, *args, clock=lambda: cutoff, **kwargs)
+
+            m.setattr(control.GovernedBootstrap, "__init__", at_cutoff)
+            assert post(first, "authorization", 6)[1]["error"]["code"] == "BOOTSTRAP_GRANT_EXPIRED"
+            late = post(first, "confirm", 6, templateSha256=grant[1]["templateSha256"], confirmed=True)
+            assert late[0] == 409 and late[1]["error"]["code"] == "BOOTSTRAP_GRANT_EXPIRED"
+            assert len(dispatches) == 1 and artifacts.new_secret.call_count == 2
         assert post(first, "confirm", 6, templateSha256=auth[1]["templateSha256"], confirmed=True)[0] == 409
         assert (
             post(first, "confirm", 6, templateSha256=grant[1]["templateSha256"], confirmed=True)[1]["status"]
@@ -328,6 +404,15 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
         assert post(first, "start", 7)[0] == 409
         assert len(dispatches) == 2 and dispatches[1].phase == "APPLY"
         staged = artifacts.write.call_args.args[1]
+        # The worker rebuilds the same authorization from the unmodified certified snapshot.
+        assert "signin:CreateBearerToken" in str(staged["managedPolicyRecords"][ECR_PULL_ONLY])
+        rebuilt = control.apply_template(
+            d.binding, spec(staged["request"], {}, None, None, control.PROVIDER_VERSION),
+            staged["managedPolicyRecords"], dispatches[1].worker_role_arn, tokens["apply-authorization"],
+            datetime.fromisoformat(staged["grantIssuedAt"]), datetime.fromisoformat(staged["grantExpiresAt"]),
+            dedicated=True,
+        )
+        assert digest(rebuilt) == staged["grantTemplateSha256"] == grant[1]["templateSha256"]
         assert staged["planAttemptId"] == d.attempt_id and staged["certificate"]["plan_sha256"] == "b" * 64
         assert not staged["provisioningSecret"]
         key_arn = f"arn:aws:kms:{region}:{account}:key/{uuid.uuid4()}"

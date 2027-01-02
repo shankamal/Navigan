@@ -307,6 +307,12 @@ def execute(event, principal, correlation, tx=transaction):
                 if not re.fullmatch(r"[A-Z0-9_]{1,100}", code):
                     code = "BOOTSTRAP_VALIDATION_FAILED"
                 messages = {
+                    "UNSUPPORTED_NODE_POLICY_ACTION": "Navigan cannot validate the node policy for this plan. Keep the draft and contact Navigan support. No customer IAM edits are needed.",
+                    "INVALID_MANAGED_POLICY": "The recorded AWS policy could not be verified. Keep the draft and contact Navigan support.",
+                    "BOOTSTRAP_AUTHORIZATION_CONFLICT": "An authorization secret already exists without a matching grant. Keep the draft and contact Navigan support before retrying.",
+                    "BOOTSTRAP_SECRET_MISMATCH": "Navigan could not verify the saved authorization. Keep the draft and contact Navigan support before retrying.",
+                    "GRANT_RESOURCE_SCOPE_MISMATCH": "The authorization template differs from the approved resources. Keep the draft and contact Navigan support.",
+                    "BOOTSTRAP_RELEASE_CHANGED": "The bootstrap release changed. Keep this draft and contact Navigan support before requesting a fresh plan.",
                     "SHARED_INVENTORY_CHANGED": "Shared resources have changed. Ask the AWS administrator to review them.",
                     "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED": "This plan cannot be renewed. Refresh its status and ask the Platform Architect to review it.",
                     "BOOTSTRAP_STATE_ALREADY_EXISTS": "Terraform state already exists. Ask the Platform Architect to review it.",

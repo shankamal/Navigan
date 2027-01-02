@@ -64,10 +64,10 @@ def _check_signed_url(signed, bucket, region, key, version):
             "AUTHORIZATION_LINK_INVALID")
 
 
-def authorization_response(s3, *, binding, phase, template, expected_digest, dedicated_plan=False,
-                           bucket, bucket_owner, kms_key_arn, dedicated_resources=None):
-    require(phase in {"PLAN", "APPLY"} and digest(template) == expected_digest,
-            "GRANT_TEMPLATE_MISMATCH")
+def validate_authorization(*, binding, phase, template,
+                           bucket_owner, kms_key_arn, dedicated_resources=None):
+    """Validate grant scope and return the digest to bind to this exact template."""
+    require(phase in {"PLAN", "APPLY"}, "GRANT_TEMPLATE_MISMATCH")
     require(re.fullmatch(r"[0-9]{12}", bucket_owner) and bucket_owner != binding.account_id
             and kms_key_arn.split(":")[4] == bucket_owner, "AUTHORIZATION_STORAGE_SCOPE_MISMATCH")
     resources = template.get("Resources", {})
@@ -83,6 +83,14 @@ def authorization_response(s3, *, binding, phase, template, expected_digest, ded
     require(role.get("Type") == "AWS::IAM::Role"
             and role.get("Properties", {}).get("RoleName") == binding.role_arn(phase).rsplit("/", 1)[1]
             and role.get("Condition") == "ExpectedAccountAndRegion", "GRANT_ROLE_SCOPE_MISMATCH")
+    return digest(template)
+
+
+def authorization_response(s3, *, binding, phase, template, expected_digest, dedicated_plan=False,
+                           bucket, bucket_owner, kms_key_arn, dedicated_resources=None):
+    actual_digest = validate_authorization(binding=binding, phase=phase, template=template, bucket_owner=bucket_owner,
+                                           kms_key_arn=kms_key_arn, dedicated_resources=dedicated_resources)
+    require(actual_digest == expected_digest, "GRANT_TEMPLATE_MISMATCH")
     name = "NaviganBootstrap" + phase.title() + "-" + binding.request_id[4:]
     result = {"phase": phase, "accountId": binding.account_id, "region": binding.region,
               "stackName": name, "template": json.dumps(template, indent=2) + "\n",
@@ -101,7 +109,8 @@ def authorization_response(s3, *, binding, phase, template, expected_digest, ded
         signed = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key, "VersionId": version},
                                             ExpiresIn=LINK_SECONDS)
         extended = len(signed) > CONSOLE_URL_LIMIT
-        if extended and (not dedicated_plan or phase != "PLAN" or len(signed) > TEMPLATE_URL_LIMIT):
+        dedicated = dedicated_plan if phase == "PLAN" else bool(dedicated_resources)
+        if extended and (not dedicated or len(signed) > TEMPLATE_URL_LIMIT):
             return {**result, "launchStatus": "URL_TOO_LONG"}
         _check_signed_url(signed, bucket, kms_key_arn.split(":")[3], key, version)
     except Exception:

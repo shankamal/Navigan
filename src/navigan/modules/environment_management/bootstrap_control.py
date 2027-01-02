@@ -15,13 +15,14 @@ import secrets
 import uuid
 
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from .bootstrap_contract import Binding, BootstrapContractError, PlanCertificate, digest, is_sha, require, validate_fresh_scope
 from .bootstrap_contract import dedicated_scope
 from .bootstrap_spec import spec, resource_facts
 from .bootstrap_authorization import plan_authorization_template
 from .bootstrap_apply_authorization import apply_template
-from .bootstrap_browser import authorization_response
+from .bootstrap_browser import authorization_response, validate_authorization
 from .bootstrap_dispatch import Dispatch, start, observe, validate_result
 from .bootstrap_ledger import BootstrapLedger, binding_from, certificate_from
 from .bootstrap_ownership import ownership_facts, latest_review, submit_review, registered_retirement, approved_retirement
@@ -263,8 +264,9 @@ class PlatformArtifacts:
         self.secrets = aws.client("secretsmanager", region_name=region)
         self.build = aws.client("codebuild", region_name=region)
 
-    def new_secret(self, account, lineage, purpose):
-        token = secrets.token_hex(32)
+    def new_secret(self, account, lineage, purpose, *, token=None):
+        if token is None:
+            token = secrets.token_hex(32)
         name = f"navigan/bootstrap/{account}/{lineage}/{purpose}"
         obj = self.secrets.create_secret(Name=name, SecretString=token,
                                          Tags=[{"Key": "ManagedBy", "Value": "Navigan"}])
@@ -671,8 +673,9 @@ class GovernedBootstrap:
                 "BOOTSTRAP_CERTIFICATE_CHANGED")
         return cert, certificate, attempt, evidence
 
-    def template(self, request, conn, b, inputs, document, phase, grant, managed=None):
-        value = self.artifacts.read_secret(grant["grant_secret"])
+    def template(self, request, conn, b, inputs, document, phase, grant, managed=None, *, value=None):
+        if value is None:
+            value = self.artifacts.read_secret(grant["grant_secret"])
         issued, expiry = grant["issued_at"], grant["expires_at"]
         require(self.clock() < expiry, "BOOTSTRAP_GRANT_EXPIRED")
         if phase == "PLAN":
@@ -687,6 +690,9 @@ class GovernedBootstrap:
         phase = {"AWAITING_PLAN_AUTHORIZATION": "PLAN", "AWAITING_APPLY_AUTHORIZATION": "APPLY"}.get(row["status"])
         require(phase is not None, "INVALID_BOOTSTRAP_TRANSITION")
         grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase=phase)
+        scope = dict(binding=b, phase=phase, bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"],
+                     dedicated_resources=request["missingResources"] if request.get("dedicatedApply") else None)
+        renewing = phase == "PLAN" and row["plan_generation"] > 1
         managed = None
         expires = self.clock() + timedelta(minutes=55)
         if phase == "APPLY":
@@ -694,8 +700,8 @@ class GovernedBootstrap:
             expires = min(expires, datetime.fromisoformat(cert.expires_at))
             managed = evidence["managedPolicyRecords"]
         if grant is None:
-            require(expires > self.clock() + timedelta(minutes=10), "BOOTSTRAP_CERTIFICATE_EXPIRED")
-            if phase == "PLAN" and row["plan_generation"] > 1:
+            require(expires > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_CERTIFICATE_EXPIRED")
+            if renewing:
                 previous = db.execute("SELECT a.* FROM " + SCHEMA + "bootstrap_execution_authorizations a "
                     "JOIN (SELECT request_id,plan_generation FROM " + SCHEMA + "bootstrap_expired_plan_recoveries "
                     "UNION ALL SELECT request_id,plan_generation FROM " + SCHEMA + "bootstrap_plan_renewals) r "
@@ -704,26 +710,36 @@ class GovernedBootstrap:
                     [b.request_id, row["plan_generation"] - 1]).fetchone()
                 require(previous and previous["expires_at"] <= self.clock(), "EXPIRED_PLAN_RECOVERY_NOT_ALLOWED")
                 ref = self.artifacts.renew_plan_secret(b, previous["grant_secret"], row["plan_generation"])
+                grant = {"grant_secret": ref, "issued_at": self.clock(), "expires_at": expires}
+                token = None
             else:
-                ref, _ = self.artifacts.new_secret(b.account_id, b.lineage_id, phase.lower() + "-authorization")
-            grant = {"grant_secret": ref, "issued_at": self.clock(), "expires_at": expires}
-            template = self.template(request, conn, b, inputs, document, phase, grant, managed)
-            grant["template_sha256"] = digest(template)
+                # Secrets Manager is outside this transaction. Validate the exact
+                # template in memory before creating a new authorization secret.
+                token = secrets.token_hex(32)
+                grant = {"issued_at": self.clock(), "expires_at": expires}
+            template = self.template(request, conn, b, inputs, document, phase, grant, managed, value=token)
+            grant["template_sha256"] = validate_authorization(template=template, **scope)
+            if not renewing:
+                try:
+                    ref, _ = self.artifacts.new_secret(b.account_id, b.lineage_id, phase.lower() + "-authorization",
+                                                       token=token)
+                except ClientError as error:
+                    if error.response.get("Error", {}).get("Code") == "ResourceExistsException":
+                        raise BootstrapContractError("BOOTSTRAP_AUTHORIZATION_CONFLICT") from None
+                    raise
+                require(secrets.compare_digest(self.artifacts.read_secret(ref), token), "BOOTSTRAP_SECRET_MISMATCH")
             db.execute("INSERT INTO " + SCHEMA + "bootstrap_execution_authorizations "
                        "(request_id,phase,plan_generation,grant_secret,issued_at,expires_at,template_sha256) "
                        "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s)",
                        [b.request_id, phase, row["plan_generation"], json.dumps(ref), grant["issued_at"], expires,
                         grant["template_sha256"]])
         else:
-            if phase == "PLAN" and request.get("dedicatedEnvironment"):
+            if request.get("dedicatedEnvironment"):
                 require(grant["expires_at"] > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_GRANT_EXPIRED")
             template = self.template(request, conn, b, inputs, document, phase, grant, managed)
-        renewing = phase == "PLAN" and row["plan_generation"] > 1
-        response = authorization_response(None if renewing else self.artifacts.s3, binding=b, phase=phase, template=template,
+        response = authorization_response(None if renewing else self.artifacts.s3, template=template,
                 expected_digest=grant["template_sha256"], bucket=self.release["bucket"],
-                dedicated_plan=phase == "PLAN" and bool(request.get("dedicatedEnvironment")),
-                dedicated_resources=request["missingResources"] if request.get("dedicatedApply") else None,
-                bucket_owner=self.release["owner"], kms_key_arn=self.release["kms"])
+                dedicated_plan=phase == "PLAN" and bool(request.get("dedicatedEnvironment")), **scope)
         if renewing:
             response["stackUpdateRequired"] = True
         if phase == "PLAN" and request.get("dedicatedEnvironment"):
@@ -961,7 +977,7 @@ class GovernedBootstrap:
                     grant = record(db, "bootstrap_execution_authorizations", b.request_id, phase=phase)
                     require(phase and grant and body["confirmed"] is True and grant["expires_at"] > self.clock()
                             and body["templateSha256"] == grant["template_sha256"], "BOOTSTRAP_GRANT_NOT_CONFIRMED")
-                    if dedicated and phase == "PLAN":
+                    if dedicated:
                         require(grant["expires_at"] > self.clock() + DISPATCH_MARGIN, "BOOTSTRAP_GRANT_EXPIRED")
                     ledger.confirm_authorization(phase, row["version"], grant["template_sha256"])
                 if action == "start":

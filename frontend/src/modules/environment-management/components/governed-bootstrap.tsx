@@ -102,9 +102,9 @@ const launchErrors = {
   URL_TOO_LONG: "The private link exceeds the AWS template URL limit.",
 };
 
-// Keep the SDK signature intact. Only offer a dedicated planning link for
+// Keep the SDK signature intact. Only offer a dedicated link for
 // this account, stack, template digest and a single immutable S3 version.
-function verifiedPlanLink(auth: Authorization, url: URL) {
+function verifiedDedicatedLink(auth: Authorization, url: URL) {
   const prefix = "#/stacks/create/review?";
   if (url.search !== "?region=" + auth.region || !url.hash.startsWith(prefix))
     return false;
@@ -139,7 +139,7 @@ function verifiedPlanLink(auth: Authorization, url: URL) {
     path[2] === "authorization" &&
     path[3] === auth.accountId &&
     /^BBL-[a-f0-9]{32}$/.test(path[4]) &&
-    path[5] === "plan" &&
+    path[5] === auth.phase.toLowerCase() &&
     path[6] === auth.templateSha256 + ".json" &&
     /^[a-f0-9]{64}$/.test(auth.templateSha256) &&
     new Set(query.keys()).size === query.size &&
@@ -276,8 +276,11 @@ export function GovernedBootstrap({
         result.accountId !== accountId ||
         result.region !== region ||
         (dedicatedEnvironment &&
-          result.phase === "PLAN" &&
-          result.stackName !== "NaviganBootstrapPlan-" + requestId.slice(4)) ||
+          result.stackName !==
+            (result.phase === "PLAN"
+              ? "NaviganBootstrapPlan-"
+              : "NaviganBootstrapApply-") +
+              requestId.slice(4)) ||
         result.phase !==
           (query.data?.status === "AWAITING_APPLY_AUTHORIZATION"
             ? "APPLY"
@@ -507,9 +510,7 @@ export function GovernedBootstrap({
       ["READY", "EXTENDED_URL"].includes(authorization.launchStatus)) &&
     url.origin === awsConsole &&
     url.pathname === "/cloudformation/home" &&
-    (!dedicatedEnvironment ||
-      authorization.phase !== "PLAN" ||
-      verifiedPlanLink(authorization, url));
+    (!dedicatedEnvironment || verifiedDedicatedLink(authorization, url));
   const renewal = state.freshPlanReview;
   const independent = reviewer !== requester && reviewer !== cert?.planActor;
   return (
@@ -937,22 +938,21 @@ export function GovernedBootstrap({
                       >
                         <ExternalLink size={16} /> Authorize in AWS console
                       </a>
-                      {dedicatedEnvironment &&
-                        authorization.phase === "PLAN" && (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              void copyForAdmin(
-                                launch,
-                                "Private link copied. Share only with the authorized AWS administrator.",
-                              )
-                            }
-                          >
-                            Copy authorization link
-                          </Button>
-                        )}
+                      {dedicatedEnvironment && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void copyForAdmin(
+                              launch,
+                              "Private link copied. Share only with the authorized AWS administrator.",
+                            )
+                          }
+                        >
+                          Copy authorization link
+                        </Button>
+                      )}
                     </div>
                     <p className="muted" role="status">
                       {authorization.attempt > 1 && "New link ready. "}
@@ -1091,8 +1091,9 @@ export function GovernedBootstrap({
                 {copyNotice && !linkEnded && <p role="status">{copyNotice}</p>}
                 {!authorization.stackUpdateRequired && (
                   <p>
-                    Confirm only after AWS shows CREATE_COMPLETE for this stack
-                    and its role.
+                    {authorization.phase === "APPLY"
+                      ? "Confirm only after AWS shows CREATE_COMPLETE for the stack, the Apply role and any required permissions boundaries."
+                      : "Confirm only after AWS shows CREATE_COMPLETE for this stack and its role."}
                   </p>
                 )}
                 <label>

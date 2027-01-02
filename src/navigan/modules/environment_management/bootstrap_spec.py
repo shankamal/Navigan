@@ -14,9 +14,8 @@ from .bootstrap_contract import dedicated_scope, digest, require
 AWS = "registry.terraform.io/hashicorp/aws"
 POLICY_PREFIX = "arn:aws:iam::aws:policy/"
 CLUSTER_POLICY = POLICY_PREFIX + "AmazonEKSClusterPolicy"
-NODE_POLICIES = tuple(POLICY_PREFIX + name for name in (
-    "AmazonEKSWorkerNodePolicy", "AmazonEC2ContainerRegistryPullOnly", "AmazonEKS_CNI_Policy",
-))
+ECR_PULL_ONLY = POLICY_PREFIX + "AmazonEC2ContainerRegistryPullOnly"
+NODE_POLICIES = (POLICY_PREFIX + "AmazonEKSWorkerNodePolicy", ECR_PULL_ONLY, POLICY_PREFIX + "AmazonEKS_CNI_Policy")
 ROLE_KEYS = ("EKS_CLUSTER_ROLE", "EKS_NODE_ROLE", "PROVISIONING_ROLE")
 ROLE_LABELS = ("cluster", "node", "provisioning")
 
@@ -364,6 +363,16 @@ def provisioning_boundary(document, account, region):
     return result
 
 
+def _ecr_token_statement(statement):
+    # PullOnly v2 includes a separate ECR sign-in grant. Recognize its exact
+    # shape only. Never copy it into the boundary or the Deny exception list.
+    target = "arn:aws:signin:*:*:service-principal/ecr.amazonaws.com"
+    return (set(statement) == {"Effect", "Action", "Resource"}
+            and statement["Effect"] == "Allow"
+            and statement["Action"] in ("signin:CreateBearerToken", ["signin:CreateBearerToken"])
+            and statement["Resource"] in (target, [target]))
+
+
 def node_boundary(managed_documents):
     require(set(managed_documents) == set(NODE_POLICIES), "INVALID_NODE_POLICY_SET")
     statements = []
@@ -372,7 +381,12 @@ def node_boundary(managed_documents):
         document = record["document"]
         require(document.get("Version") == "2012-10-17" and re.fullmatch(r"v[1-9][0-9]*", record["version"]),
                 "INVALID_MANAGED_POLICY")
+        omitted_token = False
         for statement in document["Statement"]:
+            if arn == ECR_PULL_ONLY and record["version"] == "v2" and _ecr_token_statement(statement):
+                require(not omitted_token and len(document["Statement"]) > 1, "INVALID_MANAGED_POLICY")
+                omitted_token = True
+                continue
             # The EKS node policies are allow-only. Never expand a future
             # unexpected IAM write or role assumption into a boundary.
             require(statement.get("Effect") == "Allow" and "NotAction" not in statement
