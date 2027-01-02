@@ -13,7 +13,7 @@ import test_governed_bootstrap_contract as fixtures
 from navigan.modules.environment_management.bootstrap_contract import BootstrapContractError, digest, PlanCertificate
 from navigan.modules.environment_management.bootstrap_spec import (
     CLUSTER_POLICY, NODE_POLICIES, allow, policy, spec, certify_resource_projection, js,
-    boundary_arn, provisioning_boundary,
+    boundary_arn, provisioning_boundary, node_boundary, ECR_PULL_ONLY,
 )
 from navigan.modules.environment_management.bootstrap_apply_authorization import apply_template
 
@@ -148,6 +148,48 @@ class ExecutorTests(unittest.TestCase):
                           boundary_arn(self.account, self.binding.request_id, "provisioning")})
         self.assertLess(len(js(resources["ProvisioningBoundary"]["Properties"]["PolicyDocument"])), 6145)
         self.assertLess(len(js(resources["ApplyRole"]["Properties"]["Policies"][0]["PolicyDocument"])), 10241)
+
+    def test_ecr_v2_preserves_effective_node_boundary_and_signed_records(self):
+        nodes = {k: self.managed[k] for k in NODE_POLICIES}
+        before = node_boundary(nodes)
+        target = "arn:aws:signin:*:*:service-principal/ecr.amazonaws.com"
+        record = nodes[ECR_PULL_ONLY]
+        record["version"] = "v2"
+        record["document"]["Statement"].append(allow(["signin:CreateBearerToken"], target))
+        original = deepcopy(nodes)
+        self.assertEqual(node_boundary(nodes), before)
+        boundary = self.template()["Resources"]["NodeBoundary"]["Properties"]["PolicyDocument"]
+        self.assertEqual(boundary, before)
+        self.assertNotIn("signin:", js(boundary))
+        self.assertEqual(nodes, original)
+        token = record["document"]["Statement"][-1]
+        for statements in ([token], [allow("ecr:GetAuthorizationToken"), token, token]):
+            record["document"]["Statement"] = statements
+            with self.assertRaisesRegex(BootstrapContractError, "INVALID_MANAGED_POLICY"):
+                node_boundary(nodes)
+
+    def test_bearer_token_exception_is_source_version_and_resource_specific(self):
+        target = "arn:aws:signin:*:*:service-principal/ecr.amazonaws.com"
+        token = "signin:CreateBearerToken"
+        for source, version, extra in (
+            (ECR_PULL_ONLY, "v1", allow([token], target)),
+            (ECR_PULL_ONLY, "v3", allow([token], target)),
+            (NODE_POLICIES[0], "v2", allow([token], target)),
+            (NODE_POLICIES[2], "v2", allow([token], target)),
+            (ECR_PULL_ONLY, "v2", allow([token], "*")),
+            (ECR_PULL_ONLY, "v2", allow([token], [target, "*"])),
+            (ECR_PULL_ONLY, "v2", allow([token], target + ".other")),
+            (ECR_PULL_ONLY, "v2", allow([token, "iam:PassRole"], target)),
+            (ECR_PULL_ONLY, "v2", allow(["signin:*"], target)),
+            (ECR_PULL_ONLY, "v2", allow([token], target, Condition={})),
+            (ECR_PULL_ONLY, "v2", {**allow([token], target), "Effect": "Deny"}),
+        ):
+            with self.subTest(source=source, version=version, statement=extra):
+                nodes = deepcopy({k: self.managed[k] for k in NODE_POLICIES})
+                nodes[source]["version"] = version
+                nodes[source]["document"]["Statement"].append(extra)
+                with self.assertRaises(BootstrapContractError):
+                    node_boundary(nodes)
 
     def test_unapproved_managed_policy_action_rejected(self):
         self.managed[NODE_POLICIES[0]]["document"] = policy([allow("iam:CreateUser")])

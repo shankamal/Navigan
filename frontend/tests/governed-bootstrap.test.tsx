@@ -980,3 +980,98 @@ it("explains a mismatched retry without keeping stale confirmation", async () =>
   ).toBeVisible();
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
+
+const applyStack = "NaviganBootstrapApply-" + requestId.slice(4);
+const applySource = signedTemplate.replace("/plan/", "/apply/");
+
+async function openApplyAuthorization(inner: string, stackName = applyStack) {
+  const launchUrl = consoleLink(inner).replace(
+    planTemplate.stackName,
+    stackName,
+  );
+  vi.spyOn(apiClient, "get").mockResolvedValue({
+    data: { ...executable, status: "AWAITING_APPLY_AUTHORIZATION" },
+  });
+  const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      accountId,
+      region,
+      phase: "APPLY",
+      stackName,
+      template: "{}",
+      templateSha256: planTemplate.templateSha256,
+      launchUrl,
+      expiresInSeconds: 600,
+      launchStatus: inner.length > 1024 ? "EXTENDED_URL" : "READY",
+    },
+  });
+  mount("engineer", "pa", "Retail");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  return { post, launchUrl };
+}
+
+it.each([1024, 1025, 5120])(
+  "offers a verified dedicated Apply link of length %i without confirming or starting",
+  async (size) => {
+    const { post, launchUrl } = await openApplyAuthorization(
+      applySource.padEnd(size, "p"),
+    );
+    const link = await screen.findByRole("link", {
+      name: "Authorize in AWS console",
+    });
+    expect(link).toHaveAttribute("href", launchUrl);
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      screen.getByRole("button", { name: "Copy authorization link" }),
+    ).toBeVisible();
+    expect(!!screen.queryByText(/longer than/)).toBe(size > 1024);
+    expect(
+      screen.getByText(
+        /the Apply role and any required permissions boundaries/,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Confirm customer authorization" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][1]).toEqual({
+      action: "authorization",
+      version: 7,
+    });
+  },
+);
+
+it.each([
+  signedTemplate,
+  applySource.replace(accountId, "999999999999"),
+  applySource.replace(planTemplate.templateSha256, "c".repeat(64)),
+  applySource.replace("version-1", "null"),
+  applySource + "&versionId=another",
+  applySource.padEnd(5121, "x"),
+])("refuses an invalid dedicated Apply link (%#)", async (inner) => {
+  await openApplyAuthorization(inner);
+  expect(
+    await screen.findByText(/could not verify the AWS link/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("link", { name: "Authorize in AWS console" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Copy authorization link" }),
+  ).toBeNull();
+});
+
+it("rejects a dedicated Apply response for a different stack even if the link matches it", async () => {
+  await openApplyAuthorization(applySource, planTemplate.stackName);
+  expect(
+    await screen.findByText(/Authorization details changed/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("link", { name: "Authorize in AWS console" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Confirm customer authorization" }),
+  ).toBeNull();
+});

@@ -444,6 +444,10 @@ main#main-content
   height: auto;
   min-height: 36px;
 }
+.env-v2-strategy ~ .wizard-bootstrap-status section .cloud-account-row-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
 .env-v2-strategy ~ .wizard-bootstrap-status section details {
   width: 100%;
 }

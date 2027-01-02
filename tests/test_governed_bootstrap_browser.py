@@ -120,6 +120,34 @@ class BrowserTests(unittest.TestCase):
                     self.assertEqual(parse_qs(urlsplit(inner).query)["versionId"], [version])
                     self.assertEqual(result["expiresInSeconds"], 600)
 
+    def test_apply_extended_url_is_dedicated_only_with_exact_target(self):
+        resources = {"ApplyRole": {"Type": "AWS::IAM::Role", "Condition": "ExpectedAccountAndRegion",
+                     "Properties": {"RoleName": self.binding.role_arn("APPLY").split("/")[-1]}},
+                     "NodeBoundary": {"Type": "AWS::IAM::ManagedPolicy"}}
+        template = {"Resources": resources}
+
+        def render(**changes):
+            return self.render(phase="APPLY", template=template, expected_digest=digest(template), **changes)
+
+        for size, outcome in ((1024, "READY"), (1025, "EXTENDED_URL"), (5120, "EXTENDED_URL"), (5121, "URL_TOO_LONG")):
+            self.s3.generate_presigned_url.side_effect = lambda *a, **kw: self.sign(*a, **kw, length=size)
+            result = render(dedicated_resources=["EKS_NODE_ROLE"])
+            self.assertEqual(result["launchStatus"], outcome)
+            if outcome == "URL_TOO_LONG":
+                self.assertNotIn("launchUrl", result)
+            else:
+                self.assertIn("/apply/" + digest(template) + ".json", self.inner(result))
+                self.assertEqual(len(self.inner(result)), size)
+                self.assertEqual(result["stackName"], self.binding.role_arn("APPLY").split("/")[-1])
+        self.s3.generate_presigned_url.side_effect = lambda *a, **kw: self.sign(*a, **kw, length=1600).replace(
+            "/apply/", "/plan/")
+        self.assertEqual(render(dedicated_resources=["EKS_NODE_ROLE"])["launchStatus"], "SIGNING_FAILED")
+        resources["ProvisioningBoundary"] = {"Type": "AWS::IAM::ManagedPolicy"}
+        self.s3.generate_presigned_url.side_effect = lambda *a, **kw: self.sign(*a, **kw, length=1600)
+        self.assertEqual(render()["launchStatus"], "URL_TOO_LONG")
+        with self.assertRaisesRegex(BootstrapContractError, "GRANT_RESOURCE_SCOPE_MISMATCH"):
+            render(dedicated_resources=["EKS_NODE_ROLE"])
+
     def test_regional_sdk_presign_with_synthetic_session_and_no_network(self):
         session = boto3.Session(aws_access_key_id="A"*20, aws_secret_access_key="b"*40,
                                 aws_session_token="c"*900, region_name="ap-south-1")
