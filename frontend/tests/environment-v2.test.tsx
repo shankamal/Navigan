@@ -657,9 +657,44 @@ describe("Environment-2.0 details", () => {
         }),
       ),
     );
-    fireEvent.click(
+    expect(
       screen.getByRole("button", { name: "Stop tracking and check AWS again" }),
+    ).toBeEnabled();
+    // Returning to the same saved draft after the customer's planning window
+    // closes must offer rediscovery, without a new grant or automatic request.
+    const lookup = get.getMockImplementation()!;
+    get.mockImplementation(async (path, options) => {
+      if (path.endsWith(id + "/execution"))
+        return {
+          data: {
+            enabled: true,
+            dedicatedEnvironment: "Payments",
+            dedicatedApply: true,
+            version: 1,
+            status: "AWAITING_PLAN_AUTHORIZATION",
+            planningWindow: {
+              startBefore: "2020-01-01T00:00:00Z",
+              expiresAt: "2020-01-01T00:10:00Z",
+            },
+          },
+        };
+      const response = (await lookup(path, options)) as { data: object };
+      if (!path.endsWith(id)) return response;
+      return {
+        data: { ...response.data, status: "APPROVED", version: 2 },
+      };
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh request status" }),
     );
+    const rediscover = await screen.findByRole("button", {
+      name: "Check AWS for a new plan",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open customer authorization" }),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(3);
+    fireEvent.click(rediscover);
     expect(
       await screen.findByRole("button", { name: "Request dedicated plan" }),
     ).toBeDisabled();

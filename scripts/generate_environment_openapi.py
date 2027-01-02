@@ -403,6 +403,11 @@ components["GovernedBootstrapOwnership"] = {
         "factsSha256": {"type": "string"},
     },
 }
+components["PlanningWindow"] = {
+    "type": "object", "required": ["startBefore", "expiresAt"],
+    "description": "Existing dedicated planning grant only. Dispatch must precede startBefore. Reopening never extends the grant.",
+    "properties": {name: {"type": "string", "format": "date-time"} for name in ("startBefore", "expiresAt")},
+}
 components["GovernedBootstrapExecution"] = {
     "type": "object", "required": ["enabled", "status"],
     "properties": {
@@ -419,6 +424,7 @@ components["GovernedBootstrapExecution"] = {
             "properties": {"status": {"enum": ["AVAILABLE", "FRESH_PLAN_REQUESTED", "FRESH_PLAN_DECLINED"]},
                            "reviewId": {"type": "string", "pattern": "^[0-9]+$"}, "canRequest": {"type": "boolean"}}},
         "planGeneration": {"type": "integer", "minimum": 1},
+        "planningWindow": {"$ref": "#/components/schemas/PlanningWindow"},
         "blocker": {"type": ["string", "null"]},
         "ownership": {"$ref": "#/components/schemas/GovernedBootstrapOwnership"},
         "certificate": {"type": "object",
@@ -440,6 +446,8 @@ components["GovernedBootstrapAuthorization"] = {
         "phase": {"enum": ["PLAN", "APPLY"]},
         **{name: {"type": "string"} for name in ["accountId", "region", "stackName", "template", "templateSha256"]},
         "launchUrl": {"type": "string", "format": "uri"},
+        "expiresInSeconds": {"type": "integer", "minimum": 1},
+        "planningWindow": {"$ref": "#/components/schemas/PlanningWindow"},
         "stackUpdateRequired": {"type": "boolean"},
     },
     "description": "Private, short-lived customer authorization template. Do not log or persist the response in browser storage.",

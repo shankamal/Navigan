@@ -6744,6 +6744,24 @@
           }
         }
       },
+      "PlanningWindow": {
+        "type": "object",
+        "required": [
+          "startBefore",
+          "expiresAt"
+        ],
+        "description": "Existing dedicated planning grant only. Dispatch must precede startBefore. Reopening never extends the grant.",
+        "properties": {
+          "startBefore": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "GovernedBootstrapExecution": {
         "type": "object",
         "required": [
@@ -6815,6 +6833,9 @@
           "planGeneration": {
             "type": "integer",
             "minimum": 1
+          },
+          "planningWindow": {
+            "$ref": "#/components/schemas/PlanningWindow"
           },
           "blocker": {
             "type": [
@@ -6915,6 +6936,13 @@
           "launchUrl": {
             "type": "string",
             "format": "uri"
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "planningWindow": {
+            "$ref": "#/components/schemas/PlanningWindow"
           },
           "stackUpdateRequired": {
             "type": "boolean"
