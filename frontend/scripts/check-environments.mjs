@@ -18,7 +18,7 @@ const rows = Object.entries(dist).map(([provider, distribution], i) => ({
   kubernetesDistribution: distribution,
   environmentName: `Production ${distribution}`,
   environmentType: "PROD",
-  status: i ? "DRAFT" : "ACTIVE",
+  status: ["ACTIVE", "DRAFT", "SUBMITTED", "UNDER_REVIEW"][i],
   version: 1,
   approvedVersion: i ? null : 1,
   createdAt: "2026-09-07T10:00:00Z",
@@ -242,7 +242,9 @@ try {
         customerId: "CUS-demo",
         connectionId: "CAC-" + "a".repeat(32),
         regions: ["ap-south-1"],
-        ...(new URL(page.url()).pathname === "/environment-v2"
+        ...(["/environment-v2", "/environment-v2/new"].includes(
+          new URL(page.url()).pathname,
+        )
           ? { inventoryOnly: true }
           : {}),
       });
@@ -295,6 +297,20 @@ try {
       }
       rows.push(row);
       return route.fulfill({ status: 201, json: row });
+    } else if (path === "/environments/summary") {
+      data = {
+        total: rows.length,
+        byStatus: Object.fromEntries(
+          Object.entries(Object.groupBy(rows, (row) => row.status)).map(
+            ([key, group]) => [key, group.length],
+          ),
+        ),
+        byProvider: Object.fromEntries(
+          Object.entries(Object.groupBy(rows, (row) => row.cloudProvider)).map(
+            ([key, group]) => [key, group.length],
+          ),
+        ),
+      };
     } else if (path === "/environments")
       data = pagination(
         rows.filter(
@@ -420,6 +436,97 @@ try {
   };
   page.on("request", trackWrites);
   await page.getByRole("link", { name: "Environment-2.0" }).click();
+  const action = (name) => page.getByRole("button", { name, exact: true });
+  const newEnvironment = page.getByRole("link", {
+    name: "New Environment",
+    exact: true,
+  });
+  await page.getByRole("link", { name: "Open Production EKS" }).waitFor();
+  await page
+    .getByRole("img", { name: "Environments by cloud provider" })
+    .waitFor();
+  assert.equal(await page.locator("#environment-details").count(), 0);
+  assert.equal(
+    await newEnvironment.getAttribute("href"),
+    "/environment-v2/new",
+  );
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1920, 1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    for (const mode of ["List", "Board"]) {
+      await action(mode + " view").click();
+      await page
+        .locator(
+          mode === "List"
+            ? ".environment-directory-results table"
+            : ".environment-board-card",
+        )
+        .first()
+        .waitFor();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path:
+          "test-results/environment-v2-" +
+          mode.toLowerCase() +
+          "-" +
+          width +
+          ".png",
+        fullPage: true,
+      });
+      assert.ok(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+        mode + " must fit the viewport",
+      );
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page
+    .getByRole("combobox", { name: "Cloud provider", exact: true })
+    .selectOption("AWS");
+  await page
+    .getByRole("link", { name: "Production AKS", exact: true })
+    .waitFor({ state: "detached" });
+  await action("List view").click();
+  await page.getByRole("link", { name: "Open Production EKS" }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "Cloud provider", exact: true })
+      .inputValue(),
+    "AWS",
+  );
+  assert.equal(
+    await page.locator(".environment-directory-results tbody tr").count(),
+    1,
+  );
+  await page.getByRole("link", { name: "View drafts", exact: true }).click();
+  await page.getByRole("heading", { name: "No matching drafts" }).waitFor();
+  await page
+    .getByRole("img", { name: "Environments by cloud provider" })
+    .waitFor();
+  await page.screenshot({
+    path: "test-results/environment-v2-empty-drafts.png",
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: /Under review.*environment/ }).click();
+  await page.getByRole("link", { name: "Open Production OKE" }).waitFor();
+  await page
+    .locator(".environment-directory-results tbody tr:only-child")
+    .waitFor();
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "Status", exact: true })
+      .inputValue(),
+    "UNDER_REVIEW",
+  );
+  assert.deepEqual(writes, []);
+  assert.deepEqual(setupCalls, []);
+  await newEnvironment.click();
+  await page
+    .getByRole("heading", { name: "New Environment", exact: true })
+    .waitFor();
+  assert.equal(new URL(page.url()).pathname, "/environment-v2/new");
   await page
     .locator("#environment-details")
     .getByRole("combobox", { name: "Customer", exact: true })
@@ -564,6 +671,11 @@ try {
     await page.getByRole("link", { name: "Continue setup" }).count(),
     1,
   );
+  await page.screenshot({
+    path: "test-results/environment-v2-draft-saved.png",
+    fullPage: true,
+  });
+  await action("Board view").click();
   await page.getByRole("link", { name: "Continue setup" }).click();
   await page
     .getByRole("heading", { name: "Continue environment setup" })
@@ -778,7 +890,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Environment-2.0 discovery, dedicated checklist, draft, resume, submission, independent approval and activation, legacy AWS creation and mobile layout passed.",
+    "Environment-2.0 dashboard, filters, list, board, New Environment, discovery, dedicated checklist, draft, resume, submission, independent approval and activation, legacy AWS creation and mobile layout passed.",
   );
 } catch (error) {
   await page.screenshot({

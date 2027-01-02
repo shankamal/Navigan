@@ -4,6 +4,7 @@ import "./environment-workspace.css";
 import { EnvironmentRing } from "./environment-metrics";
 import { CloudProviderChart } from "@/shared/components/summary-donut";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
@@ -38,19 +39,39 @@ import type { Filters } from "../model/types";
 
 interface EnvironmentListProps {
   mode?: "directory" | "reviews";
+  guided?: {
+    customerId?: string;
+    drafts: boolean;
+    savedId?: string;
+  };
 }
 
 export function EnvironmentList({
   mode = "directory",
+  guided,
 }: EnvironmentListProps = {}) {
   const { identity } = useAuth();
+  const router = useRouter();
+  const drafts = guided?.drafts;
+  const recordHref = (id: string) =>
+    drafts
+      ? "/environment-v2?draft=" + encodeURIComponent(id)
+      : "/environments/" + id;
   const [filters, setFilters] = useState<Filters>({
     page: 0,
     pageSize: 20,
-    sort: "createdAt,desc",
+    sort: drafts ? "updatedAt,desc" : "createdAt,desc",
     status: mode === "reviews" ? "SUBMITTED" : undefined,
+    ...(guided?.customerId && { customerId: guided.customerId }),
+    ...(drafts && {
+      status: "DRAFT",
+      cloudProvider: "AWS",
+      kubernetesDistribution: "EKS",
+      creationWorkflow: "environment-v2",
+    }),
   });
   useEffect(() => {
+    if (drafts) return;
     const syncStatus = () => {
       const value = new URLSearchParams(window.location.search).get("status");
       const status = statuses.find((item) => item === value);
@@ -63,9 +84,18 @@ export function EnvironmentList({
     syncStatus();
     window.addEventListener("popstate", syncStatus);
     return () => window.removeEventListener("popstate", syncStatus);
-  }, [mode]);
+  }, [mode, drafts]);
   const [view, setView] = useState<"list" | "board">("list");
   const query = useEnvironments(filters);
+  const rows = (query.data?.items ?? []).filter(
+    (row) =>
+      (!guided?.customerId || row.customerId === guided.customerId) &&
+      (!drafts ||
+        (row.status === "DRAFT" &&
+          !row.approvedVersion &&
+          row.cloudProvider === "AWS" &&
+          row.kubernetesDistribution === "EKS")),
+  );
   const metadata = useMetadata();
   const providerSummary = useEnvironmentSummary(mode === "directory");
   const refresh = () => {
@@ -151,12 +181,20 @@ export function EnvironmentList({
       <PageHeading
         icon={<Layers3 />}
         title={
-          mode === "reviews" ? "Environment Reviews" : "Environment Management"
+          mode === "reviews"
+            ? "Environment Reviews"
+            : guided
+              ? "Environment-2.0"
+              : "Environment Management"
         }
         description={
           mode === "reviews"
             ? "Review submitted environment profiles and move approved requests through the governed lifecycle."
-            : "Track reusable infrastructure profiles and create container environments across your clouds."
+            : guided
+              ? guided.customerId
+                ? "Metrics cover all customers you can access. The list and board show the selected customer."
+                : "Track environments, check approval status and resume saved setups."
+              : "Track reusable infrastructure profiles and create container environments across your clouds."
         }
         action={
           <>
@@ -170,14 +208,23 @@ export function EnvironmentList({
               <RefreshCw size={15} />
               Refresh
             </Button>
+            {guided && hasPermission(identity, "environment.edit") && (
+              <Link
+                className="button button-secondary"
+                href={drafts ? "/environment-v2" : "/environment-v2?drafts=1"}
+              >
+                {drafts ? <Layers3 size={16} /> : <FilePenLine size={16} />}
+                {drafts ? "All environments" : "View drafts"}
+              </Link>
+            )}
             {mode === "directory" &&
               hasPermission(identity, "environment.create") && (
                 <Link
                   className="button button-primary"
-                  href="/environments/new"
+                  href={guided ? "/environment-v2/new" : "/environments/new"}
                 >
                   <Plus size={16} />
-                  New environment
+                  {guided ? "New Environment" : "New environment"}
                 </Link>
               )}
           </>
@@ -388,12 +435,19 @@ export function EnvironmentList({
               <button
                 type="button"
                 key={item.status}
-                onClick={() => set("status", item.status)}
+                onClick={() =>
+                  drafts
+                    ? router.push("/environment-v2?status=" + item.status)
+                    : set("status", item.status)
+                }
               >
                 <item.icon size={22} />
                 <span>
                   <strong>{item.label}</strong>
-                  <small>{item.count ?? "—"} environments</small>
+                  <small>
+                    {item.count ?? "—"}{" "}
+                    {item.count === 1 ? "environment" : "environments"}
+                  </small>
                 </span>
                 <span aria-hidden="true">›</span>
               </button>
@@ -420,15 +474,25 @@ export function EnvironmentList({
             <h2>
               {mode === "reviews"
                 ? "Environment review queue"
-                : "Environment profiles"}
+                : drafts
+                  ? "Environment-2.0 drafts"
+                  : "Environment profiles"}
             </h2>
             <p className="muted">
               {mode === "reviews"
                 ? "Submitted requests are shown first. Change the status filter to inspect requests already under review."
-                : "Search and manage environment baselines across every lifecycle status."}
+                : drafts
+                  ? "Only saved Environment-2.0 setups appear here. Select Draft above to see all drafts."
+                  : "Search and manage environment baselines across every lifecycle status."}
             </p>
           </div>
         </div>
+        {drafts &&
+          rows.some((row) => row.environmentId === guided?.savedId) && (
+            <strong role="status" className="environment-draft-confirmation">
+              Draft saved
+            </strong>
+          )}
         <div
           className="environment-view-switch"
           role="group"
@@ -453,9 +517,11 @@ export function EnvironmentList({
         </div>
         <div className="environment-filter-grid">
           <label className="field">
-            Search
+            {drafts ? "Find a draft" : "Search"}
             <input
-              placeholder="Environment or customer name"
+              placeholder={
+                guided ? "Name or customer" : "Environment or customer name"
+              }
               value={filters.search || ""}
               onChange={(e) => set("search", e.target.value)}
             />
@@ -463,6 +529,7 @@ export function EnvironmentList({
           <label className="field">
             Cloud provider
             <select
+              disabled={drafts}
               value={filters.cloudProvider || ""}
               onChange={(e) => set("cloudProvider", e.target.value)}
             >
@@ -475,6 +542,7 @@ export function EnvironmentList({
           <label className="field">
             Status
             <select
+              disabled={drafts}
               value={filters.status || ""}
               onChange={(e) => set("status", e.target.value)}
             >
@@ -501,7 +569,7 @@ export function EnvironmentList({
             <input
               value={filters.region || ""}
               onChange={(e) => set("region", e.target.value)}
-              placeholder="Filter by exact region"
+              placeholder={guided ? "Exact region" : "Filter by exact region"}
             />
           </label>
           <label className="field">
@@ -513,7 +581,9 @@ export function EnvironmentList({
               <option value="createdAt,desc">Newest first</option>
               <option value="createdAt,asc">Oldest first</option>
               <option value="environmentName,asc">Name A–Z</option>
-              <option value="updatedAt,desc">Recently updated</option>
+              <option value="updatedAt,desc">
+                {guided ? "Last updated" : "Recently updated"}
+              </option>
             </select>
           </label>
         </div>
@@ -521,18 +591,22 @@ export function EnvironmentList({
           <Loading label="Loading environments…" />
         ) : query.error ? (
           <ErrorNotice error={query.error} onRetry={() => query.refetch()} />
-        ) : query.data && !query.data.items.length ? (
+        ) : query.data && !rows.length ? (
           <EmptyState
             icon={<Layers3 />}
             title={
               mode === "reviews"
                 ? "No environment requests in this review state"
-                : "No environments found"
+                : drafts
+                  ? "No matching drafts"
+                  : "No environments found"
             }
           >
             {mode === "reviews"
               ? "Choose another review status or return when new requests are submitted."
-              : "Create your first environment or adjust the filters."}
+              : drafts
+                ? "To check a setup request, choose New Environment, enter the same details and select Discover resources. You can then look up the request ID."
+                : "Create your first environment or adjust the filters."}
           </EmptyState>
         ) : (
           query.data && (
@@ -544,7 +618,7 @@ export function EnvironmentList({
                 >
                   {availableStatuses
                     .filter((status) =>
-                      query.data!.items.some((row) => row.status === status),
+                      rows.some((row) => row.status === status),
                     )
                     .map((status) => (
                       <section
@@ -554,22 +628,18 @@ export function EnvironmentList({
                         <h3>
                           {status.replaceAll("_", " ")}{" "}
                           <span>
-                            {
-                              query.data!.items.filter(
-                                (row) => row.status === status,
-                              ).length
-                            }{" "}
+                            {rows.filter((row) => row.status === status).length}{" "}
                             on this page
                           </span>
                         </h3>
-                        {query
-                          .data!.items.filter((row) => row.status === status)
+                        {rows
+                          .filter((row) => row.status === status)
                           .map((row) => (
                             <article
                               className="environment-board-card"
                               key={row.environmentId}
                             >
-                              <Link href={`/environments/${row.environmentId}`}>
+                              <Link href={recordHref(row.environmentId)}>
                                 <strong>{row.environmentName}</strong>
                               </Link>
                               <Link href={`/customers/${row.customerId}`}>
@@ -589,9 +659,11 @@ export function EnvironmentList({
                               </small>
                               <Link
                                 className="environment-open-link"
-                                href={`/environments/${row.environmentId}`}
+                                href={recordHref(row.environmentId)}
                               >
-                                Open environment →
+                                {drafts
+                                  ? "Continue setup"
+                                  : "Open environment →"}
                               </Link>
                             </article>
                           ))}
@@ -614,10 +686,10 @@ export function EnvironmentList({
                       </tr>
                     </thead>
                     <tbody>
-                      {query.data.items.map((row) => (
+                      {rows.map((row) => (
                         <tr key={row.environmentId}>
                           <td>
-                            <Link href={`/environments/${row.environmentId}`}>
+                            <Link href={recordHref(row.environmentId)}>
                               <strong>{row.environmentName}</strong>
                             </Link>
                             <div className="metadata">
@@ -653,10 +725,14 @@ export function EnvironmentList({
                           <td>
                             <Link
                               className="environment-row-open"
-                              href={`/environments/${row.environmentId}`}
-                              aria-label={`Open ${row.environmentName}`}
+                              href={recordHref(row.environmentId)}
+                              aria-label={
+                                drafts
+                                  ? undefined
+                                  : `Open ${row.environmentName}`
+                              }
                             >
-                              Open
+                              {drafts ? "Continue setup" : "Open"}
                             </Link>
                           </td>
                         </tr>

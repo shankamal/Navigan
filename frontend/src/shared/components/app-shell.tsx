@@ -293,6 +293,7 @@ function workspaceBreadcrumbs(pathname: string): BreadcrumbEntry[] {
     customers: {
       new: "New Customer",
     },
+    "environment-v2": { new: "New Environment" },
     environments: {
       new: "New Environment",
       reviews: "Environment Reviews",

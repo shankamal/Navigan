@@ -631,9 +631,12 @@ export function EnvironmentForm({
   };
   return (
     <div className="environment-workspace environment-form-workspace environment-studio">
-      <Link className="back-link" href="/environments">
+      <Link
+        className="back-link"
+        href={guided ? "/environment-v2" : "/environments"}
+      >
         <ArrowLeft size={16} />
-        Back to environments
+        {guided ? "Back to Environment-2.0" : "Back to environments"}
       </Link>
       <PageHeading
         title={

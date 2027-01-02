@@ -209,6 +209,19 @@ describe("Application shell permissions", () => {
     ).toHaveTextContent("Environment-2.0");
   });
 
+  it("keeps the guided creation breadcrumb under Environment-2.0", () => {
+    pathname = "/environment-v2/new";
+    render(<AppShell>Content</AppShell>);
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(crumbs).toHaveTextContent("New Environment");
+    expect(crumbs.querySelector('a[href="/environment-v2"]')).toHaveTextContent(
+      "Environment-2.0",
+    );
+    expect(
+      document.querySelector('a[href="/environment-v2"][aria-current="page"]'),
+    ).toBeInTheDocument();
+  });
+
   it.each([
     architect,
     { ...engineer, privileges: ["environment.view"] },

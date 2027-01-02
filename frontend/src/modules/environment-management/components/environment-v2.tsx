@@ -13,14 +13,9 @@ import {
 import { ProviderBadges } from "@/modules/customer-management/components/customer-badges";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { hasPermission } from "@/shared/auth/permissions";
-import {
-  Button,
-  ErrorNotice,
-  PageHeading,
-  formatDateTime,
-} from "@/shared/components/ui";
+import { Button, ErrorNotice, PageHeading } from "@/shared/components/ui";
 import { useWorkspaceScope } from "@/shared/components/workspace-scope-context";
-import { useMetadata, useEnvironment, useEnvironments } from "../hooks/queries";
+import { useMetadata, useEnvironment } from "../hooks/queries";
 import {
   awsRegions,
   cloudConnections,
@@ -34,6 +29,7 @@ import {
   type JsonValue,
 } from "../model/types";
 import { environments } from "../services/environments";
+import { EnvironmentList } from "./environment-list";
 import { EnvironmentForm } from "./environment-form";
 import {
   environmentNames,
@@ -51,11 +47,11 @@ const steps = [
 
 export function EnvironmentV2({
   draftId,
-  showDrafts,
+  view = "directory",
   savedId,
 }: {
   draftId?: string;
-  showDrafts?: boolean;
+  view?: "directory" | "drafts" | "new";
   savedId?: string;
 }) {
   const { identity } = useAuth();
@@ -63,7 +59,8 @@ export function EnvironmentV2({
   if (
     !identity?.roles.includes("CLOUD_ENGINEER") ||
     !hasPermission(identity, "environment.create") ||
-    ((draftId || showDrafts) && !hasPermission(identity, "environment.edit"))
+    ((draftId || view === "drafts") &&
+      !hasPermission(identity, "environment.edit"))
   )
     return (
       <p role="alert">
@@ -71,14 +68,35 @@ export function EnvironmentV2({
         or edit environments.
       </p>
     );
-  if (showDrafts)
+  if (!draftId && view !== "new") {
+    if (!hasPermission(identity, "environment.view"))
+      return (
+        <PageHeading
+          title="Environment-2.0"
+          description="You need environment viewing access to see the dashboard."
+          action={
+            <Link className="button button-primary" href="/environment-v2/new">
+              New Environment
+            </Link>
+          }
+        />
+      );
     return (
-      <GuidedDrafts
-        key={customerId}
-        scope={customerId === "all" ? "" : customerId}
-        savedId={savedId}
+      <EnvironmentList
+        key={[
+          identity.subject,
+          identity.authorizationRevision,
+          customerId,
+          view,
+        ].join(":")}
+        guided={{
+          customerId: customerId === "all" ? undefined : customerId,
+          drafts: view === "drafts",
+          savedId,
+        }}
       />
     );
+  }
   return (
     <ScopedSetup
       key={[
@@ -90,124 +108,6 @@ export function EnvironmentV2({
       scope={customerId === "all" ? "" : customerId}
       draftId={draftId}
     />
-  );
-}
-
-function GuidedDrafts({ scope, savedId }: { scope: string; savedId?: string }) {
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
-  const query = useEnvironments({
-    page,
-    pageSize: 10,
-    sort: "updatedAt,desc",
-    status: "DRAFT",
-    creationWorkflow: "environment-v2",
-    kubernetesDistribution: "EKS",
-    customerId: scope || undefined,
-    cloudProvider: "AWS",
-    search: search.trim() || undefined,
-  });
-  const rows =
-    query.data?.items.filter(
-      (row) =>
-        row.status === "DRAFT" &&
-        !row.approvedVersion &&
-        row.cloudProvider === "AWS" &&
-        row.kubernetesDistribution === "EKS" &&
-        (!scope || row.customerId === scope),
-    ) ?? [];
-  return (
-    <div className="environment-workspace env-v2">
-      <PageHeading
-        title="Environment-2.0 drafts"
-        description="Continue a saved setup. Navigan checks AWS again before you select resources."
-        action={
-          <Link className="button button-primary" href="/environment-v2">
-            New environment
-          </Link>
-        }
-      />
-      <section
-        className="panel panel-padding env-v2-drafts"
-        aria-label="Saved drafts"
-      >
-        {rows.some((row) => row.environmentId === savedId) && (
-          <strong role="status">Draft saved</strong>
-        )}
-        <label className="field">
-          <span>Find a draft</span>
-          <input
-            type="search"
-            maxLength={150}
-            placeholder="Environment or customer name"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(0);
-            }}
-          />
-        </label>
-        {query.isPending ? (
-          <p role="status">Loading drafts…</p>
-        ) : query.error ? (
-          <ErrorNotice
-            error={query.error}
-            onRetry={() => void query.refetch()}
-          />
-        ) : rows.length ? (
-          rows.map((row) => (
-            <article key={row.environmentId}>
-              <div>
-                <strong>{row.environmentName}</strong>
-                <p className="muted">
-                  {row.customerName} · {row.environmentType} · AWS / EKS · Saved{" "}
-                  {formatDateTime(row.updatedAt || row.createdAt)}
-                </p>
-              </div>
-              <Link
-                className="button button-secondary"
-                href={
-                  "/environment-v2?draft=" +
-                  encodeURIComponent(row.environmentId)
-                }
-              >
-                Continue setup
-              </Link>
-            </article>
-          ))
-        ) : (
-          <p role="status">
-            No matching drafts. If you only have a setup request, enter the same
-            environment details, discover resources and use “Already have a
-            setup request ID?” to check its status.
-          </p>
-        )}
-        {(page > 0 || (query.data?.pagination.totalPages ?? 0) > 1) && (
-          <div className="form-actions">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={!page || query.isFetching}
-              onClick={() => setPage(page - 1)}
-            >
-              Previous
-            </Button>
-            <span>Page {page + 1}</span>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={
-                query.isFetching ||
-                page + 1 >= (query.data?.pagination.totalPages ?? 0)
-              }
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </Button>
-          </div>
-        )}
-      </section>
-    </div>
   );
 }
 
@@ -234,7 +134,7 @@ function ScopedSetup({ scope, draftId }: { scope: string; draftId?: string }) {
     return (
       <p role="alert">
         This draft is unavailable for Environment-2.0 in the current workspace.{" "}
-        <Link href="/environments">View environments</Link>
+        <Link href="/environment-v2">View environments</Link>
       </p>
     );
   return <EnvironmentDetailsForm scope={env.customerId} draft={env} />;
@@ -247,6 +147,7 @@ function EnvironmentDetailsForm({
   scope: string;
   draft?: Environment;
 }) {
+  const { identity } = useAuth();
   const [initialVersion] = useState(draft?.version);
   const [savedDraft, setSavedDraft] = useState<Environment>();
   const [previous, setPrevious] = useState(draft?.configuration);
@@ -503,14 +404,17 @@ function EnvironmentDetailsForm({
   return (
     <div className="environment-workspace env-v2">
       <PageHeading
-        title={draft ? "Continue environment setup" : "Create environment"}
+        title={draft ? "Continue environment setup" : "New Environment"}
         action={
-          <Link
-            className="button button-secondary"
-            href="/environment-v2?drafts=1"
-          >
-            View drafts
-          </Link>
+          hasPermission(identity, "environment.edit") &&
+          hasPermission(identity, "environment.view") && (
+            <Link
+              className="button button-secondary"
+              href="/environment-v2?drafts=1"
+            >
+              View drafts
+            </Link>
+          )
         }
         description="Use a verified cloud account to set up a new environment."
       />

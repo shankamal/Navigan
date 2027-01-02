@@ -24,7 +24,7 @@ export default async function Page({
   return (
     <EnvironmentV2
       draftId={draft}
-      showDrafts={drafts === "1"}
+      view={drafts === "1" ? "drafts" : "directory"}
       savedId={saved}
     />
   );
