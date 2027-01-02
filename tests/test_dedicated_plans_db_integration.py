@@ -2,10 +2,14 @@
 
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import os
 from unittest.mock import Mock
 import uuid
 
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -163,6 +167,24 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
         artifacts.new_secret.assert_called_once()
         assert not dispatches
         return
+    if execution == "preview":
+        # A signer failure leaves the existing grant intact. Retry the same
+        # authorization with a local SDK signer and the exact stored bytes.
+        s3 = artifacts.s3 = Mock()
+        stored = {"VersionId": "version-1", "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": release["kms"]}
+        s3.put_object.return_value = stored
+        s3.generate_presigned_url.side_effect = RuntimeError("synthetic failure")
+        initial = post(first, "authorization", 1)
+        assert initial[0] == 200 and initial[1]["launchStatus"] == "SIGNING_FAILED"
+        assert "launchUrl" not in initial[1] and "expiresInSeconds" not in initial[1]
+        uploaded = s3.put_object.call_args.kwargs
+        s3.put_object.side_effect = ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
+        s3.get_object.return_value = dict(stored, Metadata=uploaded["Metadata"], Body=BytesIO(uploaded["Body"]),
+                                          ContentLength=len(uploaded["Body"]))
+        session = boto3.Session(aws_access_key_id="A"*20, aws_secret_access_key="b"*40,
+                                aws_session_token="c"*900, region_name=region)
+        s3.generate_presigned_url.side_effect = session.client("s3", region_name=region, config=Config(
+            signature_version="s3v4", s3={"addressing_style": "virtual"})).generate_presigned_url
     auth = post(first, "authorization", 1)
     assert auth[0] == 200, auth[1]
     assert auth[1]["phase"] == "PLAN"
@@ -172,7 +194,14 @@ def test_two_environments_one_account_with_old_approval_and_fresh_plan(monkeypat
     view = call("GET", path)[1]
     assert view["planningWindow"] == window
     assert "template" not in view and "launchUrl" not in view
-    assert post(first, "authorization", 1)[1] == auth[1]
+    if execution == "preview":
+        assert auth[1]["launchStatus"] == "EXTENDED_URL" and auth[1]["expiresInSeconds"] == 600
+        assert "launchUrl" in auth[1] and "launchStatus" not in view
+        for field in ("templateSha256", "stackName", "planningWindow", "template"):
+            assert auth[1][field] == initial[1][field]
+        assert not dispatches
+    else:
+        assert post(first, "authorization", 1)[1] == auth[1]
     artifacts.new_secret.assert_called_once()
     # Simulate reaching the dispatch boundary without editing the actual ledger.
     with monkeypatch.context() as m:

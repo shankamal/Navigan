@@ -665,12 +665,26 @@ const planTemplate = {
   templateSha256: "d".repeat(64),
   planningWindow,
 };
-const launchUrl =
-  "https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#/stacks/create/review?" +
-  new URLSearchParams({
-    templateURL: "https://example.invalid/template",
-    stackName: planTemplate.stackName,
-  });
+const signedTemplate =
+  "https://private-templates.s3.ap-south-1.amazonaws.com/bootstrap/authorization/" +
+  accountId +
+  "/BBL-" +
+  "b".repeat(32) +
+  "/plan/" +
+  planTemplate.templateSha256 +
+  ".json?versionId=version-1&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=600&X-Amz-Signature=" +
+  "a".repeat(64) +
+  "&X-Amz-Security-Token=dummy";
+function consoleLink(inner: string) {
+  return (
+    "https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#/stacks/create/review?" +
+    new URLSearchParams({
+      templateURL: inner,
+      stackName: planTemplate.stackName,
+    })
+  );
+}
+const launchUrl = consoleLink(signedTemplate);
 
 it("only prepares a link on request and reopens the same grant without confirming it", async () => {
   const now = Date.now();
@@ -742,9 +756,9 @@ it.each([
   "provides administrator upload instructions if quick create is missing or mismatched (%#)",
   async (candidate) => {
     vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
-    const post = vi
-      .spyOn(apiClient, "post")
-      .mockResolvedValue({ data: { ...planTemplate, launchUrl: candidate } });
+    const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: { ...planTemplate, launchUrl: candidate, expiresInSeconds: 600 },
+    });
     mount("engineer", "pa", "Dev3");
     fireEvent.click(
       await screen.findByRole("button", {
@@ -801,3 +815,168 @@ it.each(["AWAITING_PLAN_AUTHORIZATION", "READY_TO_PLAN"])(
     }
   },
 );
+
+it("shows a visible result for every retry and keeps the existing approval and template", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+  const failure = { data: { ...planTemplate, launchStatus: "SIGNING_FAILED" } };
+  let finish!: () => void;
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValueOnce(failure)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(failure);
+        }),
+    )
+    .mockResolvedValueOnce(failure)
+    .mockResolvedValueOnce({
+      data: {
+        ...planTemplate,
+        launchStatus: "READY",
+        launchUrl,
+        expiresInSeconds: 600,
+      },
+    });
+  mount("engineer", "pa", "Dev3");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  expect(await screen.findByText(/could not sign/)).toBeVisible();
+  expect(screen.getByText("Download authorization template")).not.toBeVisible();
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Retry quick launch" }));
+  expect(await screen.findByText(/Preparing a private AWS link/)).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  finish();
+  expect(await screen.findByText(/Retry 1 did not/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Retry quick launch" }));
+  expect(await screen.findByText(/Retry 2 did not/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Retry quick launch" }));
+  expect(
+    await screen.findByRole("link", { name: "Authorize in AWS console" }),
+  ).toHaveAttribute("href", launchUrl);
+  expect(screen.getByText(/New link ready/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Confirm customer authorization" }),
+  ).toBeDisabled();
+  expect(post).toHaveBeenCalledTimes(4);
+  for (const args of post.mock.calls)
+    expect(args).toEqual([
+      expect.stringContaining(requestId),
+      { action: "authorization", version: 1 },
+    ]);
+});
+
+it.each([1025, 5120])(
+  "provides a review link for a verified extended template URL of length %i",
+  async (length) => {
+    const extended = consoleLink(signedTemplate.padEnd(length, "t"));
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+    const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: {
+        ...planTemplate,
+        launchStatus: "EXTENDED_URL",
+        launchUrl: extended,
+        expiresInSeconds: 600,
+      },
+    });
+    mount("engineer", "pa", "Dev3");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open customer authorization",
+      }),
+    );
+    expect(
+      await screen.findByRole("link", { name: "Authorize in AWS console" }),
+    ).toHaveAttribute("href", extended);
+    expect(screen.getByText(/longer than/)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Copy authorization link" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Confirm customer authorization" }),
+    ).toBeDisabled();
+    expect(post).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  ["PUBLISH_FAILED", /could not store/],
+  ["VERIFICATION_FAILED", /could not verify the stored/],
+  ["URL_TOO_LONG", /exceeds the AWS/],
+] as const)("gives a safe message for %s", async (launchStatus, message) => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+  vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: { ...planTemplate, launchStatus, detail: "private SDK detail" },
+  });
+  mount("engineer", "pa", "Dev3");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryByText(/private SDK detail/)).toBeNull();
+  expect(
+    screen.queryByRole("link", { name: "Authorize in AWS console" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Confirm customer authorization" }),
+  ).toBeDisabled();
+  if (launchStatus === "URL_TOO_LONG")
+    expect(
+      screen.queryByRole("button", { name: "Retry quick launch" }),
+    ).toBeNull();
+});
+
+it.each([
+  signedTemplate.replace(accountId, "111111111111"),
+  signedTemplate.replace(planTemplate.templateSha256, "c".repeat(64)),
+  signedTemplate.replace(
+    "private-templates.s3.ap-south-1.amazonaws.com",
+    "example.invalid",
+  ),
+  signedTemplate + "&versionId=other",
+  signedTemplate.replace("version-1", "null"),
+  signedTemplate.replace("/plan/", "/apply/"),
+  signedTemplate.padEnd(5121, "t"),
+])("hides mismatched or unsafe signed template links (%#)", async (inner) => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+  vi.spyOn(apiClient, "post").mockResolvedValue({
+    data: {
+      ...planTemplate,
+      launchUrl: consoleLink(inner),
+      launchStatus: inner.length > 1024 ? "EXTENDED_URL" : "READY",
+      expiresInSeconds: 600,
+    },
+  });
+  mount("engineer", "pa", "Dev3");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  expect(
+    await screen.findByText(/could not verify the AWS link/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("link", { name: "Authorize in AWS console" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Copy authorization link" }),
+  ).toBeNull();
+});
+
+it("explains a mismatched retry without keeping stale confirmation", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: dedicatedPlanning });
+  vi.spyOn(apiClient, "post")
+    .mockResolvedValueOnce({ data: planTemplate })
+    .mockResolvedValueOnce({ data: { ...planTemplate, stackName: "another" } });
+  mount("engineer", "pa", "Dev3");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open customer authorization" }),
+  );
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Retry quick launch" }));
+  expect(
+    await screen.findByText(/Authorization details changed/),
+  ).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
